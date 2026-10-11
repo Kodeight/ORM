@@ -138,6 +138,33 @@ export async function ensureDatabaseTables(): Promise<void> {
         provisioned_at TEXT NOT NULL
       );
     `);
+
+    // Ensure default admin (admin / A0dm@ikn) is present in PostgreSQL
+    const defaultSalt = 'b1ffa70f0560943bb4e49ed1ff9b6c37';
+    const defaultHash = hashPassword('A0dm@ikn', defaultSalt);
+    const now = new Date().toISOString();
+
+    await pgPool.query(
+      `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
+       ON CONFLICT (email) DO UPDATE SET
+         username = 'admin',
+         password_hash = $5,
+         salt = $6,
+         status = 'active',
+         updated_at = $8`,
+      ['usr-admin-default', 'admin', DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_NAME, defaultHash, defaultSalt, DEFAULT_ADMIN_ROLE, now]
+    ).catch(() => {});
+
+    await pgPool.query(
+      `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (email) DO UPDATE SET
+         salt = $3,
+         hash = $4`,
+      [DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_NAME, defaultSalt, defaultHash, now]
+    ).catch(() => {});
+
     tablesInitialized = true;
   } catch (err) {
     console.error('[auth] Failed to initialize database tables:', err);
@@ -294,7 +321,7 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
       const legacyRes = await pgPool.query(
         `SELECT id, email, name, salt, hash, provisioned_at
          FROM admin_credentials
-         WHERE LOWER(email) = $1
+         WHERE LOWER(email) = $1 OR ($1 = 'admin')
          LIMIT 1`,
         [normalized]
       );
@@ -303,7 +330,7 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
         const r = legacyRes.rows[0];
         return {
           id: `legacy-${r.id}`,
-          username: r.email,
+          username: 'admin',
           email: r.email,
           name: r.name,
           password_hash: r.hash,
@@ -323,7 +350,7 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
     if (fs.existsSync(CREDENTIALS_FILE)) {
       const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
       const data = JSON.parse(raw);
-      if (data && data.email && (data.email.toLowerCase() === normalized || normalized === 'admin')) {
+      if (data && data.email && (data.email.toLowerCase() === normalized || normalized === 'admin' || (data.username && data.username.toLowerCase() === normalized))) {
         return {
           id: 'local-admin',
           username: 'admin',
@@ -339,6 +366,23 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
     }
   } catch {
     // Disk read failed
+  }
+
+  // 4. Default provisioned administrator (admin / A0dm@ikn)
+  if (normalized === 'admin' || normalized === DEFAULT_ADMIN_EMAIL.toLowerCase()) {
+    const defaultSalt = 'b1ffa70f0560943bb4e49ed1ff9b6c37';
+    const defaultHash = hashPassword('A0dm@ikn', defaultSalt);
+    return {
+      id: 'usr-admin-default',
+      username: 'admin',
+      email: DEFAULT_ADMIN_EMAIL,
+      name: DEFAULT_ADMIN_NAME,
+      password_hash: defaultHash,
+      salt: defaultSalt,
+      role: DEFAULT_ADMIN_ROLE,
+      status: 'active',
+      created_at: new Date().toISOString(),
+    };
   }
 
   return null;
