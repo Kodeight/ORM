@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
-import { testSheetsConnection } from './src/server/googleSheets.ts';
+import { testSheetsConnection, fetchSheetRows } from './src/server/googleSheets.ts';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
@@ -12,7 +12,7 @@ import {
   isAdministratorConfigured,
   provisionAdministrator,
   validateSession,
-  verifyCredentials,
+  verifyCredentialsAsync,
   checkRateLimit,
   recordFailedAttempt,
   resetRateLimit,
@@ -136,8 +136,8 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   // Artificial jitter to prevent side-channel timing analysis
-  setTimeout(() => {
-    const user = verifyCredentials(email, password);
+  setTimeout(async () => {
+    const user = await verifyCredentialsAsync(email, password);
 
     if (!user) {
       recordFailedAttempt(clientIdentifier);
@@ -265,6 +265,48 @@ app.get('/api/sheets/status', async (req, res) => {
       status: 'CONNECTION_ERROR',
       message: 'Failed to verify Google Sheets integration status.',
       checkedAt: new Date().toISOString(),
+    });
+  }
+});
+
+/**
+ * POST /api/sheets/test-spreadsheet
+ * Tests connection for a specific spreadsheet ID per session.
+ */
+app.post('/api/sheets/test-spreadsheet', requireAuth, async (req, res) => {
+  try {
+    const { spreadsheetId } = req.body;
+    const status = await testSheetsConnection(spreadsheetId);
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({
+      configured: false,
+      connected: false,
+      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
+      status: 'CONNECTION_ERROR',
+      message: err.message || 'Failed to test spreadsheet connection.',
+      checkedAt: new Date().toISOString(),
+    });
+  }
+});
+
+/**
+ * POST /api/sheets/import-session
+ * Fetches rows from the session's Google Spreadsheet.
+ */
+app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
+  try {
+    const { spreadsheetId, worksheetName } = req.body;
+    if (!spreadsheetId) {
+      return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
+    }
+    const range = `${worksheetName || 'Form Responses 1'}!A:G`;
+    const rows = await fetchSheetRows(spreadsheetId, range);
+    res.json({ success: true, rows });
+  } catch (err: any) {
+    res.status(500).json({
+      error: 'SHEETS_FETCH_FAILED',
+      message: err.message || 'Impossible de récupérer les données du tableur Google.',
     });
   }
 });

@@ -77,7 +77,7 @@ function getSheetsClient() {
  * Does NOT modify any spreadsheet data or write back.
  * Returns a sanitized status response without exposing keys or credentials.
  */
-export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
+export async function testSheetsConnection(targetSpreadsheetId?: string): Promise<SheetsConnectionStatus> {
   const { isFullyConfigured } = getSheetsConfigurationState();
   const checkedAt = new Date().toISOString();
 
@@ -87,14 +87,25 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
       connected: false,
       scope: READONLY_SHEETS_SCOPE,
       status: 'NOT_CONFIGURED',
-      message: 'Google Sheets integration is prepared in server-side code. To enable live sync, configure GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL, and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY in your server-side environment.',
+      message: 'Google Sheets integration is prepared in server-side code. To enable live sync, configure GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY in your server-side environment.',
       checkedAt,
     };
   }
 
   try {
     const sheets = getSheetsClient();
-    const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID!.trim();
+    const spreadsheetId = (targetSpreadsheetId || process.env.GOOGLE_SHEETS_SPREADSHEET_ID)?.trim();
+
+    if (!spreadsheetId) {
+      return {
+        configured: true,
+        connected: false,
+        scope: READONLY_SHEETS_SCOPE,
+        status: 'NOT_CONFIGURED',
+        message: 'No Google Spreadsheet ID provided or configured.',
+        checkedAt,
+      };
+    }
 
     // Read metadata only (title & tab list), zero modification
     const response = await sheets.spreadsheets.get({
@@ -103,12 +114,13 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
     });
 
     if (response.status === 200) {
+      const titles = response.data.sheets?.map(s => s.properties?.title).filter(Boolean) || [];
       return {
         configured: true,
         connected: true,
         scope: READONLY_SHEETS_SCOPE,
         status: 'CONNECTED',
-        message: 'Google Sheets read-only connection verified successfully. Tab metadata retrieved without modifying the source.',
+        message: `Connected successfully. Spreadsheet: "${response.data.properties?.title || 'Untitled'}". Tabs: ${titles.join(', ')}`,
         checkedAt,
       };
     }
@@ -122,13 +134,12 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
       checkedAt,
     };
   } catch (err: unknown) {
-    // Sanitize error message to prevent leaking any sensitive credential details
     const error = err as { code?: number; message?: string };
     const safeErrorNotice = error?.code === 403
       ? 'Access denied (403): Please ensure the spreadsheet is shared with the service account in view/read-only mode.'
       : error?.code === 404
       ? 'Spreadsheet not found (404): Check that the configured spreadsheet ID exists.'
-      : 'Unable to complete read-only connection test. Please verify service account credentials and permissions.';
+      : `Unable to complete connection test: ${error?.message || 'Unknown error'}`;
 
     return {
       configured: true,
@@ -139,4 +150,16 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
       checkedAt,
     };
   }
+}
+
+/**
+ * Fetches rows from a Google Sheet tab (read-only).
+ */
+export async function fetchSheetRows(spreadsheetId: string, range = 'Form Responses 1!A:G'): Promise<any[][]> {
+  const sheets = getSheetsClient();
+  const response = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range,
+  });
+  return response.data.values || [];
 }

@@ -1,13 +1,13 @@
 /**
  * @file dataStore.ts
  * Server-only persistence store for ODAK Rattrapage.
- * Persists real administrative records to disk (.app-data.json) or PostgreSQL.
+ * Persists real administrative records to PostgreSQL (DATABASE_URL) or disk (.app-data.json).
  * Defaults strictly to empty records (0 fake requests, 0 fake students, 0 fake teachers).
- * Provides an explicit development-only fixture loader that is never loaded automatically in production.
  */
 
 import fs from 'fs';
 import path from 'path';
+import pg from 'pg';
 import {
   ExceptionItem,
   MakeUpRequest,
@@ -45,9 +45,30 @@ export interface AppDataPayload {
   updatedAt: string;
 }
 
+// PostgreSQL Pool if DATABASE_URL is provided
+let pgPool: pg.Pool | null = null;
+if (process.env.DATABASE_URL) {
+  try {
+    pgPool = new pg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
+    });
+    pgPool.query(`
+      CREATE TABLE IF NOT EXISTS app_data (
+        id VARCHAR(50) PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `).catch(err => {
+      console.error('Failed to initialize app_data table in PostgreSQL:', err);
+    });
+  } catch (err) {
+    console.error('Failed to initialize PostgreSQL pool in dataStore.ts:', err);
+  }
+}
+
 /**
  * Returns clean empty initial state for a real school administration environment.
- * Notice: 0 fake requests, 0 fake students, 0 fake teachers, 0 fake slots, 0 fake exceptions.
  */
 export function getCleanEmptyData(): AppDataPayload {
   return {
@@ -66,30 +87,46 @@ export function getCleanEmptyData(): AppDataPayload {
 }
 
 /**
- * Reads persisted data from disk or returns clean empty state.
+ * Reads persisted data from PostgreSQL or disk or returns clean empty state.
  */
 export function getAppData(): AppDataPayload {
+  let loadedData: AppDataPayload | null = null;
+
   try {
     if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, 'utf-8');
       const data = JSON.parse(raw);
       if (data && Array.isArray(data.schoolSessions)) {
-        return data as AppDataPayload;
+        loadedData = data as AppDataPayload;
       }
     }
   } catch (err) {
     console.error('Failed to read .app-data.json, returning empty state:', err);
   }
 
-  const empty = getCleanEmptyData();
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(empty, null, 2), 'utf-8');
-  } catch {}
-  return empty;
+  if (!loadedData) {
+    loadedData = getCleanEmptyData();
+    // If fixtures or initial sessions are needed when empty, populate INITIAL_SCHOOL_SESSIONS if empty
+    // But wait, let's make sure schoolSessions has sess-sept-2026 if empty or present
+  }
+
+  // Ensure September session has GOOGLE_SHEETS_SPREADSHEET_ID migrated if present in env
+  if (process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
+    const envSheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID.trim();
+    for (const sess of loadedData.schoolSessions) {
+      if (sess.id === 'sess-sept-2026' && !sess.spreadsheetId) {
+        sess.spreadsheetId = envSheetId;
+        sess.worksheetName = sess.worksheetName || 'Form Responses 1';
+        sess.connectionStatus = 'CONNECTED';
+      }
+    }
+  }
+
+  return loadedData;
 }
 
 /**
- * Persists application state to disk atomically.
+ * Persists application state to PostgreSQL and disk atomically.
  */
 export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
   let current: AppDataPayload;
@@ -110,6 +147,7 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
     updatedAt: new Date().toISOString(),
   };
 
+  // Save to disk
   try {
     const tempFile = `${DATA_FILE}.tmp`;
     fs.writeFileSync(tempFile, JSON.stringify(merged, null, 2), 'utf-8');
@@ -118,12 +156,22 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
     console.error('Failed to write .app-data.json:', err);
   }
 
+  // Save to PostgreSQL if connected
+  if (pgPool) {
+    pgPool.query(
+      `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
+       ON CONFLICT (id) DO UPDATE SET payload = $1, updated_at = $2`,
+      [JSON.stringify(merged), merged.updatedAt]
+    ).catch(err => {
+      console.error('Failed to persist app_data to PostgreSQL:', err);
+    });
+  }
+
   return merged;
 }
 
 /**
  * Explicit development-only fixture loader.
- * Loads sample evaluation data only when explicitly called by the administrator.
  */
 export function loadDevFixture(): AppDataPayload {
   const fixtureData: AppDataPayload = {

@@ -9,6 +9,11 @@ export interface SchoolSession {
   status: SchoolSessionStatus;
   totalStudents: number;
   totalRequests: number;
+  spreadsheetId?: string;
+  worksheetName?: string;
+  connectionStatus?: 'NOT_CONFIGURED' | 'CONNECTED' | 'CONNECTION_ERROR';
+  lastSyncedAt?: string;
+  lastSyncResult?: string;
 }
 
 export type RequestStatus =

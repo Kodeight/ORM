@@ -5,6 +5,10 @@ import {
   ShieldAlert,
   X,
   CalendarDays,
+  FileSpreadsheet,
+  RefreshCw,
+  AlertTriangle,
+  Check,
 } from 'lucide-react';
 import { MakeUpRequest, MakeUpSlot, SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -17,6 +21,7 @@ interface SchoolSessionsViewProps {
   onSelectActiveSession: (id: string) => void;
   onAddSession: (newSession: SchoolSession) => void;
   onUpdateSessionStatus: (id: string, status: 'ACTIVE' | 'UPCOMING' | 'ARCHIVED') => void;
+  onUpdateSessionSheets: (sessionId: string, spreadsheetId: string, worksheetName: string, connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR') => void;
 }
 
 export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
@@ -27,6 +32,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   onSelectActiveSession,
   onAddSession,
   onUpdateSessionStatus,
+  onUpdateSessionSheets,
 }) => {
   const { t } = useLanguage();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -34,6 +40,16 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const [shortCode, setShortCode] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+
+  // Per-session Google Sheets config modal state
+  const [editingSession, setEditingSession] = useState<SchoolSession | null>(null);
+  const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
+  const [worksheetNameInput, setWorksheetNameInput] = useState('');
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,12 +65,55 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       status: 'UPCOMING',
       totalStudents: 0,
       totalRequests: 0,
+      worksheetName: 'Form Responses 1',
+      connectionStatus: 'NOT_CONFIGURED',
     };
 
     onAddSession(newSession);
     setIsAddModalOpen(false);
     setName('');
     setShortCode('');
+  };
+
+  const handleOpenSheetsModal = (sess: SchoolSession) => {
+    setEditingSession(sess);
+    setSpreadsheetIdInput(sess.spreadsheetId || '');
+    setWorksheetNameInput(sess.worksheetName || 'Form Responses 1');
+    setTestResult(null);
+  };
+
+  const handleTestAndSaveSheets = async (saveAfterTest = false) => {
+    if (!editingSession) return;
+    setIsTestingConnection(true);
+    setTestResult(null);
+
+    try {
+      const res = await fetch('/api/sheets/test-spreadsheet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ spreadsheetId: spreadsheetIdInput }),
+      });
+      const data = await res.json();
+      if (data.connected) {
+        setTestResult({ success: true, message: data.message });
+        if (saveAfterTest) {
+          onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', 'CONNECTED');
+          setEditingSession(null);
+        }
+      } else {
+        setTestResult({ success: false, message: data.message || 'Échec de connexion au tableur.' });
+        if (saveAfterTest) {
+          onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', 'CONNECTION_ERROR');
+        }
+      }
+    } catch (err: any) {
+      setTestResult({ success: false, message: err.message || 'Erreur réseau lors du test de connexion.' });
+      if (saveAfterTest) {
+        onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', 'CONNECTION_ERROR');
+      }
+    } finally {
+      setIsTestingConnection(false);
+    }
   };
 
   return (
@@ -67,7 +126,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
             {t.sessions.isolationNoticeTitle}
           </p>
           <p className="text-neutral-300 leading-relaxed">
-            {t.sessions.isolationNoticeDesc}
+            {t.sessions.isolationNoticeDesc} Chaque session possède son propre tableur Google Sheets et ses données isolées.
           </p>
         </div>
       </div>
@@ -141,6 +200,26 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                     <span>{t.sessions.slotsConfigured}</span>
                     <span className="font-bold text-neutral-900 tabular-nums">{slotCount}</span>
                   </div>
+
+                  {/* Google Sheets per-session status indicator */}
+                  <div className="pt-2 mt-2 border-t border-neutral-100 flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-neutral-700">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="font-semibold">Google Sheets</span>
+                    </div>
+                    <button
+                      onClick={() => handleOpenSheetsModal(sess)}
+                      className={`text-[11px] font-bold px-2 py-1 rounded border transition cursor-pointer ${
+                        sess.spreadsheetId
+                          ? sess.connectionStatus === 'CONNECTION_ERROR'
+                            ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                          : 'bg-neutral-100 text-neutral-700 border-neutral-300 hover:bg-neutral-200'
+                      }`}
+                    >
+                      {sess.spreadsheetId ? (sess.connectionStatus === 'CONNECTION_ERROR' ? 'Erreur connexion' : 'Connecté') : 'Configurer ID'}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -185,7 +264,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
         )}
       </div>
 
-      {/* Add Modal */}
+      {/* Add Session Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-2xl border border-neutral-200">
@@ -257,6 +336,119 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Per-Session Google Sheets Configuration Modal */}
+      {editingSession && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white rounded-2xl p-6 shadow-2xl border border-neutral-200 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
+                <h3 className="text-sm font-bold text-neutral-900">
+                  Configuration Google Sheets — {editingSession.name}
+                </h3>
+              </div>
+              <button
+                onClick={() => setEditingSession(null)}
+                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="text-neutral-600 leading-relaxed">
+                Chaque session scolaire se connecte à son propre Google Spreadsheet ID. Les identifiants du compte de service (Google Service Account) restent partagés en arrière-plan.
+              </p>
+
+              <div>
+                <label className="block font-semibold text-neutral-700 mb-1">
+                  Google Spreadsheet ID (ID du tableur)
+                </label>
+                <input
+                  type="text"
+                  value={spreadsheetIdInput}
+                  onChange={(e) => setSpreadsheetIdInput(e.target.value)}
+                  placeholder="Ex: 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+                  className="w-full p-2.5 font-mono border border-neutral-300 rounded-lg text-xs"
+                />
+                <p className="text-[11px] text-neutral-400 mt-1">
+                  Extrait de l'URL du Google Sheet entre <code className="bg-neutral-100 px-1 py-0.5 rounded">/d/</code> et <code className="bg-neutral-100 px-1 py-0.5 rounded">/edit</code>.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-neutral-700 mb-1">
+                  Nom de la feuille / onglet (Worksheet)
+                </label>
+                <input
+                  type="text"
+                  value={worksheetNameInput}
+                  onChange={(e) => setWorksheetNameInput(e.target.value)}
+                  placeholder="Ex: Form Responses 1 ou Réponses au formulaire 1"
+                  className="w-full p-2.5 border border-neutral-300 rounded-lg text-xs"
+                />
+              </div>
+
+              {testResult && (
+                <div
+                  className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+                    testResult.success
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                      : 'bg-red-50 text-red-900 border-red-200'
+                  }`}
+                >
+                  {testResult.success ? (
+                    <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      {testResult.success ? 'Connexion réussie' : 'Échec de connexion'}
+                    </p>
+                    <p className="text-[11px] leading-relaxed">{testResult.message}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-neutral-100 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => handleTestAndSaveSheets(false)}
+                disabled={isTestingConnection || !spreadsheetIdInput.trim()}
+                className="flex items-center gap-1.5 px-3.5 py-2 border border-neutral-300 rounded-lg text-neutral-800 hover:bg-neutral-50 font-bold text-xs disabled:opacity-50 cursor-pointer"
+              >
+                {isTestingConnection ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-600" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                )}
+                <span>Tester la connexion</span>
+              </button>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingSession(null)}
+                  className="px-3.5 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer text-xs"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTestAndSaveSheets(true)}
+                  disabled={isTestingConnection || !spreadsheetIdInput.trim()}
+                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer text-xs disabled:opacity-50 shadow-xs"
+                >
+                  Enregistrer & Connecter
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

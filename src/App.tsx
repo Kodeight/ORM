@@ -226,6 +226,30 @@ export default function App() {
     syncToServer({ schoolSessions: nextSessions });
   };
 
+  const handleUpdateSessionSheets = (
+    sessionId: string,
+    spreadsheetId: string,
+    worksheetName: string,
+    connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR'
+  ) => {
+    const nextSessions = schoolSessions.map((s) => {
+      if (s.id === sessionId) {
+        return {
+          ...s,
+          spreadsheetId,
+          worksheetName,
+          connectionStatus,
+          lastSyncedAt: new Date().toISOString(),
+          lastSyncResult: connectionStatus === 'CONNECTED' ? 'Connexion validée avec succès' : 'Échec de connexion',
+        };
+      }
+      return s;
+    });
+    setSchoolSessions(nextSessions);
+    syncToServer({ schoolSessions: nextSessions });
+    showToast(`Configuration Google Sheets mise à jour pour la session.`);
+  };
+
   const handleAddSlot = (newSlot: MakeUpSlot) => {
     const nextSlots = [newSlot, ...slots];
     setSlots(nextSlots);
@@ -414,6 +438,7 @@ export default function App() {
                 onSelectActiveSession={handleSelectActiveSession}
                 onAddSession={handleAddSchoolSession}
                 onUpdateSessionStatus={handleUpdateSessionStatus}
+                onUpdateSessionSheets={handleUpdateSessionSheets}
               />
             )}
 

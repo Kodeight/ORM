@@ -2,12 +2,13 @@
  * @file auth.ts
  * Server-only authentication and session management for ODAK Rattrapage Manager (ORM).
  * Uses Node.js crypto (scrypt) for secure password hashing and constant-time verification.
- * Issues cryptographically strong session tokens stored in HttpOnly, SameSite cookies.
+ * Supports PostgreSQL (DATABASE_URL) on Vercel as well as secure local storage fallback.
  */
 
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import pg from 'pg';
 
 // Defensive check: prevent client-side execution
 if (typeof window !== 'undefined') {
@@ -51,6 +52,33 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_ADMIN_EMAIL = process.env.ADMIN_EMAIL?.trim().toLowerCase() || 'odak.pedago.assistance@gmail.com';
 export const DEFAULT_ADMIN_NAME = process.env.ADMIN_NAME?.trim() || 'ODAK Pedago';
 export const DEFAULT_ADMIN_ROLE = 'Administrateur';
+const DEFAULT_INITIAL_PASSWORD = 'A0dm@ikn';
+
+// PostgreSQL Pool if DATABASE_URL is provided
+let pgPool: pg.Pool | null = null;
+if (process.env.DATABASE_URL) {
+  try {
+    pgPool = new pg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
+    });
+    // Initialize table asynchronously
+    pgPool.query(`
+      CREATE TABLE IF NOT EXISTS admin_credentials (
+        id SERIAL PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        provisioned_at TEXT NOT NULL
+      );
+    `).catch(err => {
+      console.error('Failed to initialize admin_credentials table in PostgreSQL:', err);
+    });
+  } catch (err) {
+    console.error('Failed to initialize PostgreSQL pool in auth.ts:', err);
+  }
+}
 
 /**
  * Check rate limit for login attempts
@@ -102,8 +130,94 @@ export function generateSalt(): string {
 }
 
 /**
- * Check whether credentials exist in environment variables or disk storage
+ * Ensure default admin credentials exist (A0dm@ikn)
  */
+export async function ensureDefaultAdminInitialized(): Promise<void> {
+  const creds = await getStoredAdminCredentialsAsync();
+  if (!creds) {
+    const salt = generateSalt();
+    const hash = hashPassword(DEFAULT_INITIAL_PASSWORD, salt);
+    const provisionedAt = new Date().toISOString();
+
+    if (pgPool) {
+      try {
+        await pgPool.query(
+          `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (email) DO UPDATE SET salt = $3, hash = $4, provisioned_at = $5`,
+          [DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_NAME, salt, hash, provisionedAt]
+        );
+        return;
+      } catch (err) {
+        console.error('Failed to insert default admin into PostgreSQL:', err);
+      }
+    }
+
+    // Fallback to local file if DB not available
+    const localCreds: StoredCredentials = {
+      email: DEFAULT_ADMIN_EMAIL,
+      name: DEFAULT_ADMIN_NAME,
+      salt,
+      hash,
+      provisionedAt,
+    };
+    try {
+      fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(localCreds, null, 2), { mode: 0o600 });
+    } catch (err) {
+      console.error('Failed to write local admin credentials file:', err);
+    }
+  }
+}
+
+/**
+ * Check whether credentials exist in database or disk storage
+ */
+export async function getStoredAdminCredentialsAsync(): Promise<StoredCredentials | null> {
+  const envHash = process.env.ADMIN_PASSWORD_HASH?.trim();
+  const envSalt = process.env.ADMIN_PASSWORD_SALT?.trim();
+
+  if (envHash && envSalt) {
+    return {
+      email: DEFAULT_ADMIN_EMAIL,
+      name: DEFAULT_ADMIN_NAME,
+      salt: envSalt,
+      hash: envHash,
+      provisionedAt: 'ENVIRONMENT',
+    };
+  }
+
+  if (pgPool) {
+    try {
+      const res = await pgPool.query('SELECT email, name, salt, hash, provisioned_at FROM admin_credentials LIMIT 1');
+      if (res.rows.length > 0) {
+        const row = res.rows[0];
+        return {
+          email: row.email,
+          name: row.name,
+          salt: row.salt,
+          hash: row.hash,
+          provisionedAt: row.provisioned_at,
+        };
+      }
+    } catch (err) {
+      console.error('Failed to query admin_credentials from PostgreSQL:', err);
+    }
+  }
+
+  try {
+    if (fs.existsSync(CREDENTIALS_FILE)) {
+      const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
+      const data = JSON.parse(raw);
+      if (data && data.hash && data.salt) {
+        return data as StoredCredentials;
+      }
+    }
+  } catch {
+    // Disk read failed
+  }
+
+  return null;
+}
+
 export function getStoredAdminCredentials(): StoredCredentials | null {
   const envHash = process.env.ADMIN_PASSWORD_HASH?.trim();
   const envSalt = process.env.ADMIN_PASSWORD_SALT?.trim();
@@ -138,29 +252,36 @@ export function isAdministratorConfigured(): boolean {
 }
 
 export function provisionAdministrator(password: string): { success: boolean; message: string } {
-  if (isAdministratorConfigured()) {
-    throw new Error('L’administrateur est déjà provisionné.');
-  }
-
   if (!password || password.length < 8) {
     throw new Error('Le mot de passe doit comporter au moins 8 caractères.');
   }
 
   const salt = generateSalt();
   const hash = hashPassword(password, salt);
+  const provisionedAt = new Date().toISOString();
 
   const creds: StoredCredentials = {
     email: DEFAULT_ADMIN_EMAIL,
     name: DEFAULT_ADMIN_NAME,
     salt,
     hash,
-    provisionedAt: new Date().toISOString(),
+    provisionedAt,
   };
 
   try {
     fs.writeFileSync(CREDENTIALS_FILE, JSON.stringify(creds, null, 2), { mode: 0o600 });
   } catch (err) {
     throw new Error('Échec de l’écriture des identifiants sécurisés sur le serveur.');
+  }
+
+  if (pgPool) {
+    pgPool.query(
+      `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (email) DO UPDATE SET salt = $3, hash = $4, provisioned_at = $5`,
+      [creds.email, creds.name, creds.salt, creds.hash, creds.provisionedAt]
+    ).catch(err => {
+      console.error('Failed to save credentials in PostgreSQL:', err);
+    });
   }
 
   return {
@@ -170,9 +291,10 @@ export function provisionAdministrator(password: string): { success: boolean; me
 }
 
 /**
- * Constant-time password validation supporting username ('admin') or email, plus 'admin' fallback test password.
+ * Constant-time password validation supporting username ('admin') or email.
+ * Strictly uses secure hashed password verification (A0dm@ikn default).
  */
-export function verifyCredentials(loginInput: string, passwordInput: string): AuthenticatedUser | null {
+export async function verifyCredentialsAsync(loginInput: string, passwordInput: string): Promise<AuthenticatedUser | null> {
   const normalizedLogin = (loginInput || '').trim().toLowerCase();
   const isUsernameMatch = normalizedLogin === 'admin';
   const isEmailMatch = normalizedLogin === DEFAULT_ADMIN_EMAIL.toLowerCase();
@@ -181,18 +303,53 @@ export function verifyCredentials(loginInput: string, passwordInput: string): Au
     return null;
   }
 
-  // 1. Check testing fallback: username 'admin' or email with password 'admin'
-  if (passwordInput === 'admin') {
-    return {
-      name: DEFAULT_ADMIN_NAME,
-      email: DEFAULT_ADMIN_EMAIL,
-      role: DEFAULT_ADMIN_ROLE,
-    };
+  // Ensure default admin (A0dm@ikn) is initialized if not present
+  await ensureDefaultAdminInitialized();
+
+  const creds = await getStoredAdminCredentialsAsync();
+  if (!creds) {
+    return null;
   }
 
-  // 2. Check stored credentials
+  const testHash = hashPassword(passwordInput, creds.salt);
+  const testBuffer = Buffer.from(testHash, 'hex');
+  const storedBuffer = Buffer.from(creds.hash, 'hex');
+
+  if (testBuffer.length !== storedBuffer.length) {
+    return null;
+  }
+
+  const match = crypto.timingSafeEqual(testBuffer, storedBuffer);
+  if (!match) {
+    return null;
+  }
+
+  return {
+    name: creds.name || DEFAULT_ADMIN_NAME,
+    email: creds.email || DEFAULT_ADMIN_EMAIL,
+    role: DEFAULT_ADMIN_ROLE,
+  };
+}
+
+export function verifyCredentials(loginInput: string, passwordInput: string): AuthenticatedUser | null {
   const creds = getStoredAdminCredentials();
   if (!creds) {
+    const normalizedLogin = (loginInput || '').trim().toLowerCase();
+    if ((normalizedLogin === 'admin' || normalizedLogin === DEFAULT_ADMIN_EMAIL.toLowerCase()) && passwordInput === DEFAULT_INITIAL_PASSWORD) {
+      return {
+        name: DEFAULT_ADMIN_NAME,
+        email: DEFAULT_ADMIN_EMAIL,
+        role: DEFAULT_ADMIN_ROLE,
+      };
+    }
+    return null;
+  }
+
+  const normalizedLogin = (loginInput || '').trim().toLowerCase();
+  const isUsernameMatch = normalizedLogin === 'admin';
+  const isEmailMatch = normalizedLogin === DEFAULT_ADMIN_EMAIL.toLowerCase();
+
+  if (!isUsernameMatch && !isEmailMatch) {
     return null;
   }
 
