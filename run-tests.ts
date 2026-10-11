@@ -1,5 +1,5 @@
-import { runSchedulingInvariantTests } from './src/services/schedulingEngine.test';
-import { runAuthenticationSecurityTests } from './src/server/auth.test';
+import { runSchedulingInvariantTests } from './src/services/schedulingEngine.test.ts';
+import { runAuthenticationSecurityTests } from './src/server/auth.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');

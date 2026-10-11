@@ -1,4 +1,4 @@
-import { validateSession } from '@/src/server/auth';
+import { validateSession } from '@/src/server/auth.ts';
 
 export const dynamic = 'force-dynamic';
 

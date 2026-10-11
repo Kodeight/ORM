@@ -19,7 +19,7 @@ import {
   verifyCredentials,
   verifyCredentialsAsync,
   verifyPassword,
-} from './auth';
+} from './auth.ts';
 import bcrypt from 'bcryptjs';
 
 export async function runAuthenticationSecurityTests(): Promise<{

@@ -1,5 +1,5 @@
-import { validateSession } from '@/src/server/auth';
-import { getAppData, saveAppData } from '@/src/server/dataStore';
+import { validateSession } from '@/src/server/auth.ts';
+import { getAppData, saveAppData } from '@/src/server/dataStore.ts';
 
 export const dynamic = 'force-dynamic';
 

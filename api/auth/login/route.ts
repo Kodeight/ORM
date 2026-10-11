@@ -1,7 +1,7 @@
 import {
   createSession,
   verifyCredentialsAsync,
-} from '@/src/server/auth';
+} from '@/src/server/auth.ts';
 
 export const dynamic = 'force-dynamic';
 

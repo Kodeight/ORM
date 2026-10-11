@@ -1,4 +1,4 @@
-import { testSheetsConnection } from '@/src/server/googleSheets';
+import { testSheetsConnection } from '@/src/server/googleSheets.ts';
 
 export const dynamic = 'force-dynamic';
 

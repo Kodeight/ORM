@@ -203,3 +203,44 @@ export interface ImportPreviewRow {
   isTreated: boolean;
   sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
 }
+
+export interface TelegramTemplate {
+  id: string;
+  name: string;
+  content: string;
+}
+
+export const DEFAULT_TELEGRAM_TEMPLATES: TelegramTemplate[] = [
+  {
+    id: 'tmpl-proposition',
+    name: 'Proposition de créneau de rattrapage',
+    content: `Bonjour {nom_etudiant} 👋, ici la coordination pédagogique d'ODAK Akademie.
+
+Concernant ta demande de rattrapage pour la {lecon_manquee} :
+Nous te proposons la session suivante :
+📅 {jour_date}
+⏰ {horaire}
+👨‍🏫 Enseignant : {nom_professeur}
+
+Est-ce que cet horaire te convient pour assister au cours ? Merci de nous confirmer rapidement afin de bloquer ta place.`,
+  },
+  {
+    id: 'tmpl-zoom',
+    name: 'Transmission du lien Zoom',
+    content: `Parfait {nom_etudiant} ! Ta place est confirmée pour le rattrapage :
+📅 {jour_date} à {horaire}
+👨‍🏫 {nom_professeur}
+
+🔗 Voici ton lien Zoom pour rejoindre la session :
+{lien_zoom}
+
+Merci d'arriver 5 minutes avant le début du cours. Bon apprentissage avec ODAK Akademie ! 🇩🇪`,
+  },
+  {
+    id: 'tmpl-relance',
+    name: 'Relance disponibilité',
+    content: `Bonjour {nom_etudiant}, nous attendons toujours ta confirmation pour le rattrapage ({lecon_manquee}) prévu le {jour_date}.
+Merci de nous indiquer si tu seras présent ou si tu souhaites un autre créneau.`,
+  },
+];
+

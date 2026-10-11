@@ -21,10 +21,11 @@ import {
   SchoolSession,
   Student,
   Teacher,
+  TelegramTemplate,
   TimetableSlot,
+  DEFAULT_TELEGRAM_TEMPLATES,
 } from './types';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
-import { DEFAULT_TELEGRAM_TEMPLATES, TelegramTemplate } from './services/storage';
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { useLanguage } from './i18n/LanguageContext';

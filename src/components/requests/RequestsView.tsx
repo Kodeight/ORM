@@ -16,12 +16,12 @@ import {
   MakeUpSlot,
   RequestStatus,
   SchoolSession,
+  TelegramTemplate,
   TimetableSlot,
   ZoomLinkStatus,
 } from '../../types';
 import { SlotRecommendationModal } from './SlotRecommendationModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
-import { TelegramTemplate } from '../../services/storage';
 import { useLanguage } from '../../i18n/LanguageContext';
 
 interface RequestsViewProps {

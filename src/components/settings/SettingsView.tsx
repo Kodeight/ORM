@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
-import { TelegramTemplate } from '../../services/storage';
+import { TelegramTemplate } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
 

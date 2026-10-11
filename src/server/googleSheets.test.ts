@@ -2,7 +2,7 @@ import {
   READONLY_SHEETS_SCOPE,
   getSheetsConfigurationState,
   testSheetsConnection,
-} from './googleSheets';
+} from './googleSheets.ts';
 
 export async function runGoogleSheetsSecurityTests(): Promise<{
   passed: number;

@@ -5,8 +5,8 @@
  * Sends HttpOnly cookies and Bearer tokens for seamless persistence in production and iframe environments.
  */
 
-import { AppDataPayload } from '../server/dataStore';
-import { AuthenticatedUser } from '../server/auth';
+import { AppDataPayload } from '../server/dataStore.ts';
+import { AuthenticatedUser } from '../server/auth.ts';
 
 export interface AuthStatusResponse {
   configured: boolean;

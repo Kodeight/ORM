@@ -1,8 +1,8 @@
 import {
   evaluateCandidateSlots,
   DEFAULT_SCHEDULING_CONFIG,
-} from './schedulingEngine';
-import { MakeUpRequest, MakeUpSlot, TimetableSlot } from '../types';
+} from './schedulingEngine.ts';
+import { MakeUpRequest, MakeUpSlot, TimetableSlot } from '../types/index.ts';
 
 /**
  * Automated Verification Suite for ODAK Scheduling Invariants

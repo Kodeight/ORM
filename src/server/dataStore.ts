@@ -9,12 +9,14 @@ import fs from 'fs';
 import path from 'path';
 import pg from 'pg';
 import {
+  DEFAULT_TELEGRAM_TEMPLATES,
   ExceptionItem,
   MakeUpRequest,
   MakeUpSlot,
   SchoolSession,
   Student,
   Teacher,
+  TelegramTemplate,
   TimetableSlot,
 } from '../types/index.ts';
 import {
@@ -27,7 +29,6 @@ import {
   INITIAL_TIMETABLE,
 } from '../services/mockData.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
-import { DEFAULT_TELEGRAM_TEMPLATES, TelegramTemplate } from '../services/storage.ts';
 
 const DATA_FILE = path.resolve(process.cwd(), '.app-data.json');
 

@@ -1,4 +1,4 @@
-import { invalidateSession } from '@/src/server/auth';
+import { invalidateSession } from '@/src/server/auth.ts';
 
 export const dynamic = 'force-dynamic';
 

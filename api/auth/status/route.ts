@@ -1,6 +1,6 @@
 import {
   isAdministratorConfiguredAsync,
-} from '@/src/server/auth';
+} from '@/src/server/auth.ts';
 
 export const dynamic = 'force-dynamic';
 
