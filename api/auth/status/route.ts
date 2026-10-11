@@ -1,24 +1,22 @@
 import {
-  DEFAULT_ADMIN_EMAIL,
-  DEFAULT_ADMIN_NAME,
-  isAdministratorConfigured,
+  isAdministratorConfiguredAsync,
 } from '@/src/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/auth/status
- * Next.js App Router compatible endpoint reporting administrator provisioning status.
+ * Route reporting administrator provisioning status without exposing credentials.
  */
 export async function GET() {
-  const configured = isAdministratorConfigured();
+  const status = await isAdministratorConfiguredAsync();
   return Response.json({
-    configured,
-    setupRequired: !configured,
-    adminEmail: DEFAULT_ADMIN_EMAIL,
-    adminName: DEFAULT_ADMIN_NAME,
-    message: configured
+    configured: status.configured,
+    setupRequired: !status.configured,
+    adminEmail: status.adminEmail || '',
+    adminName: status.adminName || 'ODAK Pedago',
+    message: status.configured
       ? 'Système authentifié prêt.'
-      : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
+      : 'Configuration requise : le compte administrateur doit être initialisé.',
   });
 }

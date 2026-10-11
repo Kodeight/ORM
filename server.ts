@@ -8,9 +8,13 @@ import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
   createSession,
+  createUserAsync,
   invalidateSession,
   isAdministratorConfigured,
+  isAdministratorConfiguredAsync,
+  listUsersAsync,
   provisionAdministrator,
+  provisionAdministratorAsync,
   validateSession,
   verifyCredentialsAsync,
   checkRateLimit,
@@ -50,7 +54,7 @@ const COOKIE_OPTIONS = {
  * Enforces valid active administrator session before any privileged data can be accessed.
  */
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const token = req.cookies?.[COOKIE_NAME];
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = validateSession(token);
 
   if (!session) {
@@ -73,17 +77,24 @@ function requireAuth(req: express.Request, res: express.Response, next: express.
  * Reports whether the administrator has been provisioned.
  * Never leaks passwords or private secrets.
  */
-app.get('/api/auth/status', (req, res) => {
-  const configured = isAdministratorConfigured();
-  res.json({
-    configured,
-    setupRequired: !configured,
-    adminEmail: DEFAULT_ADMIN_EMAIL,
-    adminName: DEFAULT_ADMIN_NAME,
-    message: configured
-      ? 'Système authentifié prêt.'
-      : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
-  });
+app.get('/api/auth/status', async (req, res) => {
+  try {
+    const status = await isAdministratorConfiguredAsync();
+    res.json({
+      configured: status.configured,
+      setupRequired: !status.configured,
+      adminEmail: status.adminEmail || '',
+      adminName: status.adminName || 'ODAK Pedago',
+      message: status.configured
+        ? 'Système authentifié prêt.'
+        : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      error: 'SERVER_ERROR',
+      message: 'Impossible de vérifier l’état du serveur d’authentification.',
+    });
+  }
 });
 
 /**
@@ -91,9 +102,9 @@ app.get('/api/auth/status', (req, res) => {
  * One-time setup endpoint to initialize the administrator password.
  * Permanently locks once provisioned.
  */
-app.post('/api/auth/provision', (req, res) => {
+app.post('/api/auth/provision', async (req, res) => {
   try {
-    const { password } = req.body;
+    const { password, email, name } = req.body;
     if (!password || typeof password !== 'string' || password.length < 8) {
       return res.status(400).json({
         error: 'INVALID_PASSWORD',
@@ -101,7 +112,7 @@ app.post('/api/auth/provision', (req, res) => {
       });
     }
 
-    const result = provisionAdministrator(password);
+    const result = await provisionAdministratorAsync(password, email, name);
     res.json(result);
   } catch (err: any) {
     res.status(403).json({
@@ -113,10 +124,10 @@ app.post('/api/auth/provision', (req, res) => {
 
 /**
  * POST /api/auth/login
- * Validates administrator credentials using scrypt and timing-safe equality.
- * Sets secure HttpOnly cookie.
+ * Validates administrator credentials using secure password verification.
+ * Sets secure HttpOnly cookie and returns signed bearer token.
  */
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body;
 
   if (!email || !password) {
@@ -135,36 +146,48 @@ app.post('/api/auth/login', (req, res) => {
     });
   }
 
-  // Artificial jitter to prevent side-channel timing analysis
-  setTimeout(async () => {
-    const user = await verifyCredentialsAsync(email, password);
+  try {
+    const authResult = await verifyCredentialsAsync(email, password);
 
-    if (!user) {
+    if (!authResult.success || !authResult.user) {
       recordFailedAttempt(clientIdentifier);
+      if (authResult.errorCode === 'ACCOUNT_DISABLED') {
+        return res.status(403).json({
+          error: 'ACCOUNT_DISABLED',
+          message: 'Ce compte est désactivé. Veuillez contacter un administrateur.',
+        });
+      }
       return res.status(401).json({
         error: 'INVALID_CREDENTIALS',
-        message: 'Identifiants invalides. Veuillez vérifier votre identifiant/e-mail et votre mot de passe.',
+        message: 'Identifiants invalides. Veuillez vérifier votre adresse e-mail et votre mot de passe.',
       });
     }
 
     resetRateLimit(clientIdentifier);
-    const session = createSession(user);
+    const session = createSession(authResult.user);
     res.cookie(COOKIE_NAME, session.token, COOKIE_OPTIONS);
 
     res.json({
       success: true,
       user: session.user,
+      token: session.token,
       message: 'Authentification réussie.',
     });
-  }, 100);
+  } catch (err: any) {
+    console.error('[auth] Login error:', err);
+    res.status(500).json({
+      error: 'SERVER_ERROR',
+      message: 'Le serveur est momentanément indisponible. Réessayez dans quelques instants.',
+    });
+  }
 });
 
 /**
  * GET /api/auth/me
- * Validates current session cookie and returns user profile.
+ * Validates current session cookie or Bearer token and returns user profile.
  */
 app.get('/api/auth/me', (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME];
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = validateSession(token);
 
   if (!session) {
@@ -185,10 +208,40 @@ app.get('/api/auth/me', (req, res) => {
  * Destroys session token and clears cookie.
  */
 app.post('/api/auth/logout', (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME];
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   invalidateSession(token);
   res.clearCookie(COOKIE_NAME, { path: '/' });
   res.json({ success: true, message: 'Session terminée avec succès.' });
+});
+
+/**
+ * GET /api/users
+ * Returns list of registered users. Requires active administrator session.
+ */
+app.get('/api/users', requireAuth, async (req, res) => {
+  try {
+    const users = await listUsersAsync();
+    res.json({ success: true, users });
+  } catch (err: any) {
+    res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+/**
+ * POST /api/users
+ * Creates a new user in Neon PostgreSQL. Requires active administrator session.
+ */
+app.post('/api/users', requireAuth, async (req, res) => {
+  try {
+    const { email, name, password, username, role } = req.body;
+    if (!email || !password || !name) {
+      return res.status(400).json({ error: 'MISSING_FIELDS', message: 'Nom, e-mail et mot de passe requis.' });
+    }
+    const result = await createUserAsync({ email, name, password, username, role });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: 'USER_CREATION_FAILED', message: err.message });
+  }
 });
 
 // ==========================================

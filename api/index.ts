@@ -5,9 +5,13 @@ import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
   createSession,
+  createUserAsync,
   invalidateSession,
   isAdministratorConfigured,
+  isAdministratorConfiguredAsync,
+  listUsersAsync,
   provisionAdministrator,
+  provisionAdministratorAsync,
   validateSession,
   verifyCredentialsAsync,
   checkRateLimit,
@@ -35,32 +39,36 @@ const COOKIE_OPTIONS = {
 };
 
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const token = req.cookies?.[COOKIE_NAME];
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = validateSession(token);
   if (!session) {
-    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Accès refusé.' });
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Accès refusé. Session administrateur requise.' });
   }
   (req as any).user = session.user;
   next();
 }
 
 // Authentication Endpoints
-app.get('/api/auth/status', (req, res) => {
-  const configured = isAdministratorConfigured();
-  res.json({
-    configured,
-    setupRequired: !configured,
-    adminEmail: DEFAULT_ADMIN_EMAIL,
-    adminName: DEFAULT_ADMIN_NAME,
-    message: configured
-      ? 'Système authentifié prêt.'
-      : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
-  });
+app.get('/api/auth/status', async (req, res) => {
+  try {
+    const status = await isAdministratorConfiguredAsync();
+    res.json({
+      configured: status.configured,
+      setupRequired: !status.configured,
+      adminEmail: status.adminEmail || '',
+      adminName: status.adminName || 'ODAK Pedago',
+      message: status.configured
+        ? 'Système authentifié prêt.'
+        : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'SERVER_ERROR', message: 'Impossible de vérifier l’état du serveur.' });
+  }
 });
 
-app.post('/api/auth/provision', (req, res) => {
+app.post('/api/auth/provision', async (req, res) => {
   try {
-    const { password } = req.body;
+    const { password, email, name } = req.body;
     if (!password || typeof password !== 'string' || password.length < 8) {
       return res.status(400).json({
         error: 'INVALID_PASSWORD',
@@ -68,7 +76,7 @@ app.post('/api/auth/provision', (req, res) => {
       });
     }
 
-    const result = provisionAdministrator(password);
+    const result = await provisionAdministratorAsync(password, email, name);
     res.json(result);
   } catch (err: any) {
     res.status(403).json({
@@ -78,35 +86,92 @@ app.post('/api/auth/provision', (req, res) => {
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body;
+  if (!email || !password) {
+    return res.status(400).json({
+      error: 'MISSING_FIELDS',
+      message: 'Veuillez saisir votre identifiant et votre mot de passe.',
+    });
+  }
+
   const clientIdentifier = (email || req.ip || 'unknown').trim().toLowerCase();
-  
-  setTimeout(async () => {
-    const user = await verifyCredentialsAsync(email, password);
-    if (!user) {
+  const rateLimit = checkRateLimit(clientIdentifier);
+  if (!rateLimit.allowed) {
+    return res.status(429).json({
+      error: 'TOO_MANY_REQUESTS',
+      message: `Trop de tentatives infructueuses. Veuillez réessayer dans ${Math.ceil((rateLimit.retryAfterSeconds || 900) / 60)} minutes.`,
+    });
+  }
+
+  try {
+    const authResult = await verifyCredentialsAsync(email, password);
+    if (!authResult.success || !authResult.user) {
       recordFailedAttempt(clientIdentifier);
-      return res.status(401).json({ error: 'INVALID_CREDENTIALS' });
+      if (authResult.errorCode === 'ACCOUNT_DISABLED') {
+        return res.status(403).json({
+          error: 'ACCOUNT_DISABLED',
+          message: 'Ce compte est désactivé. Veuillez contacter un administrateur.',
+        });
+      }
+      return res.status(401).json({
+        error: 'INVALID_CREDENTIALS',
+        message: 'Identifiants invalides. Veuillez vérifier votre adresse e-mail et votre mot de passe.',
+      });
     }
+
     resetRateLimit(clientIdentifier);
-    const session = createSession(user);
+    const session = createSession(authResult.user);
     res.cookie(COOKIE_NAME, session.token, COOKIE_OPTIONS);
-    res.json({ success: true, user: session.user });
-  }, 100);
+    return res.json({
+      success: true,
+      user: session.user,
+      token: session.token,
+      message: 'Authentification réussie.',
+    });
+  } catch (err: any) {
+    console.error('[auth] Login error:', err);
+    return res.status(500).json({
+      error: 'SERVER_ERROR',
+      message: 'Le serveur est momentanément indisponible. Réessayez dans quelques instants.',
+    });
+  }
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME];
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = validateSession(token);
   if (!session) return res.status(401).json({ authenticated: false, user: null });
-  res.json({ authenticated: true, user: session.user });
+  return res.json({ authenticated: true, user: session.user });
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME];
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   invalidateSession(token);
   res.clearCookie(COOKIE_NAME, { path: '/' });
-  res.json({ success: true });
+  return res.json({ success: true, message: 'Session terminée avec succès.' });
+});
+
+app.get('/api/users', requireAuth, async (req, res) => {
+  try {
+    const users = await listUsersAsync();
+    res.json({ success: true, users });
+  } catch (err: any) {
+    res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+app.post('/api/users', requireAuth, async (req, res) => {
+  try {
+    const { email, name, password, username, role } = req.body;
+    if (!email || !password || !name) {
+      return res.status(400).json({ error: 'MISSING_FIELDS', message: 'Nom, e-mail et mot de passe requis.' });
+    }
+    const result = await createUserAsync({ email, name, password, username, role });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: 'USER_CREATION_FAILED', message: err.message });
+  }
 });
 
 // Data Endpoints

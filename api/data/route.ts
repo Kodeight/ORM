@@ -4,6 +4,10 @@ import { getAppData, saveAppData } from '@/src/server/dataStore';
 export const dynamic = 'force-dynamic';
 
 function getSessionToken(req: Request): string | undefined {
+  const authHeader = req.headers.get('authorization');
+  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+    return authHeader.slice(7).trim();
+  }
   const cookieHeader = req.headers.get('cookie') || '';
   const match = cookieHeader.match(/odak_session=([^;]+)/);
   return match ? match[1] : undefined;

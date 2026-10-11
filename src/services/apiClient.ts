@@ -2,7 +2,7 @@
  * @file apiClient.ts
  * Type-safe API client for ODAK Rattrapage.
  * Handles communication with secure server-side authentication and data persistence routes.
- * Always includes credentials (cookies) in requests.
+ * Sends HttpOnly cookies and Bearer tokens for seamless persistence in production and iframe environments.
  */
 
 import { AppDataPayload } from '../server/dataStore';
@@ -19,6 +19,7 @@ export interface AuthStatusResponse {
 export interface LoginResponse {
   success: boolean;
   user?: AuthenticatedUser;
+  token?: string;
   error?: string;
   message?: string;
 }
@@ -28,65 +29,142 @@ export interface MeResponse {
   user: AuthenticatedUser | null;
 }
 
+let currentBearerToken: string | null = null;
+
+try {
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    currentBearerToken = window.sessionStorage.getItem('odak_auth_token');
+  }
+} catch {}
+
+export function setAuthToken(token: string | null): void {
+  currentBearerToken = token;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      if (token) {
+        window.sessionStorage.setItem('odak_auth_token', token);
+      } else {
+        window.sessionStorage.removeItem('odak_auth_token');
+      }
+    }
+  } catch {}
+}
+
+export function getAuthHeaders(): HeadersInit {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (currentBearerToken) {
+    headers['Authorization'] = `Bearer ${currentBearerToken}`;
+  }
+  return headers;
+}
+
 export class ApiClient {
   /**
    * Check if administrator has been provisioned
    */
   static async getAuthStatus(): Promise<AuthStatusResponse> {
-    const res = await fetch('/api/auth/status');
-    if (!res.ok) {
-      throw new Error('Impossible de contacter le serveur d’authentification.');
+    try {
+      const res = await fetch('/api/auth/status', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        const err = new Error('SERVER_UNAVAILABLE');
+        (err as any).code = 'SERVER_UNAVAILABLE';
+        throw err;
+      }
+      return data;
+    } catch (err: any) {
+      if (err.code) throw err;
+      const netErr = new Error('SERVER_UNAVAILABLE');
+      (netErr as any).code = 'SERVER_UNAVAILABLE';
+      throw netErr;
     }
-    return res.json();
   }
 
   /**
    * Initialize administrator credentials during initial setup
    */
-  static async provisionAdmin(password: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch('/api/auth/provision', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
+  static async provisionAdmin(
+    password: string,
+    email?: string,
+    name?: string
+  ): Promise<{ success: boolean; message: string }> {
+    try {
+      const res = await fetch('/api/auth/provision', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ password, email, name }),
+      });
 
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || 'Échec de l’initialisation de l’administrateur.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        const err = new Error(data?.message || data?.error || 'PROVISIONING_FAILED');
+        (err as any).code = data?.error || 'PROVISIONING_FAILED';
+        throw err;
+      }
+      return data;
+    } catch (err: any) {
+      if (err.code) throw err;
+      const netErr = new Error('SERVER_UNAVAILABLE');
+      (netErr as any).code = 'SERVER_UNAVAILABLE';
+      throw netErr;
     }
-    return data;
   }
 
   /**
    * Authenticate with email and password
    */
   static async login(email: string, password: string): Promise<LoginResponse> {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ email, password }),
-    });
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ email, password }),
+      });
 
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || 'Échec de la connexion.');
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data) {
+        const code = data?.error || (res.status >= 500 ? 'SERVER_UNAVAILABLE' : 'INVALID_CREDENTIALS');
+        const err = new Error(code);
+        (err as any).code = code;
+        (err as any).status = res.status;
+        (err as any).serverMessage = data?.message;
+        throw err;
+      }
+
+      if (data.token) {
+        setAuthToken(data.token);
+      }
+
+      return data;
+    } catch (err: any) {
+      if (err.code) throw err;
+      const netErr = new Error('SERVER_UNAVAILABLE');
+      (netErr as any).code = 'SERVER_UNAVAILABLE';
+      throw netErr;
     }
-    return data;
   }
 
   /**
-   * Validate current session cookie
+   * Validate current session cookie / Bearer token
    */
   static async getCurrentUser(): Promise<MeResponse> {
     try {
       const res = await fetch('/api/auth/me', {
+        headers: getAuthHeaders(),
         credentials: 'include',
       });
       if (!res.ok) {
         return { authenticated: false, user: null };
       }
-      return res.json();
+      return await res.json();
     } catch {
       return { authenticated: false, user: null };
     }
@@ -99,10 +177,13 @@ export class ApiClient {
     try {
       await fetch('/api/auth/logout', {
         method: 'POST',
+        headers: getAuthHeaders(),
         credentials: 'include',
       });
     } catch (err) {
       console.error('Logout error:', err);
+    } finally {
+      setAuthToken(null);
     }
   }
 
@@ -111,6 +192,7 @@ export class ApiClient {
    */
   static async getAppData(): Promise<AppDataPayload> {
     const res = await fetch('/api/data', {
+      headers: getAuthHeaders(),
       credentials: 'include',
     });
 
@@ -131,7 +213,7 @@ export class ApiClient {
   static async saveAppData(data: Partial<AppDataPayload>): Promise<void> {
     const res = await fetch('/api/data', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       credentials: 'include',
       body: JSON.stringify(data),
     });
@@ -151,6 +233,7 @@ export class ApiClient {
   static async loadDevFixture(): Promise<AppDataPayload> {
     const res = await fetch('/api/dev/load-fixture', {
       method: 'POST',
+      headers: getAuthHeaders(),
       credentials: 'include',
     });
 
@@ -168,6 +251,7 @@ export class ApiClient {
   static async clearAllData(): Promise<AppDataPayload> {
     const res = await fetch('/api/dev/clear-data', {
       method: 'POST',
+      headers: getAuthHeaders(),
       credentials: 'include',
     });
 

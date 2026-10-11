@@ -1,13 +1,13 @@
 import {
   createSession,
-  verifyCredentials,
+  verifyCredentialsAsync,
 } from '@/src/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * POST /api/auth/login
- * Next.js App Router compatible login route handler.
+ * Standalone route handler with async DB verification.
  */
 export async function POST(req: Request) {
   try {
@@ -19,8 +19,14 @@ export async function POST(req: Request) {
       );
     }
 
-    const user = verifyCredentials(email, password);
-    if (!user) {
+    const authResult = await verifyCredentialsAsync(email, password);
+    if (!authResult.success || !authResult.user) {
+      if (authResult.errorCode === 'ACCOUNT_DISABLED') {
+        return Response.json(
+          { error: 'ACCOUNT_DISABLED', message: 'Ce compte est désactivé.' },
+          { status: 403 }
+        );
+      }
       return Response.json(
         {
           error: 'INVALID_CREDENTIALS',
@@ -30,7 +36,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const session = createSession(user);
+    const session = createSession(authResult.user);
     const headers = new Headers();
     headers.append(
       'Set-Cookie',
@@ -38,7 +44,7 @@ export async function POST(req: Request) {
     );
 
     return Response.json(
-      { success: true, user: session.user, message: 'Authentification réussie.' },
+      { success: true, user: session.user, token: session.token, message: 'Authentification réussie.' },
       { headers }
     );
   } catch {

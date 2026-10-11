@@ -46,13 +46,35 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [setupSuccessMessage, setSetupSuccessMessage] = useState<string | null>(null);
 
+  const getLocalizedErrorMessage = (errorCode: string): string => {
+    switch (errorCode) {
+      case 'SERVER_UNAVAILABLE':
+      case 'SERVER_ERROR':
+        return t.auth.serverUnavailable;
+      case 'INVALID_CREDENTIALS':
+        return t.auth.invalidCredentials;
+      case 'ACCOUNT_DISABLED':
+        return t.auth.accountDisabled;
+      case 'MISSING_FIELDS':
+        return t.auth.missingFields;
+      case 'TOO_MANY_REQUESTS':
+        return t.auth.tooManyRequests;
+      case 'SESSION_EXPIRED':
+        return t.auth.sessionExpired;
+      case 'PASSWORD_TOO_SHORT':
+        return t.auth.passwordLength;
+      default:
+        return errorCode || t.auth.unexpectedError;
+    }
+  };
+
   const fetchStatus = async () => {
     try {
       setIsCheckingStatus(true);
       const status = await ApiClient.getAuthStatus();
       setAuthStatus(status);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Impossible de vérifier l’état du serveur.');
+      setErrorMessage(getLocalizedErrorMessage(err.code || err.message));
     } finally {
       setIsCheckingStatus(false);
     }
@@ -66,21 +88,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setErrorMessage(null);
 
-    if (!email || !password) {
-      setErrorMessage('Veuillez renseigner votre identifiant/e-mail et votre mot de passe.');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setErrorMessage(t.auth.missingFields);
       return;
     }
 
     try {
       setIsLoading(true);
-      const res = await ApiClient.login(email, password);
+      const res = await ApiClient.login(trimmedEmail, password);
       if (res.success && res.user) {
         onLoginSuccess(res.user);
       } else {
-        setErrorMessage(res.message || 'Identifiants invalides.');
+        setErrorMessage(t.auth.invalidCredentials);
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Identifiants invalides. Veuillez réessayer.');
+      const code = err.code || err.message;
+      setErrorMessage(getLocalizedErrorMessage(code));
     } finally {
       setIsLoading(false);
     }
@@ -91,18 +115,21 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     setErrorMessage(null);
 
     if (setupPassword.length < 8) {
-      setErrorMessage('Le mot de passe doit comporter au moins 8 caractères.');
+      setErrorMessage(t.auth.passwordLength);
       return;
     }
 
     if (setupPassword !== setupConfirm) {
-      setErrorMessage('Les mots de passe ne correspondent pas.');
+      setErrorMessage(t.auth.passwordsDoNotMatch);
       return;
     }
 
     try {
       setIsProvisioning(true);
-      const res = await ApiClient.provisionAdmin(setupPassword);
+      const res = await ApiClient.provisionAdmin(
+        setupPassword,
+        authStatus?.adminEmail || undefined
+      );
       setSetupSuccessMessage(res.message);
       // Auto-login or refresh status
       setTimeout(async () => {
@@ -119,9 +146,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         } catch {
           await fetchStatus();
         }
-      }, 600);
+      }, 500);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Échec de l’initialisation.');
+      setErrorMessage(getLocalizedErrorMessage(err.code || err.message));
     } finally {
       setIsProvisioning(false);
     }

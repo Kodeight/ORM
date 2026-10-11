@@ -1,15 +1,31 @@
 import { runSchedulingInvariantTests } from './src/services/schedulingEngine.test';
+import { runAuthenticationSecurityTests } from './src/server/auth.test';
 
-console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
-const { passed, failed, logs } = runSchedulingInvariantTests();
+async function main() {
+  console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
+  const schedResults = runSchedulingInvariantTests();
+  for (const log of schedResults.logs) {
+    console.log(log);
+  }
 
-for (const log of logs) {
-  console.log(log);
+  console.log('\n--- Running ODAK Rattrapage Authentication & Security Test Suite ---');
+  const authResults = await runAuthenticationSecurityTests();
+  for (const log of authResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed;
+
+  console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
+  if (totalFailed > 0) {
+    process.exit(1);
+  } else {
+    console.log('All scheduling invariants and authentication security tests passed successfully.');
+  }
 }
 
-console.log(`\nResults: ${passed} passed, ${failed} failed.`);
-if (failed > 0) {
+main().catch((err) => {
+  console.error('Fatal test error:', err);
   process.exit(1);
-} else {
-  console.log('All scheduling invariants verified successfully.');
-}
+});
