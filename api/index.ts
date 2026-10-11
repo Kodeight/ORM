@@ -52,7 +52,30 @@ app.get('/api/auth/status', (req, res) => {
     setupRequired: !configured,
     adminEmail: DEFAULT_ADMIN_EMAIL,
     adminName: DEFAULT_ADMIN_NAME,
+    message: configured
+      ? 'Système authentifié prêt.'
+      : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
   });
+});
+
+app.post('/api/auth/provision', (req, res) => {
+  try {
+    const { password } = req.body;
+    if (!password || typeof password !== 'string' || password.length < 8) {
+      return res.status(400).json({
+        error: 'INVALID_PASSWORD',
+        message: 'Le mot de passe doit comporter au moins 8 caractères.',
+      });
+    }
+
+    const result = provisionAdministrator(password);
+    res.json(result);
+  } catch (err: any) {
+    res.status(403).json({
+      error: 'PROVISIONING_FAILED',
+      message: err.message || 'Impossible de provisionner l’administrateur.',
+    });
+  }
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -90,9 +113,56 @@ app.post('/api/auth/logout', (req, res) => {
 app.get('/api/data', requireAuth, (req, res) => res.json(getAppData()));
 app.put('/api/data', requireAuth, (req, res) => res.json({ success: true, data: saveAppData(req.body) }));
 
+app.post('/api/dev/load-fixture', requireAuth, (req, res) => {
+  const fixture = loadDevFixture();
+  res.json({
+    success: true,
+    message: 'Fixture de développement chargée avec succès.',
+    data: fixture,
+  });
+});
+
+app.post('/api/dev/clear-data', requireAuth, (req, res) => {
+  const cleared = clearAllData();
+  res.json({
+    success: true,
+    message: 'Toutes les données ont été réinitialisées à l’état vide.',
+    data: cleared,
+  });
+});
+
 // Sheets Endpoints
-app.get('/api/sheets/status', requireAuth, async (req, res) => {
-  res.json(await testSheetsConnection());
+app.get('/api/sheets/status', async (req, res) => {
+  try {
+    const status = await testSheetsConnection();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({
+      configured: false,
+      connected: false,
+      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
+      status: 'CONNECTION_ERROR',
+      message: 'Failed to verify Google Sheets integration status.',
+      checkedAt: new Date().toISOString(),
+    });
+  }
+});
+
+app.post('/api/sheets/test-spreadsheet', requireAuth, async (req, res) => {
+  try {
+    const { spreadsheetId } = req.body;
+    const status = await testSheetsConnection(spreadsheetId);
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({
+      configured: false,
+      connected: false,
+      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
+      status: 'CONNECTION_ERROR',
+      message: err.message || 'Failed to test spreadsheet connection.',
+      checkedAt: new Date().toISOString(),
+    });
+  }
 });
 
 app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
