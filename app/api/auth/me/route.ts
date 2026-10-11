@@ -1,0 +1,24 @@
+import { validateSession } from '@/src/server/auth';
+
+export const dynamic = 'force-dynamic';
+
+function getSessionToken(req: Request): string | undefined {
+  const cookieHeader = req.headers.get('cookie') || '';
+  const match = cookieHeader.match(/odak_session=([^;]+)/);
+  return match ? match[1] : undefined;
+}
+
+/**
+ * GET /api/auth/me
+ * Next.js App Router compatible session validator.
+ */
+export async function GET(req: Request) {
+  const token = getSessionToken(req);
+  const session = validateSession(token);
+
+  if (!session) {
+    return Response.json({ authenticated: false, user: null }, { status: 401 });
+  }
+
+  return Response.json({ authenticated: true, user: session.user });
+}

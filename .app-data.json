@@ -1,0 +1,36 @@
+{
+  "activeSessionId": "",
+  "schoolSessions": [],
+  "teachers": [],
+  "students": [],
+  "timetable": [],
+  "slots": [],
+  "requests": [],
+  "exceptions": [],
+  "schedulingConfig": {
+    "preferSameTeacherWeight": 40,
+    "matchUsualTimeWeight": 30,
+    "proximityTimeWeight": 15,
+    "earliestDateWeight": 10,
+    "capacityBalanceWeight": 5,
+    "isTeacherMandatory": false
+  },
+  "telegramTemplates": [
+    {
+      "id": "tmpl-proposition",
+      "name": "Proposition de créneau de rattrapage",
+      "content": "Bonjour {nom_etudiant} 👋, ici la coordination pédagogique d'ODAK Akademie.\n\nConcernant ta demande de rattrapage pour la {lecon_manquee} :\nNous te proposons la session suivante :\n📅 {jour_date}\n⏰ {horaire}\n👨‍🏫 Enseignant : {nom_professeur}\n\nEst-ce que cet horaire te convient pour assister au cours ? Merci de nous confirmer rapidement afin de bloquer ta place."
+    },
+    {
+      "id": "tmpl-zoom",
+      "name": "Transmission du lien Zoom",
+      "content": "Parfait {nom_etudiant} ! Ta place est confirmée pour le rattrapage :\n📅 {jour_date} à {horaire}\n👨‍🏫 {nom_professeur}\n\n🔗 Voici ton lien Zoom pour rejoindre la session :\n{lien_zoom}\n\nMerci d'arriver 5 minutes avant le début du cours. Bon apprentissage avec ODAK Akademie ! 🇩🇪"
+    },
+    {
+      "id": "tmpl-relance",
+      "name": "Relance disponibilité",
+      "content": "Bonjour {nom_etudiant}, nous attendons toujours ta confirmation pour le rattrapage ({lecon_manquee}) prévu le {jour_date}.\nMerci de nous indiquer si tu seras présent ou si tu souhaites un autre créneau."
+    }
+  ],
+  "updatedAt": "2026-10-11T20:35:13.564Z"
+}

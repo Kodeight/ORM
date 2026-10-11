@@ -1,0 +1,6 @@
+{
+  "name": "ODAK Rattrapage Manager",
+  "description": "ORM (ODAK Rattrapage Manager) - School make-up session management platform for ODAK Akademie to manage, rank, and track student rattrapage lesson requests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

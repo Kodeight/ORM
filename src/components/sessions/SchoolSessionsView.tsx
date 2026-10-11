@@ -1,0 +1,265 @@
+import React, { useState } from 'react';
+import {
+  Plus,
+  CheckCircle2,
+  ShieldAlert,
+  X,
+  CalendarDays,
+} from 'lucide-react';
+import { MakeUpRequest, MakeUpSlot, SchoolSession } from '../../types';
+import { useLanguage } from '../../i18n/LanguageContext';
+
+interface SchoolSessionsViewProps {
+  sessions: SchoolSession[];
+  activeSessionId: string;
+  requests: MakeUpRequest[];
+  slots: MakeUpSlot[];
+  onSelectActiveSession: (id: string) => void;
+  onAddSession: (newSession: SchoolSession) => void;
+  onUpdateSessionStatus: (id: string, status: 'ACTIVE' | 'UPCOMING' | 'ARCHIVED') => void;
+}
+
+export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
+  sessions,
+  activeSessionId,
+  requests,
+  slots,
+  onSelectActiveSession,
+  onAddSession,
+  onUpdateSessionStatus,
+}) => {
+  const { t } = useLanguage();
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [shortCode, setShortCode] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !shortCode.trim()) return;
+
+    const newId = `sess-${shortCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString().slice(-4)}`;
+    const newSession: SchoolSession = {
+      id: newId,
+      name,
+      shortCode: shortCode.toUpperCase(),
+      startDate: startDate || new Date().toISOString().split('T')[0],
+      endDate: endDate || '2027-06-30',
+      status: 'UPCOMING',
+      totalStudents: 0,
+      totalRequests: 0,
+    };
+
+    onAddSession(newSession);
+    setIsAddModalOpen(false);
+    setName('');
+    setShortCode('');
+  };
+
+  return (
+    <div className="space-y-6 max-w-7xl mx-auto">
+      {/* Non-Negotiable Invariant Banner */}
+      <div className="p-4 rounded-xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3">
+        <ShieldAlert className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+        <div className="text-xs space-y-1">
+          <p className="font-bold text-sm text-white">
+            {t.sessions.isolationNoticeTitle}
+          </p>
+          <p className="text-neutral-300 leading-relaxed">
+            {t.sessions.isolationNoticeDesc}
+          </p>
+        </div>
+      </div>
+
+      {/* Header Bar */}
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-base font-bold text-neutral-900">
+            {t.sessions.headerTitle}
+          </h2>
+          <p className="text-xs text-neutral-500">
+            {t.sessions.headerSubtitle}
+          </p>
+        </div>
+        <button
+          onClick={() => setIsAddModalOpen(true)}
+          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-2xs transition cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>{t.sessions.newSessionBtn}</span>
+        </button>
+      </div>
+
+      {/* Sessions Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {sessions.map((sess) => {
+          const isActive = sess.id === activeSessionId;
+          const reqCount = requests.filter((r) => r.schoolSessionId === sess.id).length;
+          const slotCount = slots.filter((s) => s.schoolSessionId === sess.id).length;
+
+          return (
+            <div
+              key={sess.id}
+              className={`rounded-2xl p-5 border transition-all relative flex flex-col justify-between ${
+                isActive
+                  ? 'bg-white border-red-600 shadow-md ring-2 ring-red-600/20'
+                  : 'bg-white border-neutral-200 hover:border-neutral-300'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-neutral-100 text-neutral-800">
+                    {sess.shortCode}
+                  </span>
+                  <span
+                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                      sess.status === 'ACTIVE'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : sess.status === 'UPCOMING'
+                        ? 'bg-blue-100 text-blue-800'
+                        : 'bg-neutral-100 text-neutral-600'
+                    }`}
+                  >
+                    {sess.status === 'ACTIVE' ? t.common.active.toUpperCase() : sess.status === 'UPCOMING' ? t.common.upcoming.toUpperCase() : t.common.archived.toUpperCase()}
+                  </span>
+                </div>
+
+                <h3 className="text-base font-bold text-neutral-900 mt-2.5">{sess.name}</h3>
+                <p className="text-xs text-neutral-500 mt-0.5 font-mono">ID: {sess.id}</p>
+
+                <div className="mt-4 pt-3 border-t border-neutral-100 space-y-2 text-xs">
+                  <div className="flex justify-between text-neutral-600">
+                    <span>{t.sessions.datesRange}</span>
+                    <span className="font-medium text-neutral-800">{sess.startDate} — {sess.endDate}</span>
+                  </div>
+                  <div className="flex justify-between text-neutral-600">
+                    <span>{t.sessions.requestsCount}</span>
+                    <span className="font-bold text-neutral-900 tabular-nums">{reqCount}</span>
+                  </div>
+                  <div className="flex justify-between text-neutral-600">
+                    <span>{t.sessions.slotsConfigured}</span>
+                    <span className="font-bold text-neutral-900 tabular-nums">{slotCount}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Button */}
+              <div className="mt-5 pt-3 border-t border-neutral-100 flex items-center justify-between">
+                {isActive ? (
+                  <span className="text-xs font-bold text-emerald-600 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" /> {t.sessions.currentActive}
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => {
+                      onSelectActiveSession(sess.id);
+                      onUpdateSessionStatus(sess.id, 'ACTIVE');
+                    }}
+                    className="w-full py-2 px-3 rounded-lg border border-neutral-300 hover:border-red-600 bg-white hover:bg-red-50 text-neutral-800 hover:text-red-700 font-bold text-xs transition cursor-pointer"
+                  >
+                    {t.sessions.setActiveBtn}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {sessions.length === 0 && (
+          <div className="col-span-full py-12 text-center text-neutral-400 text-xs bg-white rounded-xl border border-neutral-200 p-8 space-y-2">
+            <CalendarDays className="w-8 h-8 text-neutral-300 mx-auto" />
+            <p className="font-semibold text-neutral-700">Aucune session scolaire configurée</p>
+            <p className="text-neutral-500 text-[11px]">
+              Créez votre première session (ex: Session Septembre 2026) pour commencer la gestion des rattrapages.
+            </p>
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg text-xs cursor-pointer shadow-xs"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Créer une première session</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Add Modal */}
+      {isAddModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-2xl border border-neutral-200">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+              <h3 className="text-sm font-bold text-neutral-900">{t.sessions.modalTitle}</h3>
+              <button
+                onClick={() => setIsAddModalOpen(false)}
+                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCreate} className="mt-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.fullNameLabel}</label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex: Session Janvier 2027"
+                  className="w-full p-2 border border-neutral-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.shortCodeLabel}</label>
+                <input
+                  type="text"
+                  required
+                  value={shortCode}
+                  onChange={(e) => setShortCode(e.target.value)}
+                  placeholder="JAN-27"
+                  className="w-full p-2 border border-neutral-300 rounded-lg uppercase"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.startDate}</label>
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="w-full p-2 border border-neutral-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.endDate}</label>
+                  <input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full p-2 border border-neutral-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddModalOpen(false)}
+                  className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer"
+                >
+                  {t.common.save}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

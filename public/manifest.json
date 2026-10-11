@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "ODAK Rattrapage — ODAK Akademie",
+  "short_name": "ODAK Rattrap",
+  "description": "Plateforme de gestion et de planification des cours de rattrapage de l'ODAK Akademie.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#111111",
+  "theme_color": "#111111",
+  "icons": [
+    {
+      "src": "/favicon.png",
+      "sizes": "192x192 512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

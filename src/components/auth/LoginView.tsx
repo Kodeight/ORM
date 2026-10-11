@@ -1,0 +1,366 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Lock,
+  Mail,
+  Eye,
+  EyeOff,
+  ShieldCheck,
+  ArrowRight,
+  AlertCircle,
+  KeyRound,
+  CheckCircle2,
+} from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+import { ApiClient, AuthStatusResponse } from '../../services/apiClient';
+import { useLanguage } from '../../i18n/LanguageContext';
+
+export interface AuthenticatedUser {
+  name: string;
+  email: string;
+  role: string;
+}
+
+interface LoginViewProps {
+  onLoginSuccess: (user: AuthenticatedUser) => void;
+}
+
+export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
+  const { t } = useLanguage();
+  const shouldReduceMotion = useReducedMotion();
+
+  // Status check state
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [isCheckingStatus, setIsCheckingStatus] = useState(true);
+
+  // Login form state (empty by default, secure)
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Provisioning form state
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const [showSetupPassword, setShowSetupPassword] = useState(false);
+  const [isProvisioning, setIsProvisioning] = useState(false);
+  const [setupSuccessMessage, setSetupSuccessMessage] = useState<string | null>(null);
+
+  const fetchStatus = async () => {
+    try {
+      setIsCheckingStatus(true);
+      const status = await ApiClient.getAuthStatus();
+      setAuthStatus(status);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Impossible de vérifier l’état du serveur.');
+    } finally {
+      setIsCheckingStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchStatus();
+  }, []);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    if (!email || !password) {
+      setErrorMessage('Veuillez renseigner votre identifiant/e-mail et votre mot de passe.');
+      return;
+    }
+
+    try {
+      setIsLoading(true);
+      const res = await ApiClient.login(email, password);
+      if (res.success && res.user) {
+        onLoginSuccess(res.user);
+      } else {
+        setErrorMessage(res.message || 'Identifiants invalides.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Identifiants invalides. Veuillez réessayer.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleProvisionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    if (setupPassword.length < 8) {
+      setErrorMessage('Le mot de passe doit comporter au moins 8 caractères.');
+      return;
+    }
+
+    if (setupPassword !== setupConfirm) {
+      setErrorMessage('Les mots de passe ne correspondent pas.');
+      return;
+    }
+
+    try {
+      setIsProvisioning(true);
+      const res = await ApiClient.provisionAdmin(setupPassword);
+      setSetupSuccessMessage(res.message);
+      // Auto-login or refresh status
+      setTimeout(async () => {
+        try {
+          const loginRes = await ApiClient.login(
+            authStatus?.adminEmail || 'admin',
+            setupPassword
+          );
+          if (loginRes.success && loginRes.user) {
+            onLoginSuccess(loginRes.user);
+          } else {
+            await fetchStatus();
+          }
+        } catch {
+          await fetchStatus();
+        }
+      }, 600);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Échec de l’initialisation.');
+    } finally {
+      setIsProvisioning(false);
+    }
+  };
+
+  const animVariants = {
+    hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 16 },
+    visible: { opacity: 1, y: 0, transition: { duration: 0.35, ease: 'easeOut' as const } },
+  };
+
+  return (
+    <div className="min-h-screen bg-neutral-950 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden select-none">
+      {/* Refined subtle German ambient accents */}
+      <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-neutral-900 via-red-600 to-amber-500/80" />
+      <div className="absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
+
+      <motion.div
+        initial="hidden"
+        animate="visible"
+        variants={animVariants}
+        className="w-full max-w-md bg-neutral-900/95 border border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10 backdrop-blur-md"
+      >
+        {/* Brand Header — Logo only with clean minimal drop shadow (no excessive glow) */}
+        <div className="flex flex-col items-center text-center mb-6">
+          <div className="relative mb-3">
+            <img
+              src="/logo.png"
+              alt="ODAK Rattrapage Manager"
+              className="h-14 w-auto max-w-[240px] object-contain object-center relative z-10 drop-shadow-[0_2px_8px_rgba(0,0,0,0.5)] select-none"
+            />
+          </div>
+          <p className="text-xs text-neutral-400 font-medium">
+            ODAK Rattrapage Manager · ORM
+          </p>
+        </div>
+
+        {/* Loading status indicator */}
+        {isCheckingStatus ? (
+          <div className="py-8 flex flex-col items-center justify-center space-y-3">
+            <div className="w-6 h-6 border-2 border-neutral-700 border-t-red-600 rounded-full animate-spin" />
+            <p className="text-xs text-neutral-400">Vérification de la sécurité du serveur...</p>
+          </div>
+        ) : authStatus?.setupRequired ? (
+          /* PROVISIONING / SETUP REQUIRED VIEW */
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-2.5">
+              <KeyRound className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-1">
+                <span className="font-bold text-amber-300">
+                  {t.auth.setupTitle || 'Initialisation Requise'}
+                </span>
+                <p className="text-neutral-300 text-[11px] leading-relaxed">
+                  {t.auth.setupDesc ||
+                    'Définissez votre mot de passe administrateur pour sécuriser la plateforme ORM :'}
+                </p>
+              </div>
+            </div>
+
+            {errorMessage && (
+              <div className="p-3 rounded-lg bg-red-950/80 border border-red-800/80 text-red-200 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {setupSuccessMessage && (
+              <div className="p-3 rounded-lg bg-emerald-950/80 border border-emerald-800/80 text-emerald-200 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>{setupSuccessMessage}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleProvisionSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-neutral-300 mb-1">
+                  Administrateur configuré
+                </label>
+                <div className="flex items-center gap-2 p-2.5 bg-neutral-950 border border-neutral-800 rounded-lg text-neutral-400">
+                  <Mail className="w-4 h-4 text-neutral-500" />
+                  <span className="font-mono text-[11px] text-white">
+                    {authStatus?.adminEmail || 'odak.pedago.assistance@gmail.com'}
+                  </span>
+                  <span className="ml-auto text-[10px] font-bold text-amber-400 uppercase">
+                    {authStatus?.adminName || 'ODAK Pedago'}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-neutral-300 mb-1">
+                  {t.auth.setupPasswordLabel || 'Nouveau mot de passe (min. 8 caractères)'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showSetupPassword ? 'text' : 'password'}
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    required
+                    minLength={8}
+                    className="w-full p-2.5 pl-3 pr-10 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSetupPassword(!showSetupPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                    aria-label={showSetupPassword ? 'Masquer' : 'Afficher'}
+                  >
+                    {showSetupPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-neutral-300 mb-1">
+                  {t.auth.setupConfirmLabel || 'Confirmez le mot de passe'}
+                </label>
+                <input
+                  type={showSetupPassword ? 'text' : 'password'}
+                  value={setupConfirm}
+                  onChange={(e) => setSetupConfirm(e.target.value)}
+                  placeholder="••••••••••••"
+                  required
+                  minLength={8}
+                  className="w-full p-2.5 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isProvisioning}
+                className="w-full mt-2 py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg transition flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-50"
+              >
+                {isProvisioning ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                    <span>{t.auth.settingUp || 'Initialisation...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{t.auth.setupBtn || 'Initialiser le compte ODAK Pedago'}</span>
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        ) : (
+          /* STANDARD SECURE LOGIN VIEW */
+          <div className="space-y-4">
+            <div className="text-center pb-1">
+              <h2 className="text-sm font-bold text-white tracking-tight">
+                {t.auth.loginTitle || 'Connexion Administrateur (ORM)'}
+              </h2>
+              <p className="text-[11px] text-neutral-400 mt-0.5">
+                Veuillez vous authentifier pour accéder à l&apos;espace de gestion
+              </p>
+            </div>
+
+            {errorMessage && (
+              <div className="p-3 rounded-lg bg-red-950/80 border border-red-800/80 text-red-200 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleLoginSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-neutral-300 mb-1">
+                  Nom d’utilisateur ou e-mail
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Nom d'utilisateur ou e-mail"
+                    required
+                    className="w-full p-2.5 pl-9 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-neutral-300">
+                    {t.auth.passwordLabel || 'Mot de passe'}
+                  </label>
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    required
+                    className="w-full p-2.5 pl-9 pr-10 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                    aria-label={showPassword ? t.auth.hidePassword : t.auth.showPassword}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full mt-2 py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg transition flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-50"
+              >
+                {isLoading ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                    <span>{t.auth.loggingIn || 'Connexion...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{t.auth.loginBtn || 'Se connecter'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        )}
+
+        <div className="mt-6 pt-4 border-t border-neutral-800 text-center">
+          <p className="text-[11px] text-neutral-500 font-medium">
+            ODAK Rattrapage Manager (ORM) · Sécurisé · Tous droits réservés
+          </p>
+        </div>
+      </motion.div>
+    </div>
+  );
+};

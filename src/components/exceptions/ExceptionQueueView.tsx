@@ -1,0 +1,340 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ArrowRight,
+  X,
+} from 'lucide-react';
+import {
+  ExceptionItem,
+  MakeUpRequest,
+  SchoolSession,
+  Student,
+} from '../../types';
+import { useLanguage } from '../../i18n/LanguageContext';
+
+interface ExceptionQueueViewProps {
+  exceptions: ExceptionItem[];
+  requests: MakeUpRequest[];
+  students: Student[];
+  activeSession: SchoolSession | undefined;
+  onResolveException: (exceptionId: string, resolutionAction: string) => void;
+  onNavigateToRequest: (requestId: string) => void;
+}
+
+export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
+  exceptions,
+  requests,
+  students,
+  activeSession,
+  onResolveException,
+  onNavigateToRequest,
+}) => {
+  const { t } = useLanguage();
+  const [filterType, setFilterType] = useState<string>('ALL');
+  const [selectedException, setSelectedException] = useState<ExceptionItem | null>(null);
+
+  // Resolution modal state
+  const [resolutionNote, setResolutionNote] = useState('');
+  const [selectedStudentForLink, setSelectedStudentForLink] = useState('');
+  const [selectedLessonForDisambiguation, setSelectedLessonForDisambiguation] = useState(
+    'Leçon 5 : Perfekt des verbes réguliers'
+  );
+
+  // Filter exceptions
+  const filteredExceptions = exceptions.filter((item) => {
+    if (activeSession && item.schoolSessionId !== activeSession.id) {
+      return false;
+    }
+    if (filterType === 'UNRESOLVED' && item.resolved) return false;
+    if (filterType === 'RESOLVED' && !item.resolved) return false;
+    if (filterType !== 'ALL' && filterType !== 'UNRESOLVED' && filterType !== 'RESOLVED' && item.type !== filterType) {
+      return false;
+    }
+    return true;
+  });
+
+  const unresolvedCount = exceptions.filter(
+    (e) => (!activeSession || e.schoolSessionId === activeSession.id) && !e.resolved
+  ).length;
+
+  const handleApplyResolution = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedException) return;
+
+    let actionText = resolutionNote || 'Arbitrated manually by coordinator';
+    if (selectedException.type === 'UNMATCHED_STUDENT' && selectedStudentForLink) {
+      const stu = students.find((s) => s.id === selectedStudentForLink);
+      actionText = `Linked to: ${stu ? stu.fullName : selectedStudentForLink}. Note: ${resolutionNote}`;
+    } else if (selectedException.type === 'AMBIGUOUS_LESSON') {
+      actionText = `Assigned lesson: ${selectedLessonForDisambiguation}. Note: ${resolutionNote}`;
+    }
+
+    onResolveException(selectedException.id, actionText);
+    setSelectedException(null);
+    setResolutionNote('');
+  };
+
+  const getSeverityBadge = (severity: 'CRITICAL' | 'WARNING' | 'INFO') => {
+    switch (severity) {
+      case 'CRITICAL':
+        return (
+          <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-200">
+            {t.exceptions.badgeCritical}
+          </span>
+        );
+      case 'WARNING':
+        return (
+          <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800 border border-amber-200">
+            {t.exceptions.badgeWarning}
+          </span>
+        );
+      case 'INFO':
+        return (
+          <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
+            {t.exceptions.badgeInfo}
+          </span>
+        );
+    }
+  };
+
+  return (
+    <div className="space-y-5 max-w-7xl mx-auto">
+      {/* Overview Banner */}
+      <div className="bg-white p-5 rounded-xl border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-600 shrink-0">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-neutral-900">
+              {t.exceptions.title}
+            </h2>
+            <p className="text-xs text-neutral-500 mt-0.5">
+              {t.exceptions.subtitle}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="px-3 py-1.5 rounded-lg bg-neutral-100 text-xs font-bold text-neutral-700">
+            {t.exceptions.pendingCount.replace('{count}', unresolvedCount.toString())}
+          </span>
+          <select
+            aria-label="Filter exception type"
+            value={filterType}
+            onChange={(e) => setFilterType(e.target.value)}
+            className="text-xs px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+          >
+            <option value="ALL">{t.exceptions.filterAll}</option>
+            <option value="UNRESOLVED">{t.exceptions.filterUnresolved}</option>
+            <option value="RESOLVED">{t.exceptions.filterResolved}</option>
+            <option value="UNMATCHED_STUDENT">{t.exceptions.filterUnmatchedStudent}</option>
+            <option value="AMBIGUOUS_LESSON">{t.exceptions.filterAmbiguousLesson}</option>
+            <option value="TIMETABLE_CONFLICT">{t.exceptions.filterConflict}</option>
+            <option value="NO_SLOTS_AVAILABLE">{t.exceptions.filterCapacity}</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Exception Cards Grid */}
+      <div className="space-y-3">
+        {filteredExceptions.map((item) => (
+          <div
+            key={item.id}
+            className={`p-5 rounded-xl border transition-all ${
+              item.resolved
+                ? 'bg-neutral-50/60 border-neutral-200 opacity-60'
+                : item.severity === 'CRITICAL'
+                ? 'bg-white border-red-300 shadow-xs'
+                : 'bg-white border-amber-300 shadow-xs'
+            }`}
+          >
+            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 pb-3 border-b border-neutral-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs font-bold text-neutral-900">{item.requestId}</span>
+                <span className="font-bold text-sm text-neutral-900">{item.studentName}</span>
+                {getSeverityBadge(item.severity)}
+                <span className="text-[11px] font-semibold text-neutral-600 bg-neutral-100 px-2 py-0.5 rounded">
+                  Type: {item.type.replace(/_/g, ' ')}
+                </span>
+                <span className="text-[11px] text-neutral-500">{t.common.session} : {item.schoolSessionId}</span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {item.resolved ? (
+                  <span className="flex items-center gap-1 text-xs font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> {t.exceptions.resolvedBadge}
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setSelectedException(item);
+                      setResolutionNote('');
+                      setSelectedStudentForLink(students[0]?.id || '');
+                    }}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    <span>{t.exceptions.btnArbitrate}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Explanation & Data Comparison */}
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-12 gap-4 text-xs">
+              {/* Explanation Column */}
+              <div className="md:col-span-7 space-y-2">
+                <p className="text-neutral-800 font-medium leading-relaxed">
+                  <strong>{t.exceptions.diagnosticLabel}</strong> {item.explanation}
+                </p>
+                <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200/80 text-neutral-700">
+                  <span className="font-bold block text-neutral-900 mb-0.5">{t.exceptions.recommendedAction}</span>
+                  {item.suggestedAction}
+                </div>
+              </div>
+
+              {/* Submitted Raw Data Column */}
+              <div className="md:col-span-5 bg-neutral-50 p-3 rounded-lg border border-neutral-200/80 space-y-1 text-[11px]">
+                <span className="font-bold text-neutral-700 block uppercase tracking-wider text-[10px]">
+                  {t.exceptions.rawFormData}
+                </span>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500">{t.exceptions.rawName}</span>
+                  <span className="font-semibold text-neutral-800">{item.submittedInfo.rawStudentName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500">{t.exceptions.rawLesson}</span>
+                  <span className="font-semibold text-neutral-800">{item.submittedInfo.rawLesson}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500">{t.exceptions.rawDate}</span>
+                  <span className="font-semibold text-neutral-800">{item.submittedInfo.rawDate}</span>
+                </div>
+                {item.submittedInfo.rawPhone && (
+                  <div className="flex justify-between">
+                    <span className="text-neutral-500">{t.exceptions.rawPhone}</span>
+                    <span className="font-semibold text-neutral-800">{item.submittedInfo.rawPhone}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Resolved Info if already done */}
+            {item.resolved && item.resolvedAction && (
+              <div className="mt-3 p-2 bg-emerald-50/70 border border-emerald-200 rounded text-xs text-emerald-800">
+                <strong>{item.resolvedAt} :</strong> {item.resolvedAction}
+              </div>
+            )}
+          </div>
+        ))}
+
+        {filteredExceptions.length === 0 && (
+          <div className="bg-white p-12 text-center rounded-xl border border-neutral-200 text-neutral-400 text-xs">
+            <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2 opacity-80" />
+            {t.exceptions.emptyExceptions}
+          </div>
+        )}
+      </div>
+
+      {/* Resolution Action Modal */}
+      {selectedException && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white rounded-2xl p-5 shadow-2xl border border-neutral-200">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-amber-500" />
+                <h3 className="text-sm font-bold text-neutral-900">
+                  {t.exceptions.modalTitle.replace('{id}', selectedException.requestId)}
+                </h3>
+              </div>
+              <button
+                onClick={() => setSelectedException(null)}
+                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleApplyResolution} className="mt-4 space-y-4 text-xs">
+              <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200">
+                <p className="font-bold text-neutral-800">{selectedException.explanation}</p>
+                <p className="text-neutral-600 text-[11px] mt-1">{selectedException.suggestedAction}</p>
+              </div>
+
+              {/* Conditional Input 1: Student Matcher */}
+              {selectedException.type === 'UNMATCHED_STUDENT' && (
+                <div>
+                  <label className="block font-bold text-neutral-800 mb-1">
+                    {t.exceptions.selectVerifiedStudent}
+                  </label>
+                  <select
+                    value={selectedStudentForLink}
+                    onChange={(e) => setSelectedStudentForLink(e.target.value)}
+                    className="w-full p-2 border border-neutral-300 rounded-lg font-medium text-neutral-900 cursor-pointer"
+                  >
+                    {students.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.fullName} ({s.level} · {s.phone})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Conditional Input 2: Disambiguate Lesson */}
+              {selectedException.type === 'AMBIGUOUS_LESSON' && (
+                <div>
+                  <label className="block font-bold text-neutral-800 mb-1">
+                    {t.exceptions.assignOfficialLesson}
+                  </label>
+                  <select
+                    value={selectedLessonForDisambiguation}
+                    onChange={(e) => setSelectedLessonForDisambiguation(e.target.value)}
+                    className="w-full p-2 border border-neutral-300 rounded-lg font-medium text-neutral-900 cursor-pointer"
+                  >
+                    <option value="Leçon 4 : Perfekt & Dativ">Leçon 4 : Perfekt & Dativ</option>
+                    <option value="Leçon 5 : Perfekt des verbes réguliers">Leçon 5 : Perfekt des verbes réguliers</option>
+                    <option value="Leçon 6 : Prépositions avec accusatif/datif">Leçon 6 : Prépositions avec accusatif/datif</option>
+                    <option value="Leçon 8 : Proposition subordonnée conditionnelle (wenn)">Leçon 8 : Proposition subordonnée conditionnelle (wenn)</option>
+                  </select>
+                </div>
+              )}
+
+              {/* Arbitrator Note */}
+              <div>
+                <label className="block font-bold text-neutral-800 mb-1">
+                  {t.exceptions.arbitratorNoteLabel}
+                </label>
+                <textarea
+                  value={resolutionNote}
+                  onChange={(e) => setResolutionNote(e.target.value)}
+                  placeholder={t.exceptions.arbitratorNotePlaceholder}
+                  rows={3}
+                  className="w-full p-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500 text-neutral-800"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-neutral-100">
+                <button
+                  type="button"
+                  onClick={() => setSelectedException(null)}
+                  className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 shadow-sm cursor-pointer"
+                >
+                  {t.exceptions.submitArbitration}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
