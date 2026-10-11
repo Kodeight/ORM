@@ -49,6 +49,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>(initialFilter || 'ALL');
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
+  const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
   const [copiedTemplateId, setCopiedTemplateId] = useState<string | null>(null);
@@ -73,6 +74,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
     // Level filter
     if (levelFilter !== 'ALL' && req.level !== levelFilter) {
+      return false;
+    }
+    // Source Status filter
+    if (sourceStatusFilter !== 'ALL' && req.sourceStatus !== sourceStatusFilter) {
       return false;
     }
     // Search query
@@ -264,8 +269,26 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800">{label}</span>;
       case 'NEEDS_REVIEW':
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">{label}</span>;
+      case 'TREATED':
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800">{label}</span>;
       default:
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-100 text-neutral-700">{label}</span>;
+    }
+  };
+
+  const getSourceStatusBadge = (sourceStatus?: string) => {
+    switch (sourceStatus) {
+      case 'planned_other_day':
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800" title="Planifié pour un autre jour (Jaune)">Planifié autre jour</span>;
+      case 'planned_today':
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800" title="Planifié pour aujourd'hui (Vert)">Planifié aujourd'hui</span>;
+      case 'rejected':
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800" title="Refusé (Rouge)">Refusé</span>;
+      case 'needs_review':
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800" title="Formatage ambigu ou mixte">À vérifier</span>;
+      case 'untreated':
+      default:
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-100 text-neutral-600" title="Non traité / Non coloré">Non traité</span>;
     }
   };
 
@@ -325,6 +348,24 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </select>
           </div>
 
+          {/* Source Status Filter */}
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-neutral-500 text-[11px] font-medium hidden sm:inline">Source Sheet:</span>
+            <select
+              aria-label="Filter by Google Sheet source status"
+              value={sourceStatusFilter}
+              onChange={(e) => setSourceStatusFilter(e.target.value)}
+              className="text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+            >
+              <option value="ALL">Tous statuts source</option>
+              <option value="planned_today">Planifié aujourd'hui (Vert)</option>
+              <option value="planned_other_day">Planifié autre jour (Jaune)</option>
+              <option value="rejected">Refusé (Rouge)</option>
+              <option value="untreated">Non traité (Défaut)</option>
+              <option value="needs_review">À vérifier (Ambigu)</option>
+            </select>
+          </div>
+
           {/* Manual Request Creator */}
           <button
             onClick={() => setIsNewRequestModalOpen(true)}
@@ -354,6 +395,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <th className="px-4 py-3">{t.requests.colRefStudent}</th>
                   <th className="px-4 py-3">{t.requests.colLevelCourse}</th>
                   <th className="px-4 py-3">{t.requests.colStatus}</th>
+                  <th className="px-4 py-3">Source Sheet</th>
                   <th className="px-4 py-3">{t.requests.colAvailability}</th>
                   <th className="px-4 py-3 text-right">{t.requests.colAction}</th>
                 </tr>
@@ -387,6 +429,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {getStatusBadge(req.status)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {getSourceStatusBadge(req.sourceStatus)}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className="text-[11px] text-neutral-600 block">

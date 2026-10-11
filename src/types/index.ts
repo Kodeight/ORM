@@ -25,7 +25,8 @@ export type RequestStatus =
   | 'CONFIRMED'
   | 'COMPLETED'
   | 'CANCELLED'
-  | 'UNRESOLVED';
+  | 'UNRESOLVED'
+  | 'TREATED';
 
 export type AvailabilityStatus =
   | 'NOT_CHECKED'
@@ -127,6 +128,7 @@ export interface MakeUpRequest {
   priority: 'NORMAL' | 'HIGH' | 'URGENT';
   availabilityStatus: AvailabilityStatus;
   availabilityNotes?: string;
+  sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
   
   // Matched / Proposed Booking
   proposedSlotId?: string;
@@ -198,4 +200,6 @@ export interface ImportPreviewRow {
   schoolSession: string;
   isValid: boolean;
   validationErrors: string[];
+  isTreated: boolean;
+  sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
 }

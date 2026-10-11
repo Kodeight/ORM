@@ -47,11 +47,12 @@ export interface AppDataPayload {
 
 // PostgreSQL Pool if DATABASE_URL is provided
 let pgPool: pg.Pool | null = null;
-if (process.env.DATABASE_URL) {
+const rawDbUrlData = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
+if (rawDbUrlData) {
   try {
     pgPool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
+      connectionString: rawDbUrlData,
+      ssl: rawDbUrlData.includes('localhost') ? false : { rejectUnauthorized: false },
     });
     pgPool.query(`
       CREATE TABLE IF NOT EXISTS app_data (

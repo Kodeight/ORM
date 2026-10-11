@@ -301,6 +301,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       className={`text-[11px] font-bold px-2 py-1 rounded-md ${
                         req.status === 'READY_FOR_REVIEW'
                           ? 'bg-amber-100 text-amber-800'
+                          : req.status === 'TREATED'
+                          ? 'bg-purple-100 text-purple-800'
                           : req.status === 'AWAITING_STUDENT'
                           ? 'bg-orange-100 text-orange-800'
                           : req.status === 'APPROVED'

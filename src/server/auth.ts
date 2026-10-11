@@ -56,11 +56,12 @@ const DEFAULT_INITIAL_PASSWORD = 'A0dm@ikn';
 
 // PostgreSQL Pool if DATABASE_URL is provided
 let pgPool: pg.Pool | null = null;
-if (process.env.DATABASE_URL) {
+const rawDbUrlAuth = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
+if (rawDbUrlAuth) {
   try {
     pgPool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
+      connectionString: rawDbUrlAuth,
+      ssl: rawDbUrlAuth.includes('localhost') ? false : { rejectUnauthorized: false },
     });
     // Initialize table asynchronously
     pgPool.query(`

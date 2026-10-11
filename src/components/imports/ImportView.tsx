@@ -113,15 +113,19 @@ export const ImportView: React.FC<ImportViewProps> = ({
         });
         if (res.ok) {
           const data = await res.json();
-          const rawRows: string[][] = data.rows || [];
-          if (rawRows.length > 1) {
-            const dataRows = rawRows.slice(1);
-            const previewRows: ImportPreviewRow[] = dataRows.map((cols, idx) => {
-              const rowNumber = idx + 2;
+          const apiRows: Array<{ rowNumber: number; values: string[]; isTreated: boolean; sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review' }> = data.rows || [];
+          if (apiRows.length > 1) {
+            // If row 1 is header, slice from index 1 (row 2 onwards)
+            const dataRows = apiRows.slice(1);
+            const previewRows: ImportPreviewRow[] = dataRows.map((item) => {
+              const cols = item.values || [];
+              const rowNumber = item.rowNumber;
               const studentName = cols[1] || 'Inconnu';
               const level = cols[3] || 'A1.2';
               const missedDateLesson = cols[5] || '';
               const phone = cols[6] || '';
+              const isTreated = Boolean(item.isTreated);
+              const sourceStatus = item.sourceStatus || 'untreated';
 
               const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
               const validationErrors = isValid ? [] : ['Données incomplètes (nom ou niveau manquant)'];
@@ -136,10 +140,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
                 isValid,
                 validationErrors,
+                isTreated,
+                sourceStatus,
               };
             });
 
             const validCount = previewRows.filter(r => r.isValid).length;
+            const treatedCount = previewRows.filter(r => r.isTreated).length;
             const flaggedExceptions = previewRows.length - validCount;
 
             setImportReport({
@@ -168,6 +175,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
           isValid: true,
           validationErrors: [],
+          isTreated: true, // Colored row in sheet = treated
         },
         {
           rowNumber: 3,
@@ -179,6 +187,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
           isValid: true,
           validationErrors: [],
+          isTreated: false, // Uncolored row = pending
         },
         {
           rowNumber: 4,
@@ -190,6 +199,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
           isValid: true,
           validationErrors: [],
+          isTreated: false,
         },
       ];
 
@@ -222,10 +232,11 @@ export const ImportView: React.FC<ImportViewProps> = ({
       missedDate: r.missedDate,
       reason: 'Google Sheets Import (Read-only)',
       submissionDate: new Date().toISOString().split('T')[0],
-      status: 'READY_FOR_REVIEW',
+      status: r.isTreated ? 'TREATED' : 'READY_FOR_REVIEW',
       priority: 'NORMAL',
-      availabilityStatus: 'NOT_CHECKED',
-      zoomStatus: 'MISSING',
+      availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
+      zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
+      sourceStatus: r.sourceStatus,
       auditLog: [
         {
           id: 'aud-' + Date.now(),
@@ -411,15 +422,26 @@ export const ImportView: React.FC<ImportViewProps> = ({
                             <td className="p-2.5 text-neutral-600">{row.missedDate}</td>
                             <td className="p-2.5 text-neutral-600">{row.missedLesson}</td>
                             <td className="p-2.5">
-                              {row.isValid ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                  <CheckCircle2 className="w-3 h-3" /> Valide
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 px-2 py-0.5 rounded font-semibold text-[10px]" title={row.validationErrors.join(', ')}>
-                                  <AlertTriangle className="w-3 h-3" /> Exception
-                                </span>
-                              )}
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {row.isValid ? (
+                                  <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                    <CheckCircle2 className="w-3 h-3" /> Valide
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 px-2 py-0.5 rounded font-semibold text-[10px]" title={row.validationErrors.join(', ')}>
+                                    <AlertTriangle className="w-3 h-3" /> Exception
+                                  </span>
+                                )}
+                                {row.isTreated ? (
+                                  <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                    Traité (Couleur)
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-neutral-600 bg-neutral-100 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                    En attente
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         ))}

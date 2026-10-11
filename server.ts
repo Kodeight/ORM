@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
-import { testSheetsConnection, fetchSheetRows } from './src/server/googleSheets.ts';
+import { testSheetsConnection, fetchSheetRows, fetchSheetRowsWithColors } from './src/server/googleSheets.ts';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
@@ -300,9 +300,9 @@ app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
     if (!spreadsheetId) {
       return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
     }
-    const range = `${worksheetName || 'Form Responses 1'}!A:G`;
-    const rows = await fetchSheetRows(spreadsheetId, range);
-    res.json({ success: true, rows });
+    const sheetName = worksheetName || 'Form Responses 1';
+    const result = await fetchSheetRowsWithColors(spreadsheetId, sheetName);
+    res.json({ success: true, rows: result.rows });
   } catch (err: any) {
     res.status(500).json({
       error: 'SHEETS_FETCH_FAILED',

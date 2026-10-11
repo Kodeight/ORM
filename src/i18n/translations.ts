@@ -195,6 +195,7 @@ export const translations = {
       COMPLETED: 'Terminé',
       CANCELLED: 'Annulé',
       UNRESOLVED: 'Non résolu',
+      TREATED: 'Traité',
     },
     availability: {
       NOT_CHECKED: 'Disponibilité non vérifiée',
@@ -605,6 +606,7 @@ export const translations = {
       COMPLETED: 'Completed',
       CANCELLED: 'Cancelled',
       UNRESOLVED: 'Unresolved',
+      TREATED: 'Treated',
     },
     availability: {
       NOT_CHECKED: 'Availability not checked',
