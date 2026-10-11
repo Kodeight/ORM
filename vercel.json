@@ -13,7 +13,8 @@
   "functions": {
     "api": {
       "runtime": "nodejs20.x",
-      "includeFiles": ["dist/**"]
+      "includeFiles": "dist/**"
     }
   }
 }
+
