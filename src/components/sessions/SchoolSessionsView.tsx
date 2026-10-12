@@ -54,11 +54,13 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
   const [worksheetNameInput, setWorksheetNameInput] = useState('');
   const [isTestingConnection, setIsTestingConnection] = useState(false);
-  const [isCreating, setIsCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
+  const [isLoadingTabs, setIsLoadingTabs] = useState(false);
+  const [discoveredTabs, setDiscoveredTabs] = useState<string[] | null>(null);
   const [testResult, setTestResult] = useState<{
     success: boolean;
     message: string;
+    worksheets?: string[];
+    suggestions?: string[];
   } | null>(null);
 
   const handleCreate = (e: React.FormEvent) => {
@@ -102,6 +104,33 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     setSpreadsheetIdInput(sess.spreadsheetId || '');
     setWorksheetNameInput(sess.worksheetName || 'Form Responses 1');
     setTestResult(null);
+    setDiscoveredTabs(null);
+  };
+
+  // Worksheet discovery: real tab inventory from the typed spreadsheet ID.
+  const handleLoadTabs = async () => {
+    if (!spreadsheetIdInput.trim() || isLoadingTabs) return;
+    setIsLoadingTabs(true);
+    try {
+      const res = await fetch('/api/sheets/worksheets', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ spreadsheetId: spreadsheetIdInput.trim() }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && Array.isArray(data.worksheets)) {
+        setDiscoveredTabs(data.worksheets);
+      } else {
+        setDiscoveredTabs([]);
+        setTestResult({ success: false, message: data?.message || 'Impossible de lister les onglets de ce tableur.' });
+      }
+    } catch {
+      setDiscoveredTabs([]);
+      setTestResult({ success: false, message: 'Erreur réseau lors de la découverte des onglets.' });
+    } finally {
+      setIsLoadingTabs(false);
+    }
   };
 
   const handleTestAndSaveSheets = async (saveAfterTest = false) => {
@@ -114,13 +143,20 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ spreadsheetId: spreadsheetIdInput }),
+        body: JSON.stringify({ spreadsheetId: spreadsheetIdInput, worksheetName: worksheetNameInput || undefined }),
       });
       const data = await res.json();
       if (data.connected) {
-        setTestResult({ success: true, message: data.message });
+        setTestResult({
+          success: !data.worksheetChecked || data.worksheetFound !== false,
+          message: data.message,
+          worksheets: Array.isArray(data.worksheets) ? data.worksheets : undefined,
+          suggestions: Array.isArray(data.suggestions) ? data.suggestions : undefined,
+        });
         if (saveAfterTest) {
-          onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', 'CONNECTED');
+          // Never mark CONNECTED when the configured tab itself is missing.
+          const status = data.worksheetChecked && data.worksheetFound === false ? 'CONNECTION_ERROR' : 'CONNECTED';
+          onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', status);
           setEditingSession(null);
         }
       } else {
@@ -412,13 +448,53 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 <label className="block font-semibold text-neutral-700 mb-1">
                   Nom de la feuille / onglet (Worksheet)
                 </label>
-                <input
-                  type="text"
-                  value={worksheetNameInput}
-                  onChange={(e) => setWorksheetNameInput(e.target.value)}
-                  placeholder="Ex: Form Responses 1 ou Réponses au formulaire 1"
-                  className="w-full p-2.5 border border-neutral-300 rounded-lg text-xs"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={worksheetNameInput}
+                    onChange={(e) => setWorksheetNameInput(e.target.value)}
+                    placeholder="Ex: Form Responses 1 ou Réponses au formulaire 1"
+                    className="flex-1 min-w-0 p-2.5 border border-neutral-300 rounded-lg text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleLoadTabs}
+                    disabled={isLoadingTabs || !spreadsheetIdInput.trim()}
+                    title="Lister les onglets réels de ce tableur"
+                    className="shrink-0 px-3 py-2 border border-neutral-300 rounded-lg text-neutral-800 hover:bg-neutral-50 font-bold text-xs disabled:opacity-50 cursor-pointer"
+                  >
+                    {isLoadingTabs ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-600" />
+                    ) : (
+                      <span>Onglets</span>
+                    )}
+                  </button>
+                </div>
+                {discoveredTabs !== null && (
+                  <div className="mt-2">
+                    {discoveredTabs.length === 0 ? (
+                      <p className="text-[11px] text-red-700">Aucun onglet trouvé pour cet ID de tableur.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {discoveredTabs.map((tab) => (
+                          <button
+                            key={tab}
+                            type="button"
+                            onClick={() => setWorksheetNameInput(tab)}
+                            title={`Utiliser l’onglet "${tab}"`}
+                            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                              worksheetNameInput.trim() === tab
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:border-emerald-500'
+                            }`}
+                          >
+                            {tab}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {testResult && (
@@ -439,6 +515,20 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                       {testResult.success ? 'Connexion réussie' : 'Échec de connexion'}
                     </p>
                     <p className="text-[11px] leading-relaxed">{testResult.message}</p>
+                    {testResult.suggestions && testResult.suggestions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {testResult.suggestions.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setWorksheetNameInput(s)}
+                            className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100 transition cursor-pointer"
+                          >
+                            Utiliser « {s} »
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

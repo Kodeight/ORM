@@ -29,12 +29,25 @@
   background: rgba(156, 163, 175, 0.6);
 }
 
-/* ODAK restrained logo backdrop (sidebar header only) */
+/* ODAK logo glow — strictly contained radial fade (sidebar header only).
+   A closest-side gradient fades to fully transparent INSIDE its own box,
+   so no glow can reach the session indicator, nav sections, or footer.
+   The header container keeps overflow-hidden + border-b as a second guard.
+   No box-shadow, no full-height gradients. */
 .odak-logo-glow-subtle {
   position: absolute;
-  inset: 6px 18px;
-  border-radius: 12px;
-  background: radial-gradient(circle at 50% 50%, rgba(220, 38, 38, 0.16), transparent 70%);
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(150px, 72%);
+  height: 64px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    closest-side,
+    rgba(220, 38, 38, 0.13),
+    rgba(220, 38, 38, 0.04) 55%,
+    transparent 72%
+  );
   pointer-events: none;
   z-index: 0;
 }

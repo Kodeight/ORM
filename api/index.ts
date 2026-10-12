@@ -1,6 +1,5 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
-import { testSheetsConnection, fetchSheetRows, fetchSheetRowsWithColors, classifySheetsError } from '../src/server/googleSheets.ts';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
@@ -25,6 +24,7 @@ import {
   saveAppDataAsync,
 } from '../src/server/dataStore.ts';
 import { createAIRouter } from '../src/server/aiRoutes.ts';
+import { createSheetsRouter } from '../src/server/sheetsRoutes.ts';
 
 const app = express();
 // Planning imports persist ~1200 lessons per PUT (~0.5MB); the Express
@@ -235,63 +235,9 @@ app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
   }
 });
 
-// Sheets Endpoints
-app.get('/api/sheets/status', async (req, res) => {
-  try {
-    const status = await testSheetsConnection();
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({
-      configured: false,
-      connected: false,
-      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
-      status: 'CONNECTION_ERROR',
-      message: 'Failed to verify Google Sheets integration status.',
-      checkedAt: new Date().toISOString(),
-    });
-  }
-});
-
-app.post('/api/sheets/test-spreadsheet', requireAuth, async (req, res) => {
-  try {
-    const { spreadsheetId } = req.body;
-    const status = await testSheetsConnection(spreadsheetId);
-    res.json(status);
-  } catch (err: any) {
-    res.status(500).json({
-      configured: false,
-      connected: false,
-      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
-      status: 'CONNECTION_ERROR',
-      message: err.message || 'Failed to test spreadsheet connection.',
-      checkedAt: new Date().toISOString(),
-    });
-  }
-});
-
-app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
-  const opId = `sheets-${Date.now().toString(36)}`;
-  try {
-    const { spreadsheetId, worksheetName } = req.body || {};
-    if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
-      return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
-    }
-    if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
-      return res.status(400).json({ error: 'MISSING_WORKSHEET', message: 'Nom de l’onglet requis.' });
-    }
-    // Read-only fetch only — this route never mutates sessions or records.
-    const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), worksheetName.trim());
-    console.log(`[api:${opId}] import fetch ok (${result.rows.length} rows)`);
-    res.json({ success: true, rows: result.rows });
-  } catch (err: any) {
-    const classified = classifySheetsError(err);
-    console.warn(`[api:${opId}] import fetch failed: ${classified.code}`);
-    res.status(classified.httpStatus).json({
-      error: classified.code,
-      message: classified.message,
-    });
-  }
-});
+// Sheets routes (shared router: status, test, worksheets, import resolve
+// the same session configuration — one source of truth)
+app.use('/api/sheets', createSheetsRouter(requireAuth));
 
 // Gemini AI intelligence (server-side only, authenticated)
 app.use('/api/ai', createAIRouter(requireAuth));

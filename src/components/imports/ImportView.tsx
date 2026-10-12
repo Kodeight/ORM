@@ -35,6 +35,9 @@ interface ServerSheetsStatus {
   status: 'NOT_CONFIGURED' | 'CONFIGURATION_PRESENT' | 'CONNECTED' | 'CONNECTION_ERROR';
   message: string;
   checkedAt?: string;
+  spreadsheetId?: string | null;
+  spreadsheetTitle?: string | null;
+  worksheets?: string[];
 }
 
 interface ImportSummaryLog {
@@ -85,10 +88,16 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const [aiResult, setAiResult] = useState<string | null>(null);
   const [lastImportedIds, setLastImportedIds] = useState<string[]>([]);
 
-  const fetchServerSheetsStatus = async () => {
+  const [discoveredTabs, setDiscoveredTabs] = useState<string[]>([]);
+  const [isLoadingTabs, setIsLoadingTabs] = useState(false);
+
+  const fetchServerSheetsStatus = async (spreadsheetId?: string) => {
     setIsCheckingServer(true);
     try {
-      const res = await fetch('/api/sheets/status', {
+      const url = spreadsheetId
+        ? `/api/sheets/status?spreadsheetId=${encodeURIComponent(spreadsheetId)}`
+        : '/api/sheets/status';
+      const res = await fetch(url, {
         headers: getAuthHeaders(),
         credentials: 'include',
       });
@@ -117,16 +126,37 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
   };
 
+  const loadDiscoveredTabs = async (spreadsheetId: string) => {
+    if (!spreadsheetId || isLoadingTabs) return;
+    setIsLoadingTabs(true);
+    try {
+      const res = await fetch('/api/sheets/worksheets', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ spreadsheetId }),
+      });
+      const data = await res.json().catch(() => null);
+      setDiscoveredTabs(res.ok && data && Array.isArray(data.worksheets) ? data.worksheets : []);
+    } catch {
+      setDiscoveredTabs([]);
+    } finally {
+      setIsLoadingTabs(false);
+    }
+  };
+
   useEffect(() => {
-    fetchServerSheetsStatus();
+    fetchServerSheetsStatus(activeSession?.spreadsheetId);
     AIClient.getStatus().then(
       (s) => setAiReady(s.configured),
       () => setAiReady(false)
     );
     if (activeSession?.spreadsheetId) {
       setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
+      loadDiscoveredTabs(activeSession.spreadsheetId);
     } else {
       setSheetUrl('https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit');
+      setDiscoveredTabs([]);
     }
     if (activeSession?.worksheetName) {
       setSelectedSheetTab(activeSession.worksheetName);
@@ -532,6 +562,30 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   placeholder="Form Responses 1"
                   className="w-full p-2.5 border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
                 />
+                {discoveredTabs.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {discoveredTabs.map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setSelectedSheetTab(tab)}
+                        title={`Importer depuis l’onglet "${tab}"`}
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                          selectedSheetTab.trim() === tab
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:border-emerald-500'
+                        }`}
+                      >
+                        {tab}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {activeSession?.spreadsheetId && !isLoadingTabs && discoveredTabs.length === 0 && (
+                  <p className="text-[11px] text-neutral-400 mt-1">
+                    Onglets non chargés — vérifiez l’ID du tableur dans la session.
+                  </p>
+                )}
               </div>
 
               <div className="pt-2">
@@ -566,6 +620,14 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   </span>
                 </div>
                 <p className="text-neutral-500 leading-relaxed text-[11px]">{serverStatus.message}</p>
+                {serverStatus.spreadsheetTitle && (
+                  <p className="text-neutral-500 leading-relaxed text-[11px]">
+                    Tableur : <span className="font-semibold text-neutral-700">{serverStatus.spreadsheetTitle}</span>
+                    {serverStatus.worksheets && serverStatus.worksheets.length > 0 && (
+                      <> — onglets : {serverStatus.worksheets.join(', ')}</>
+                    )}
+                  </p>
+                )}
               </div>
             )}
           </div>

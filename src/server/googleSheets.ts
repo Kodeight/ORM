@@ -121,6 +121,180 @@ export interface SheetsConnectionStatus {
   checkedAt: string;
 }
 
+/** Full spreadsheet probe: access check + real worksheet inventory. */
+export interface SpreadsheetProbe extends SheetsConnectionStatus {
+  spreadsheetId: string | null;
+  spreadsheetTitle: string | null;
+  worksheets: string[];
+  worksheetChecked: string | null;
+  worksheetFound: boolean | null;
+  suggestions: string[];
+  errorCode: string | null;
+}
+
+/**
+ * Extracts worksheet titles from a spreadsheets.get metadata response.
+ * Pure — safe to unit test without credentials.
+ */
+export function extractWorksheetTitles(data: unknown): { title: string | null; worksheets: string[] } {
+  const d = data as { properties?: { title?: string }; sheets?: Array<{ properties?: { title?: string } }> } | null;
+  if (!d || typeof d !== 'object') return { title: null, worksheets: [] };
+  const title = typeof d.properties?.title === 'string' ? d.properties.title : null;
+  const worksheets = Array.isArray(d.sheets)
+    ? d.sheets
+        .map((s) => s?.properties?.title)
+        .filter((t): t is string => typeof t === 'string' && t.length > 0)
+    : [];
+  return { title, worksheets };
+}
+
+/**
+ * Checks a configured worksheet name against discovered tabs.
+ * Exact match wins (Google tab names are case-sensitive); otherwise returns
+ * up to 3 close suggestions so a renamed tab is explainable, not silent.
+ */
+export function matchWorksheet(
+  worksheets: string[],
+  configuredName: unknown
+): { found: boolean; suggestions: string[] } {
+  const wanted = typeof configuredName === 'string' ? configuredName.trim() : '';
+  if (!wanted) return { found: false, suggestions: [] };
+  if (worksheets.includes(wanted)) return { found: true, suggestions: [] };
+  const lower = wanted.toLowerCase();
+  const suggestions = worksheets
+    .filter((t) => t.toLowerCase().includes(lower) || lower.includes(t.toLowerCase()))
+    .slice(0, 3);
+  if (suggestions.length === 0) {
+    // Token fallback for renames with spacing/punctuation drift
+    // ("Demandes Sept 26" vs "Demandes Sept26").
+    const tokens = lower.split(/[^a-z0-9à-ÿ]+/i).filter((tok) => tok.length > 1);
+    if (tokens.length > 0) {
+      const tokenHits = worksheets.filter((t) => {
+        const tl = t.toLowerCase();
+        return tokens.every((tok) => tl.includes(tok));
+      });
+      return { found: false, suggestions: tokenHits.slice(0, 3) };
+    }
+    const ci = worksheets.find((t) => t.toLowerCase() === lower);
+    if (ci) return { found: false, suggestions: [ci] };
+  }
+  return { found: false, suggestions };
+}
+
+/**
+ * Probes one spreadsheet: access check + worksheet inventory + optional
+ * configured-worksheet verification. Metadata only — never modifies data.
+ */
+export async function probeSpreadsheet(
+  targetSpreadsheetId?: string,
+  worksheetName?: string
+): Promise<SpreadsheetProbe> {
+  const { isFullyConfigured } = getSheetsConfigurationState();
+  const checkedAt = new Date().toISOString();
+  const base = {
+    scope: READONLY_SHEETS_SCOPE,
+    checkedAt,
+    spreadsheetId: null as string | null,
+    spreadsheetTitle: null as string | null,
+    worksheets: [] as string[],
+    worksheetChecked: null as string | null,
+    worksheetFound: null as boolean | null,
+    suggestions: [] as string[],
+    errorCode: null as string | null,
+  };
+
+  if (!isFullyConfigured) {
+    return {
+      ...base,
+      configured: false,
+      connected: false,
+      status: 'NOT_CONFIGURED',
+      message: 'Google Sheets integration is prepared in server-side code. To enable live sync, configure GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY in your server-side environment.',
+    };
+  }
+
+  const spreadsheetId = (targetSpreadsheetId || process.env.GOOGLE_SHEETS_SPREADSHEET_ID)?.trim();
+  if (!spreadsheetId) {
+    return {
+      ...base,
+      configured: true,
+      connected: false,
+      status: 'NOT_CONFIGURED',
+      message: 'No Google Spreadsheet ID provided or configured.',
+    };
+  }
+
+  try {
+    const sheets = getSheetsClient();
+    const response = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: 'properties.title,sheets.properties.title',
+    });
+    const { title, worksheets } = extractWorksheetTitles(response.data);
+    const probe: SpreadsheetProbe = {
+      ...base,
+      configured: true,
+      connected: true,
+      status: 'CONNECTED',
+      message: `Connected successfully. Spreadsheet: "${title || 'Untitled'}". Tabs: ${worksheets.join(', ') || 'none'}.`,
+      spreadsheetId,
+      spreadsheetTitle: title,
+      worksheets,
+    };
+
+    const wanted = typeof worksheetName === 'string' ? worksheetName.trim() : '';
+    if (wanted) {
+      const match = matchWorksheet(worksheets, wanted);
+      probe.worksheetChecked = wanted;
+      probe.worksheetFound = match.found;
+      probe.suggestions = match.suggestions;
+      if (match.found) {
+        probe.message += ` Configured worksheet "${wanted}" found.`;
+      } else {
+        probe.status = 'CONNECTION_ERROR';
+        probe.errorCode = 'SHEETS_WORKSHEET_NOT_FOUND';
+        probe.message = `Spreadsheet accessible, but worksheet "${wanted}" was not found.${match.suggestions.length ? ` Did you mean: ${match.suggestions.map((s) => `"${s}"`).join(', ')}?` : ' Available tabs: ' + (worksheets.join(', ') || 'none') + '.'}`;
+      }
+    }
+    return probe;
+  } catch (err) {
+    const classified = classifySheetsError(err);
+    return {
+      ...base,
+      configured: true,
+      connected: false,
+      status: 'CONNECTION_ERROR',
+      message: classified.message,
+      spreadsheetId,
+      errorCode: classified.code,
+    };
+  }
+}
+
+/**
+ * Lists worksheet inventory for a spreadsheet (metadata only).
+ * Used to populate worksheet selectors from verified source data.
+ */
+export async function listWorksheets(
+  spreadsheetId: string
+): Promise<{ spreadsheetId: string; title: string | null; worksheets: string[] }> {
+  const id = (spreadsheetId || '').trim();
+  if (!id) {
+    throw new SheetsError('MISSING_SPREADSHEET_ID', 'ID du tableur Google requis.', 400);
+  }
+  try {
+    const sheets = getSheetsClient();
+    const response = await sheets.spreadsheets.get({
+      spreadsheetId: id,
+      fields: 'properties.title,sheets.properties.title',
+    });
+    const { title, worksheets } = extractWorksheetTitles(response.data);
+    return { spreadsheetId: id, title, worksheets };
+  } catch (err) {
+    throw classifySheetsError(err);
+  }
+}
+
 /**
  * Validates whether server-side environment variables are present without revealing values.
  */

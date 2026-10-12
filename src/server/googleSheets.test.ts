@@ -5,6 +5,8 @@ import {
   toA1SheetTitle,
   buildWorksheetRange,
   classifySheetsError,
+  extractWorksheetTitles,
+  matchWorksheet,
   SheetsError,
 } from './googleSheets.ts';
 
@@ -98,6 +100,42 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
     }
   }
   assert(mappingOk, 'Errors: Google/network failures map to distinct statuses without leaking raw text');
+
+  // TEST 6: Worksheet inventory extraction from metadata
+  const meta = {
+    properties: { title: 'Demande de rattrapage de cours / Septembre 2026 (réponses)' },
+    sheets: [
+      { properties: { title: 'Réponses au formulaire 1' } },
+      { properties: { title: 'Demandes Sept26' } },
+      { properties: {} },
+    ],
+  };
+  const inv = extractWorksheetTitles(meta);
+  assert(
+    inv.title === 'Demande de rattrapage de cours / Septembre 2026 (réponses)' &&
+      inv.worksheets.join('|') === 'Réponses au formulaire 1|Demandes Sept26',
+    'Discovery: spreadsheet title and tab inventory extracted, untitled tabs skipped'
+  );
+  const emptyInv = extractWorksheetTitles(null);
+  assert(
+    emptyInv.title === null && emptyInv.worksheets.length === 0,
+    'Discovery: malformed metadata yields empty inventory, never throws'
+  );
+
+  // TEST 7: Configured-worksheet matching with rename suggestions
+  const tabs = ['Réponses au formulaire 1', 'Demandes Sept26'];
+  assert(matchWorksheet(tabs, 'Demandes Sept26').found === true, 'Discovery: exact tab match found');
+  const renamed = matchWorksheet(tabs, 'Demandes Sept 26');
+  assert(
+    renamed.found === false && renamed.suggestions.includes('Demandes Sept26'),
+    'Discovery: renamed tab suggests the close existing tab'
+  );
+  const missing = matchWorksheet(tabs, 'Inexistant');
+  assert(
+    missing.found === false && missing.suggestions.length === 0,
+    'Discovery: unknown tab reports missing without invented suggestions'
+  );
+  assert(matchWorksheet(tabs, '   ').found === false, 'Discovery: blank worksheet name never matches');
 
   return { passed, failed, logs };
 }
