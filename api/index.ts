@@ -27,7 +27,10 @@ import {
 import { createAIRouter } from '../src/server/aiRoutes.ts';
 
 const app = express();
-app.use(express.json());
+// Planning imports persist ~1200 lessons per PUT (~0.5MB); the Express
+// default 100kb JSON limit rejects them with 413. Well under Vercel's
+// ~4.5MB function payload ceiling.
+app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
 const COOKIE_NAME = 'odak_session';

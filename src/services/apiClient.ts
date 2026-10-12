@@ -188,7 +188,9 @@ export class ApiClient {
   }
 
   /**
-   * Retrieve real persisted records from server
+   * Retrieve real persisted records from server.
+   * Validates the payload shape so a proxy error page or truncated
+   * response can never propagate as usable data.
    */
   static async getAppData(): Promise<AppDataPayload> {
     const res = await fetch('/api/data', {
@@ -200,11 +202,16 @@ export class ApiClient {
       throw new Error('UNAUTHORIZED');
     }
 
-    if (!res.ok) {
-      throw new Error('Échec du chargement des données.');
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || !Array.isArray((json as AppDataPayload).schoolSessions)) {
+      const err = new Error(
+        res.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'Échec du chargement des données.'
+      );
+      (err as any).status = res.status;
+      throw err;
     }
 
-    return res.json();
+    return json as AppDataPayload;
   }
 
   /**
@@ -225,10 +232,20 @@ export class ApiClient {
     }
 
     const json = await res.json().catch(() => null);
-    if (!res.ok || !json) {
-      throw new Error(json?.error || 'Échec de l’enregistrement des données.');
+    if (res.status === 413) {
+      const err = new Error('PAYLOAD_TOO_LARGE');
+      (err as any).status = 413;
+      (err as any).serverMessage =
+        'Données trop volumineuses pour la requête. Réessayez ou importez un niveau à la fois.';
+      throw err;
     }
-    return (json.data as AppDataPayload) || (json as AppDataPayload);
+    if (!res.ok || !json) {
+      const err = new Error((json as any)?.error || 'Échec de l’enregistrement des données.');
+      (err as any).status = res.status;
+      (err as any).serverMessage = (json as any)?.message;
+      throw err;
+    }
+    return ((json as any).data as AppDataPayload) || (json as AppDataPayload);
   }
 
   /**

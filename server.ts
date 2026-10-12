@@ -41,7 +41,10 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-app.use(express.json());
+// Planning imports persist ~1200 lessons per PUT (~0.5MB); the Express
+// default 100kb JSON limit rejects them with 413. Well under typical
+// reverse-proxy / serverless payload ceilings at this size.
+app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
 // Cookie configuration: HttpOnly, SameSite=Lax, 24h

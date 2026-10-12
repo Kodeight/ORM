@@ -171,6 +171,10 @@ export default function App() {
     } catch (err: any) {
       if (err.message === 'UNAUTHORIZED') {
         setCurrentUser(null);
+      } else if (err.serverMessage) {
+        showToast(err.serverMessage, 'error');
+      } else if (err.message === 'PAYLOAD_TOO_LARGE') {
+        showToast('Données trop volumineuses pour la requête. Importez un niveau à la fois.', 'error');
       } else {
         showToast('Échec de l’enregistrement sur le serveur. Modifications non validées.', 'error');
       }

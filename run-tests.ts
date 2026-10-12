@@ -4,6 +4,7 @@ import { runTimetableTests } from './src/services/timetableParser.test.ts';
 import { runSessionServiceTests } from './src/services/sessionService.test.ts';
 import { runPersistenceIntegrityTests } from './src/services/persistenceIntegrity.test.ts';
 import { runGeminiTests } from './src/server/geminiService.test.ts';
+import { runApiClientTests } from './src/services/apiClient.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -40,8 +41,14 @@ async function main() {
   }
   console.log(`Gemini live provider test: ${geminiResults.live}`);
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed;
+  console.log('\n--- Running ODAK ApiClient Hardening Tests (mocked fetch) ---');
+  const apiResults = await runApiClientTests();
+  for (const log of apiResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {
