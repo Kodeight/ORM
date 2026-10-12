@@ -8,5 +8,6 @@ coverage/
 !.env.example
 .admin-store.json
 .app-data.json
+TODO.md
 *.pem
 *.key

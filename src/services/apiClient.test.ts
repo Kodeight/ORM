@@ -1,10 +1,9 @@
 /**
  * @file apiClient.test.ts
- * Regression tests for ApiClient hardening around large planning payloads:
- * - HTTP 413 maps to PAYLOAD_TOO_LARGE with an actionable message.
- * - Garbage / wrong-shape GET responses never propagate as usable data.
+ * Regression tests for ApiClient hardening around large planning payloads
+ * and initialization robustness (auth shape, concurrency, no fabrication).
  */
-import { ApiClient } from './apiClient.ts';
+import { ApiClient, clearInflight, setAuthToken } from './apiClient.ts';
 
 export interface ApiClientTestSummary {
   passed: number;
@@ -155,6 +154,141 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
       check('GET valid resolves', false, 'threw');
     } finally {
       restore();
+    }
+  }
+
+  // --- Initialization robustness (getCurrentUser) ---
+  clearInflight();
+
+  // 7. Normal authenticated initialization.
+  {
+    const restore = mockFetch({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        authenticated: true,
+        user: { name: 'ODAK Pedago', email: 'admin@odak.test', role: 'Administrateur' },
+      }),
+    });
+    try {
+      const me = await ApiClient.getCurrentUser();
+      check(
+        'Auth init resolves real user',
+        me.authenticated === true && me.user?.email === 'admin@odak.test'
+      );
+    } finally {
+      restore();
+    }
+  }
+
+  // 8. authenticated:true WITHOUT a user object must not authenticate.
+  {
+    const restore = mockFetch({
+      status: 200,
+      ok: true,
+      json: async () => ({ authenticated: true }),
+    });
+    try {
+      const me = await ApiClient.getCurrentUser();
+      check('Missing user object never authenticates', me.authenticated === false && me.user === null);
+    } finally {
+      restore();
+    }
+  }
+
+  // 9. Malformed / incomplete user data never authenticates.
+  {
+    const restore = mockFetch({
+      status: 200,
+      ok: true,
+      json: async () => ({ authenticated: true, user: { name: 'Nobody' } }),
+    });
+    try {
+      const me = await ApiClient.getCurrentUser();
+      check('User without email never authenticates', me.authenticated === false && me.user === null);
+    } finally {
+      restore();
+    }
+  }
+
+  // 10. Expired session (401) resolves unauthenticated, never throws.
+  {
+    const restore = mockFetch({ status: 401, ok: false, json: async () => ({}) });
+    try {
+      const me = await ApiClient.getCurrentUser();
+      check('Expired session resolves unauthenticated', me.authenticated === false && me.user === null);
+    } catch {
+      check('Expired session resolves unauthenticated', false, 'threw');
+    } finally {
+      restore();
+    }
+  }
+
+  // 11. Network failure resolves unauthenticated (no unhandled rejection).
+  {
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async () => {
+      throw new TypeError('network down');
+    };
+    try {
+      const me = await ApiClient.getCurrentUser();
+      check('Network failure resolves unauthenticated', me.authenticated === false);
+    } catch {
+      check('Network failure resolves unauthenticated', false, 'threw');
+    } finally {
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 12. Concurrent initialization shares one request.
+  {
+    let calls = 0;
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async () => {
+      calls += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          authenticated: true,
+          user: { name: 'A', email: 'a@odak.test', role: 'R' },
+        }),
+      } as unknown as Response;
+    };
+    try {
+      clearInflight();
+      const [a, b, c] = await Promise.all([
+        ApiClient.getCurrentUser(),
+        ApiClient.getCurrentUser(),
+        ApiClient.getCurrentUser(),
+      ]);
+      check(
+        'Concurrent init performs one fetch',
+        calls === 1 && a.authenticated && b.authenticated && c.authenticated,
+        `calls=${calls}`
+      );
+    } finally {
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 13. Auth-token change resets sharing (login/logout boundaries).
+  {
+    let calls = 0;
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async () => {
+      calls += 1;
+      return { status: 401, ok: false, json: async () => ({}) } as unknown as Response;
+    };
+    try {
+      clearInflight();
+      await ApiClient.getCurrentUser();
+      setAuthToken(null);
+      await ApiClient.getCurrentUser();
+      check('Token change issues a fresh request', calls === 2, `calls=${calls}`);
+    } finally {
+      (globalThis as Record<string, unknown>).fetch = prev;
     }
   }
 

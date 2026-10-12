@@ -39,6 +39,7 @@ try {
 
 export function setAuthToken(token: string | null): void {
   currentBearerToken = token;
+  clearInflight();
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       if (token) {
@@ -58,6 +59,25 @@ export function getAuthHeaders(): HeadersInit {
     headers['Authorization'] = `Bearer ${currentBearerToken}`;
   }
   return headers;
+}
+
+// In-flight request sharing: concurrent initialization, polling, and
+// focus-refresh callers share one network request instead of stampeding
+// the API. Entries are cleared on settle and on auth-token changes.
+const inflight = new Map<string, Promise<unknown>>();
+
+function shareInflight<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const existing = inflight.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const task = run().finally(() => {
+    if (inflight.get(key) === task) inflight.delete(key);
+  });
+  inflight.set(key, task);
+  return task;
+}
+
+export function clearInflight(): void {
+  inflight.clear();
 }
 
 export class ApiClient {
@@ -153,21 +173,35 @@ export class ApiClient {
   }
 
   /**
-   * Validate current session cookie / Bearer token
+   * Validate current session cookie / Bearer token.
+   * Never throws and never fabricates a user: any missing, malformed, or
+   * incomplete response resolves to unauthenticated. Concurrent callers
+   * share a single in-flight request.
    */
-  static async getCurrentUser(): Promise<MeResponse> {
-    try {
-      const res = await fetch('/api/auth/me', {
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
-      if (!res.ok) {
+  static getCurrentUser(): Promise<MeResponse> {
+    return shareInflight('me', async (): Promise<MeResponse> => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        });
+        if (!res.ok) {
+          return { authenticated: false, user: null };
+        }
+        const json = await res.json().catch(() => null);
+        if (!json || typeof json !== 'object' || json.authenticated !== true) {
+          return { authenticated: false, user: null };
+        }
+        const u = (json as MeResponse).user;
+        if (!u || typeof u !== 'object' || typeof u.email !== 'string' || !u.email) {
+          // Authenticated flag without a usable identity: refuse, don't invent.
+          return { authenticated: false, user: null };
+        }
+        return { authenticated: true, user: u };
+      } catch {
         return { authenticated: false, user: null };
       }
-      return await res.json();
-    } catch {
-      return { authenticated: false, user: null };
-    }
+    });
   }
 
   /**
@@ -192,26 +226,28 @@ export class ApiClient {
    * Validates the payload shape so a proxy error page or truncated
    * response can never propagate as usable data.
    */
-  static async getAppData(): Promise<AppDataPayload> {
-    const res = await fetch('/api/data', {
-      headers: getAuthHeaders(),
-      credentials: 'include',
+  static getAppData(): Promise<AppDataPayload> {
+    return shareInflight('data', async (): Promise<AppDataPayload> => {
+      const res = await fetch('/api/data', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+
+      if (res.status === 401) {
+        throw new Error('UNAUTHORIZED');
+      }
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json || !Array.isArray((json as AppDataPayload).schoolSessions)) {
+        const err = new Error(
+          res.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'Échec du chargement des données.'
+        );
+        (err as any).status = res.status;
+        throw err;
+      }
+
+      return json as AppDataPayload;
     });
-
-    if (res.status === 401) {
-      throw new Error('UNAUTHORIZED');
-    }
-
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json || !Array.isArray((json as AppDataPayload).schoolSessions)) {
-      const err = new Error(
-        res.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'Échec du chargement des données.'
-      );
-      (err as any).status = res.status;
-      throw err;
-    }
-
-    return json as AppDataPayload;
   }
 
   /**
