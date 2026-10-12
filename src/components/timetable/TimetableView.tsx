@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
 import {
-  Clock,
   Upload,
   Download,
   Calendar,
@@ -11,11 +10,9 @@ import {
   XCircle,
   FileText,
   FileSpreadsheet,
-  Trash2,
   RefreshCw,
-  Plus,
-  ArrowRight,
-  Filter,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { SchoolSession, TimetableSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -26,6 +23,16 @@ import {
   generateExampleCSV,
   countLevelSessionLessons,
 } from '../../services/timetableParser';
+import {
+  addDaysISO,
+  bucketLessonsByDate,
+  clampAnchorToSession,
+  formatDayLabel,
+  isISODate,
+  weekDaysISO,
+  weekRangeLabel,
+} from '../../services/timetableCalendar';
+import { getTodayInAlgiers } from '../../services/sessionService';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface TimetableViewProps {
@@ -53,7 +60,28 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [viewMode, setViewMode] = useState<'GRID' | 'LIST'>('GRID');
+  const [viewMode, setViewMode] = useState<'WEEK' | 'LIST'>('WEEK');
+
+  // Dynamic week calendar state (ISO dates; week always runs Monday..Sunday)
+  const [weekAnchor, setWeekAnchor] = useState<string>(() =>
+    clampAnchorToSession(
+      getTodayInAlgiers(),
+      activeSession?.startDate || '',
+      activeSession?.endDate || ''
+    )
+  );
+  const [mobileDay, setMobileDay] = useState<string>('');
+
+  // Re-anchor the calendar when the selected session (range) changes
+  React.useEffect(() => {
+    const anchor = clampAnchorToSession(
+      getTodayInAlgiers(),
+      activeSession?.startDate || '',
+      activeSession?.endDate || ''
+    );
+    setWeekAnchor(anchor);
+    setMobileDay('');
+  }, [activeSession?.id, activeSession?.startDate, activeSession?.endDate]);
 
   // Modal / Import state
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -111,6 +139,20 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       return true;
     });
   }, [sessionTimetable, selectedLevel, selectedGroup, searchQuery]);
+
+  // Dynamic week derived from the anchor (Monday..Sunday, exact ISO dates)
+  const weekDays = useMemo(() => weekDaysISO(weekAnchor), [weekAnchor]);
+  const lessonsByDay = useMemo(() => bucketLessonsByDate(filteredSlots, weekDays), [filteredSlots, weekDays]);
+  const weekLessonCount = useMemo(
+    () => weekDays.reduce((n, iso) => n + (lessonsByDay.get(iso)?.length || 0), 0),
+    [weekDays, lessonsByDay]
+  );
+  const todayISO = getTodayInAlgiers();
+  const effectiveMobileDay = isISODate(mobileDay) && weekDays.includes(mobileDay)
+    ? mobileDay
+    : weekDays.includes(todayISO)
+      ? todayISO
+      : weekDays[0];
 
   // File selection & parse
   const resetFileState = () => {
@@ -237,9 +279,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     }
   };
 
-  const daysOfWeek = language === 'fr'
-    ? ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi']
-    : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const lang: 'fr' | 'en' = language === 'fr' ? 'fr' : 'en';
 
   return (
     <PageContainer className="space-y-6 max-w-7xl mx-auto">
@@ -375,9 +415,9 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             {/* View toggle */}
             <div className="flex items-center bg-neutral-800 p-0.5 rounded-lg border border-neutral-700">
               <button
-                onClick={() => setViewMode('GRID')}
+                onClick={() => setViewMode('WEEK')}
                 className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'GRID' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'
+                  viewMode === 'WEEK' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'
                 }`}
                 title="Vue Semaine"
               >
@@ -422,75 +462,162 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             <span>Importer le planning {selectedLevel !== 'ALL' ? selectedLevel : 'A1/A2/B1/B2'}</span>
           </button>
         </div>
-      ) : viewMode === 'GRID' ? (
-        /* Weekday Grid View */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {daysOfWeek.map((day, idx) => {
-            const frenchDays = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-            const matchDay = frenchDays[idx];
-            const daySlots = filteredSlots.filter((t) => t.dayName.toLowerCase() === matchDay.toLowerCase());
-
-            return (
-              <div
-                key={day}
-                className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs flex flex-col"
+      ) : viewMode === 'WEEK' ? (
+        /* Dynamic week calendar — lessons keyed by exact persisted date */
+        <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
+          {/* Week navigation */}
+          <div className="px-4 py-3 border-b border-neutral-100 flex items-center justify-between gap-2">
+            <button
+              onClick={() => setWeekAnchor((a) => addDaysISO(a, -7))}
+              className="p-2 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition cursor-pointer"
+              aria-label="Semaine précédente"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <div className="text-center min-w-0">
+              <p className="text-xs font-bold text-neutral-900 tabular-nums">
+                {weekRangeLabel(weekDays, lang)}
+              </p>
+              <p className="text-[11px] text-neutral-500 tabular-nums">
+                {weekLessonCount} séance{weekLessonCount > 1 ? 's' : ''} affichée{weekLessonCount > 1 ? 's' : ''}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() =>
+                  setWeekAnchor(
+                    clampAnchorToSession(todayISO, activeSession?.startDate || '', activeSession?.endDate || '')
+                  )
+                }
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-neutral-700 hover:bg-neutral-100 border border-neutral-200 transition cursor-pointer whitespace-nowrap"
               >
-                <div className="px-4 py-3 bg-neutral-900 text-white flex items-center justify-between">
-                  <span className="text-xs font-bold tracking-wide uppercase">{day}</span>
-                  <span className="text-[10px] font-mono tabular-nums text-neutral-400">
-                    {daySlots.length} séance{daySlots.length > 1 ? 's' : ''}
-                  </span>
-                </div>
+                Aujourd'hui
+              </button>
+              <button
+                onClick={() => setWeekAnchor((a) => addDaysISO(a, 7))}
+                className="p-2 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition cursor-pointer"
+                aria-label="Semaine suivante"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
 
-                <div className="p-3 space-y-2.5 flex-1 min-h-[140px]">
-                  {daySlots.length === 0 ? (
-                    <div className="h-full flex items-center justify-center py-8 text-xs text-neutral-400">
-                      Aucun cours programmé
+          {/* Desktop: seven weekday columns with deliberate horizontal scroll */}
+          <div className="hidden lg:block overflow-x-auto">
+            <div className="grid grid-cols-7 gap-px bg-neutral-200/70 min-w-[980px]">
+              {weekDays.map((iso) => {
+                const label = formatDayLabel(iso, lang);
+                const daySlots = [...(lessonsByDay.get(iso) || [])].sort((a, b) =>
+                  (a.startTime || '').localeCompare(b.startTime || '')
+                );
+                const isToday = iso === todayISO;
+                return (
+                  <div key={iso} className="bg-white flex flex-col min-h-[220px]">
+                    <div className={`px-3 py-2.5 border-b text-center ${isToday ? 'bg-red-600 text-white border-red-600' : 'bg-neutral-50 border-neutral-200/70'}`}>
+                      <p className={`text-[10px] font-bold uppercase tracking-wide ${isToday ? 'text-red-100' : 'text-neutral-500'}`}>
+                        {label.weekday}
+                      </p>
+                      <p className={`text-base font-extrabold tabular-nums leading-tight ${isToday ? 'text-white' : 'text-neutral-900'}`}>
+                        {label.dayNum} <span className={`text-[10px] font-semibold ${isToday ? 'text-red-100' : 'text-neutral-400'}`}>{label.month}</span>
+                      </p>
                     </div>
-                  ) : (
-                    daySlots.map((slot) => (
-                      <div
-                        key={slot.id}
-                        className="p-3 rounded-xl border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-50 transition space-y-2 text-xs"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-neutral-900 tracking-tight">{slot.groupName}</span>
-                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
-                            {slot.level}
-                          </span>
-                        </div>
+                    <div className="p-2 space-y-2 flex-1">
+                      {daySlots.length === 0 ? (
+                        <p className="text-[11px] text-neutral-400 text-center py-6">—</p>
+                      ) : (
+                        daySlots.map((slot) => (
+                          <div
+                            key={slot.id}
+                            className="p-2 rounded-lg border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-50 transition space-y-1 text-[11px]"
+                          >
+                            <p className="font-bold text-neutral-900 tabular-nums font-mono">
+                              {slot.startTime} - {slot.endTime}
+                            </p>
+                            <p className="font-semibold text-neutral-800 leading-snug">
+                              {slot.groupName}{' '}
+                              <span className="font-mono text-[10px] font-bold px-1 py-px rounded bg-neutral-200 text-neutral-700">
+                                {slot.level}
+                              </span>
+                            </p>
+                            {slot.lessonTitle && (
+                              <p className="text-neutral-600 line-clamp-2 leading-snug">{slot.lessonTitle}</p>
+                            )}
+                            <p className="text-neutral-500 truncate">{slot.teacherName || 'Enseignant non assigné'}</p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
 
-                        {slot.lessonTitle && (
-                          <p className="text-[11px] text-neutral-700 line-clamp-2 leading-relaxed">
-                            {slot.lessonTitle}
-                          </p>
-                        )}
-
-                        <div className="flex items-center gap-1.5 text-neutral-600 text-[11px]">
-                          <Clock className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                          <span className="font-semibold text-neutral-900 tabular-nums font-mono">
-                            {slot.startTime} - {slot.endTime}
-                          </span>
-                          {slot.effectiveTimeChange && (
-                            <span className="text-[10px] text-amber-700 bg-amber-100 px-1 py-0.2 rounded font-medium">
-                              Modifié dès {slot.effectiveTimeChange.effectiveDate}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between text-[11px] text-neutral-500 pt-1.5 border-t border-neutral-200/60">
-                          <span className="truncate max-w-[150px]">{slot.teacherName || 'Enseignant non assigné'}</span>
-                          {slot.date && (
-                            <span className="tabular-nums font-mono text-[10px] text-neutral-400">{slot.date}</span>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
+          {/* Mobile/PWA: compact day strip + selected-day lessons */}
+          <div className="lg:hidden">
+            <div className="grid grid-cols-7 gap-1 p-2 border-b border-neutral-100" role="tablist" aria-label="Jours de la semaine">
+              {weekDays.map((iso) => {
+                const label = formatDayLabel(iso, lang);
+                const count = lessonsByDay.get(iso)?.length || 0;
+                const selected = iso === effectiveMobileDay;
+                const isToday = iso === todayISO;
+                return (
+                  <button
+                    key={iso}
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setMobileDay(iso)}
+                    className={`flex flex-col items-center py-1.5 rounded-lg min-h-[48px] transition cursor-pointer ${
+                      selected ? 'bg-neutral-900 text-white' : 'hover:bg-neutral-100 text-neutral-700'
+                    }`}
+                  >
+                    <span className={`text-[9px] font-bold uppercase ${selected ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                      {label.weekday.slice(0, 3)}
+                    </span>
+                    <span className={`text-sm font-extrabold tabular-nums ${isToday && !selected ? 'text-red-600' : ''}`}>
+                      {label.dayNum}
+                    </span>
+                    {count > 0 && (
+                      <span className={`text-[9px] font-bold tabular-nums ${selected ? 'text-red-300' : 'text-red-600'}`}>
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="p-3 space-y-2">
+              {(lessonsByDay.get(effectiveMobileDay) || []).length === 0 ? (
+                <div className="py-10 text-center">
+                  <Calendar className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
+                  <p className="text-xs font-semibold text-neutral-700">Aucun cours ce jour</p>
+                  <p className="text-[11px] text-neutral-500 tabular-nums">{effectiveMobileDay}</p>
                 </div>
-              </div>
-            );
-          })}
+              ) : (
+                [...(lessonsByDay.get(effectiveMobileDay) || [])]
+                  .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''))
+                  .map((slot) => (
+                    <div
+                      key={slot.id}
+                      className="p-3 rounded-xl border border-neutral-200/80 bg-neutral-50/70 space-y-1 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-neutral-900 tabular-nums font-mono">
+                          {slot.startTime} - {slot.endTime}
+                        </span>
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
+                          {slot.level}
+                        </span>
+                      </div>
+                      <p className="font-semibold text-neutral-900">{slot.groupName}</p>
+                      {slot.lessonTitle && <p className="text-neutral-600">{slot.lessonTitle}</p>}
+                      <p className="text-[11px] text-neutral-500">{slot.teacherName || 'Enseignant non assigné'}</p>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
         </div>
       ) : (
         /* Detailed List View (Tabular Precision) */

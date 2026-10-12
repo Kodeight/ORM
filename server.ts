@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
-import { testSheetsConnection, fetchSheetRows, fetchSheetRowsWithColors } from './src/server/googleSheets.ts';
+import { testSheetsConnection, fetchSheetRows, fetchSheetRowsWithColors, classifySheetsError } from './src/server/googleSheets.ts';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
@@ -404,21 +404,30 @@ app.post('/api/sheets/test-spreadsheet', requireAuth, async (req, res) => {
 
 /**
  * POST /api/sheets/import-session
- * Fetches rows from the session's Google Spreadsheet.
+ * Fetches rows from the session's Google Spreadsheet (read-only).
+ * Returns classified HTTP statuses — never a blanket 502.
  */
 app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
+  const opId = `sheets-${Date.now().toString(36)}`;
   try {
-    const { spreadsheetId, worksheetName } = req.body;
-    if (!spreadsheetId) {
+    const { spreadsheetId, worksheetName } = req.body || {};
+    if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
       return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
     }
-    const sheetName = worksheetName || 'Form Responses 1';
-    const result = await fetchSheetRowsWithColors(spreadsheetId, sheetName);
+    if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
+      return res.status(400).json({ error: 'MISSING_WORKSHEET', message: 'Nom de l’onglet requis.' });
+    }
+    const sheetName = worksheetName.trim();
+    // Read-only fetch only — this route never mutates sessions or records.
+    const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), sheetName);
+    console.log(`[api:${opId}] import fetch ok (${result.rows.length} rows, sheet "${sheetName}")`);
     res.json({ success: true, rows: result.rows });
   } catch (err: any) {
-    res.status(500).json({
-      error: 'SHEETS_FETCH_FAILED',
-      message: err.message || 'Impossible de récupérer les données du tableur Google.',
+    const classified = classifySheetsError(err);
+    console.warn(`[api:${opId}] import fetch failed: ${classified.code}`);
+    res.status(classified.httpStatus).json({
+      error: classified.code,
+      message: classified.message,
     });
   }
 });

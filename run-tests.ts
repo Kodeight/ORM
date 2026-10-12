@@ -5,6 +5,8 @@ import { runSessionServiceTests } from './src/services/sessionService.test.ts';
 import { runPersistenceIntegrityTests } from './src/services/persistenceIntegrity.test.ts';
 import { runGeminiTests } from './src/server/geminiService.test.ts';
 import { runApiClientTests } from './src/services/apiClient.test.ts';
+import { runGoogleSheetsSecurityTests } from './src/server/googleSheets.test.ts';
+import { runTimetableCalendarTests, runTimetableCalendarIntegrationTests } from './src/services/timetableCalendar.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -47,8 +49,24 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed;
+  console.log('\n--- Running ODAK Google Sheets Security & Range Tests ---');
+  const sheetsResults = await runGoogleSheetsSecurityTests();
+  for (const log of sheetsResults.logs) {
+    console.log(log);
+  }
+
+  console.log('\n--- Running ODAK Timetable Calendar Tests ---');
+  const calResults = runTimetableCalendarTests();
+  for (const log of calResults.logs) {
+    console.log(log);
+  }
+  const calIntResults = runTimetableCalendarIntegrationTests();
+  for (const log of calIntResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

@@ -1,6 +1,6 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
-import { testSheetsConnection, fetchSheetRows, fetchSheetRowsWithColors } from '../src/server/googleSheets.ts';
+import { testSheetsConnection, fetchSheetRows, fetchSheetRowsWithColors, classifySheetsError } from '../src/server/googleSheets.ts';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
@@ -270,20 +270,25 @@ app.post('/api/sheets/test-spreadsheet', requireAuth, async (req, res) => {
 });
 
 app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
+  const opId = `sheets-${Date.now().toString(36)}`;
   try {
     const { spreadsheetId, worksheetName } = req.body || {};
     if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
       return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
     }
-    const sheetName = (typeof worksheetName === 'string' && worksheetName.trim()) || 'Form Responses 1';
+    if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
+      return res.status(400).json({ error: 'MISSING_WORKSHEET', message: 'Nom de l’onglet requis.' });
+    }
     // Read-only fetch only — this route never mutates sessions or records.
-    const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), sheetName);
+    const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), worksheetName.trim());
+    console.log(`[api:${opId}] import fetch ok (${result.rows.length} rows)`);
     res.json({ success: true, rows: result.rows });
   } catch (err: any) {
-    console.error('[api/sheets/import-session] failed:', err?.code || err?.message);
-    res.status(502).json({
-      error: 'SHEETS_FETCH_FAILED',
-      message: err?.message || 'Impossible de récupérer les données du tableur Google.',
+    const classified = classifySheetsError(err);
+    console.warn(`[api:${opId}] import fetch failed: ${classified.code}`);
+    res.status(classified.httpStatus).json({
+      error: classified.code,
+      message: classified.message,
     });
   }
 });

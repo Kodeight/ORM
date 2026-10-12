@@ -14,6 +14,104 @@ if (typeof window !== 'undefined') {
 
 export const READONLY_SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 
+/**
+ * Builds a valid A1-notation sheet title for ranges.
+ * Per Google Sheets API conventions, titles containing spaces or special
+ * characters (e.g. "Demandes Sept26") MUST be single-quoted, and embedded
+ * single quotes are escaped by doubling them. Unquoted "Demandes Sept26!A:Z"
+ * is rejected by the API with "Unable to parse range" — previously
+ * surfacing to the browser as an opaque HTTP 502.
+ */
+export function toA1SheetTitle(name: unknown): string {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  if (!trimmed) {
+    throw new SheetsError('SHEETS_MISSING_WORKSHEET', 'Nom de feuille/onglet requis.', 400);
+  }
+  if (/^[A-Za-z0-9_]+$/.test(trimmed)) return trimmed;
+  return `'${trimmed.replace(/'/g, "''")}'`;
+}
+
+/** Builds a validated `Title!A:Z` range for a whole-worksheet read. */
+export function buildWorksheetRange(worksheetName: unknown): string {
+  return `${toA1SheetTitle(worksheetName)}!A:Z`;
+}
+
+// ---------------------------------------------------------------------------
+// Structured upstream error classification (safe messages for the browser)
+// ---------------------------------------------------------------------------
+
+export class SheetsError extends Error {
+  code: string;
+  httpStatus: number;
+  constructor(code: string, message: string, httpStatus: number) {
+    super(message);
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
+}
+
+/**
+ * Maps Google API / network failures to an HTTP status + safe error code.
+ * Raw provider text is never forwarded (it can echo request details).
+ */
+export function classifySheetsError(err: unknown): SheetsError {
+  const e = err as { code?: number; status?: number; response?: { status?: number }; message?: string };
+  if (e instanceof SheetsError) return e;
+  const status = e?.code ?? e?.response?.status;
+  const msg = String(e?.message || '');
+
+  if (status === 400 || /unable to parse range|invalid[^a-z]*range|invalid value/i.test(msg)) {
+    return new SheetsError(
+      'SHEETS_INVALID_RANGE',
+      'Nom d’onglet ou plage invalide. Vérifiez le nom exact de l’onglet (espaces et caractères spéciaux inclus).',
+      400
+    );
+  }
+  if (status === 404 || /requested entity was not found|not found/i.test(msg)) {
+    return new SheetsError(
+      'SHEETS_NOT_FOUND',
+      'Tableur ou onglet introuvable. Vérifiez l’ID du tableur et le nom de l’onglet.',
+      404
+    );
+  }
+  if (status === 403 || /permission|access denied|access_denied|caller does not have access|insufficient/i.test(msg)) {
+    return new SheetsError(
+      'SHEETS_ACCESS_DENIED',
+      'Accès refusé : partagez le tableur (lecture) avec le compte de service configuré côté serveur.',
+      403
+    );
+  }
+  if (status === 429 || /rate limit|quota exceeded|too many requests/i.test(msg)) {
+    return new SheetsError(
+      'SHEETS_RATE_LIMITED',
+      'Quota Google Sheets dépassé. Réessayez dans quelques instants.',
+      429
+    );
+  }
+  if (status === 401 || /invalid authentication|invalid credentials|unauthorized/i.test(msg)) {
+    return new SheetsError(
+      'SHEETS_MISCONFIGURED',
+      'Configuration Google Sheets invalide côté serveur. Contactez l’administrateur technique.',
+      500
+    );
+  }
+  if (
+    typeof status === 'number' && status >= 500 ||
+    /timeout|timed out|econnreset|econnrefused|enotfound|socket hang up|network/i.test(msg)
+  ) {
+    return new SheetsError(
+      'SHEETS_FETCH_FAILED',
+      'Service Google Sheets temporairement indisponible. Réessayez.',
+      502
+    );
+  }
+  return new SheetsError(
+    'SHEETS_FETCH_FAILED',
+    'Impossible de récupérer les données du tableur Google.',
+    502
+  );
+}
+
 export interface SheetsConnectionStatus {
   configured: boolean;
   connected: boolean;
@@ -55,7 +153,11 @@ export function getSheetsConfigurationState(): {
 function getSheetsClient() {
   const { isFullyConfigured } = getSheetsConfigurationState();
   if (!isFullyConfigured) {
-    throw new Error('Google Sheets server-side environment variables are not fully configured.');
+    throw new SheetsError(
+      'SHEETS_MISCONFIGURED',
+      'Intégration Google Sheets non configurée côté serveur.',
+      500
+    );
   }
 
   const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL!.trim();
@@ -155,13 +257,17 @@ export async function testSheetsConnection(targetSpreadsheetId?: string): Promis
 /**
  * Fetches rows from a Google Sheet tab (read-only).
  */
-export async function fetchSheetRows(spreadsheetId: string, range = 'Form Responses 1!A:G'): Promise<any[][]> {
+export async function fetchSheetRows(spreadsheetId: string, range?: string): Promise<any[][]> {
   const sheets = getSheetsClient();
-  const response = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range,
-  });
-  return response.data.values || [];
+  try {
+    const response = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: range || buildWorksheetRange('Form Responses 1'),
+    });
+    return response.data.values || [];
+  } catch (err) {
+    throw classifySheetsError(err);
+  }
 }
 
 /**
@@ -177,12 +283,15 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
   }>;
 }> {
   const sheets = getSheetsClient();
+  // Quoted A1 range: worksheet names with spaces (e.g. "Demandes Sept26")
+  // are rejected unquoted by the Google API ("Unable to parse range").
+  const range = buildWorksheetRange(sheetName);
 
   try {
     const response = await sheets.spreadsheets.get({
       spreadsheetId,
       includeGridData: true,
-      ranges: [`${sheetName}!A:Z`],
+      ranges: [range],
     });
 
     const sheetData = response.data.sheets?.[0]?.data?.[0];
@@ -258,19 +367,33 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
 
     return { rows: parsedRows };
   } catch (err) {
-    console.error('Failed to fetch grid data with colors, falling back to values.get:', err);
-    const valuesRes = await sheets.spreadsheets.values.get({
-      spreadsheetId,
-      range: `${sheetName}!A:Z`,
-    });
-    const rawValues = valuesRes.data.values || [];
-    const fallbackRows = rawValues.map((cols, idx) => ({
-      rowNumber: idx + 1,
-      values: cols.map(String),
-      isTreated: false,
-      sourceStatus: 'untreated' as const,
-    }));
-    return { rows: fallbackRows };
+    // A genuinely invalid range/worksheet must surface as such — never mask
+    // it as an empty fallback dataset.
+    const classified = classifySheetsError(err);
+    if (
+      classified.code === 'SHEETS_INVALID_RANGE' ||
+      classified.code === 'SHEETS_NOT_FOUND' ||
+      classified.code === 'SHEETS_MISSING_WORKSHEET'
+    ) {
+      throw classified;
+    }
+    console.error('Failed to fetch grid data with colors, falling back to values.get:', classified.code);
+    try {
+      const valuesRes = await sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range,
+      });
+      const rawValues = valuesRes.data.values || [];
+      const fallbackRows = rawValues.map((cols, idx) => ({
+        rowNumber: idx + 1,
+        values: cols.map(String),
+        isTreated: false,
+        sourceStatus: 'untreated' as const,
+      }));
+      return { rows: fallbackRows };
+    } catch (fallbackErr) {
+      throw classifySheetsError(fallbackErr);
+    }
   }
 }
 
