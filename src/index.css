@@ -100,17 +100,20 @@
   border-color: rgba(255, 255, 255, 0.06);
 }
 
-/* iOS PWA standalone: reserve the top safe area for the header only.
-   Root cause note: this rule MUST live inside a cascade layer. An earlier
-   unlayered `.pwa-header-safe { padding-top: 0 }` overrode Tailwind's
-   layered `py-*` utilities on desktop (unlayered author styles win over
-   layered ones regardless of order), zeroing the header's top padding
-   while the bottom kept py-3/lg:py-4 — the observed imbalance.
-   Scoped to standalone display mode so desktop keeps symmetric padding. */
-@layer components {
+/* iOS standalone safe area — applied exactly once, header only.
+   Root-cause history:
+   - An unlayered `padding-top: 0` overrode Tailwind's layered py-*
+     on desktop (unlayered wins) → zeroed desktop top padding.
+   - Moving it to `@layer components` inverted the bug: on mobile the
+     layered `py-3` utility now wins ties within earlier layers.
+   Fix: declare in `@layer utilities` AFTER the framework import so this
+   rule wins ties there, scoped strictly to standalone display mode, with
+   max() preserving base padding on notch-less devices. Desktop (including
+   lg:py-4) and mobile browsers are untouched by this rule. */
+@layer utilities {
   @media (display-mode: standalone) {
     .pwa-header-safe {
-      padding-top: env(safe-area-inset-top);
+      padding-top: max(0.75rem, env(safe-area-inset-top));
     }
   }
 }

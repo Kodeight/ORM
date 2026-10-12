@@ -1,0 +1,94 @@
+/**
+ * @file mobileLayout.test.ts
+ * Source-level regression checks for the mobile/PWA layout contract.
+ * (No headless browser here: these guard the rules that produce the
+ * visual behavior; device screenshots remain a manual step.)
+ */
+import fs from 'fs';
+import path from 'path';
+
+export interface MobileLayoutSummary {
+  passed: number;
+  failed: number;
+  logs: string[];
+}
+
+const SRC = path.resolve(process.cwd(), 'src');
+
+function readRel(rel: string): string {
+  return fs.readFileSync(path.join(SRC, rel), 'utf-8');
+}
+
+export function runMobileLayoutTests(): MobileLayoutSummary {
+  const logs: string[] = [];
+  let passed = 0;
+  let failed = 0;
+
+  function check(name: string, cond: boolean, detail = '') {
+    if (cond) {
+      passed += 1;
+      logs.push(`PASS: ${name}`);
+    } else {
+      failed += 1;
+      logs.push(`FAIL: ${name}${detail ? ` — ${detail}` : ''}`);
+    }
+  }
+
+  if (!fs.existsSync(SRC)) {
+    logs.push('SKIP: mobile layout audit (src directory not found from cwd)');
+    return { passed, failed, logs };
+  }
+
+  const header = readRel('components/layout/Header.tsx');
+  const css = readRel('index.css');
+  const app = readRel('App.tsx');
+  const mobileNav = readRel('components/layout/MobileNav.tsx');
+  const more = readRel('components/layout/MorePage.tsx');
+
+  // 1. Safe area applied once, in a layer that beats utilities, standalone only.
+  check(
+    'Safe-area rule lives in utilities layer for standalone only',
+    css.includes('@layer utilities') &&
+      css.includes('@media (display-mode: standalone)') &&
+      css.includes('.pwa-header-safe') &&
+      css.includes('env(safe-area-inset-top)'),
+    'pwa-header-safe rule missing or misplaced'
+  );
+  check('Header carries the safe-area class', header.includes('pwa-header-safe'));
+
+  // 2. Mobile two-row header; desktop row intact.
+  check('Mobile second header row exists below sm', header.includes('sm:hidden'));
+  check('Desktop selector row hidden on phones', header.includes('hidden sm:'));
+  check('Session selector is full-width on phones', header.includes('fullWidth'));
+
+  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) + bottom inset + margin.
+  check(
+    'Bottom nav is h-14 with bottom safe-area',
+    mobileNav.includes('h-14') && mobileNav.includes('env(safe-area-inset-bottom)')
+  );
+  check(
+    'Main content clears nav + inset + breathing room on mobile',
+    app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)]') && app.includes('lg:pb-8')
+  );
+
+  // 4. Dynamic viewport heights with fallback.
+  check(
+    'Shell uses dvh with vh fallback',
+    app.includes("height: '100dvh'") && app.includes('h-screen')
+  );
+
+  // 5. More page: touch targets, account section, no desktop sidebar.
+  check('More rows meet touch minimums', more.includes('min-h-[60px]'));
+  check('Logout meets touch minimums', more.includes('min-h-[54px]'));
+  check(
+    'More never touches desktop sidebar',
+    !more.includes('<Sidebar') && !more.includes('drawer') && !more.includes('onToggleCollapsed')
+  );
+
+  // 6. Desktop protections: sidebar + desktop header rules intact.
+  const sidebar = readRel('components/layout/Sidebar.tsx');
+  check('Desktop sidebar behavior intact', sidebar.includes('odak-sidebar') && sidebar.includes('onToggleCollapsed'));
+  check('Desktop header keeps lg padding rule', header.includes('lg:py-4'));
+
+  return { passed, failed, logs };
+}

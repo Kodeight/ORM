@@ -480,8 +480,12 @@ export default function App() {
   }
 
   // 4. Authenticated Administrator Workspace Flow
+  // Heights use dvh with vh fallback for dynamic mobile viewports.
   return (
-    <div className="flex h-screen bg-neutral-100 text-neutral-900 font-sans overflow-hidden overflow-x-clip">
+    <div
+      className="flex h-screen bg-neutral-100 text-neutral-900 font-sans overflow-hidden overflow-x-clip"
+      style={{ height: '100dvh' }}
+    >
       {/* Desktop Dark Sidebar */}
       <Sidebar
         currentSection={currentSection}
@@ -496,7 +500,10 @@ export default function App() {
       />
 
       {/* Main Content Viewport */}
-      <div className="flex-1 flex flex-col h-screen min-w-0 overflow-hidden">
+      <div
+        className="flex-1 flex flex-col h-screen min-w-0 overflow-hidden"
+        style={{ height: '100dvh' }}
+      >
         {/* Top Header */}
         <Header
           currentSection={currentSection}
@@ -510,8 +517,11 @@ export default function App() {
         {/* Offline Connectivity Notification Banner */}
         <OfflineIndicator />
 
-        {/* Dynamic Main Workspace Content */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-20 lg:pb-8">
+        {/* Dynamic Main Workspace Content.
+            Shared bottom rule (mobile): 56px nav (h-14) + bottom safe-area
+            + 16px breathing room, so the last action scrolls fully above
+            the fixed navigation. Desktop keeps its own spacing. */}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8">
           <AnimatePresence mode="wait">
             {currentSection === 'dashboard' && (
               <DashboardView

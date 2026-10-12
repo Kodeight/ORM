@@ -78,9 +78,9 @@ export const MorePage: React.FC<MorePageProps> = ({
   ];
 
   return (
-    <PageContainer className="space-y-4 max-w-2xl mx-auto">
+    <PageContainer className="space-y-5 max-w-2xl mx-auto">
       {/* Session context */}
-      <PageSection className="bg-neutral-900 rounded-2xl p-4 text-white flex items-center gap-3">
+      <PageSection className="bg-neutral-900 rounded-2xl p-5 text-white flex items-center gap-3">
         <Logo className="h-8 w-auto" />
         <div className="min-w-0">
           <p className="text-xs font-bold truncate">
@@ -91,8 +91,8 @@ export const MorePage: React.FC<MorePageProps> = ({
       </PageSection>
 
       {groups.map((group) => (
-        <PageSection key={group.label} aria-label={group.label} className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-          <h2 className="px-4 pt-3 pb-1 text-[10px] font-bold text-neutral-500 uppercase tracking-wider">
+        <PageSection key={group.label} aria-label={group.label} className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
+          <h2 className="px-5 pt-4 pb-2 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
             {group.label}
           </h2>
           <div className="divide-y divide-neutral-100">
@@ -104,21 +104,21 @@ export const MorePage: React.FC<MorePageProps> = ({
                   key={item.id}
                   onClick={() => onSelectSection(item.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between px-4 py-3 min-h-[52px] text-left transition cursor-pointer ${
+                  className={`w-full flex items-center justify-between px-5 py-3.5 min-h-[60px] text-left transition cursor-pointer ${
                     isActive ? 'bg-red-50/60' : 'hover:bg-neutral-50 active:bg-neutral-100'
                   }`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
+                  <span className="flex items-center gap-3.5 min-w-0">
                     <span
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                         isActive
                           ? 'bg-red-600/10 text-red-600 border-red-200'
                           : 'bg-neutral-100 text-neutral-600 border-neutral-200'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
+                      <Icon className="w-5 h-5" />
                     </span>
-                    <span className={`text-sm font-semibold truncate ${isActive ? 'text-red-700' : 'text-neutral-900'}`}>
+                    <span className={`text-[15px] font-semibold truncate ${isActive ? 'text-red-700' : 'text-neutral-900'}`}>
                       {item.label}
                     </span>
                     {item.badge !== undefined && item.badge > 0 && (
@@ -136,7 +136,7 @@ export const MorePage: React.FC<MorePageProps> = ({
       ))}
 
       {/* Account area */}
-      <PageSection aria-label="Compte" className="bg-white rounded-2xl border border-neutral-200 p-4 space-y-3">
+      <PageSection aria-label="Compte" className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-full bg-neutral-800 flex items-center justify-center text-sm font-bold text-amber-400 shrink-0">
             OP
@@ -152,7 +152,7 @@ export const MorePage: React.FC<MorePageProps> = ({
         </div>
         <button
           onClick={onLogout}
-          className="w-full flex items-center justify-center gap-2 px-4 py-3 min-h-[48px] rounded-xl border border-neutral-300 text-neutral-700 font-bold text-sm hover:bg-neutral-50 active:bg-neutral-100 transition cursor-pointer"
+          className="w-full flex items-center justify-center gap-2 px-4 py-3.5 min-h-[54px] rounded-xl border border-neutral-300 text-neutral-700 font-bold text-[15px] hover:bg-neutral-50 active:bg-neutral-100 transition cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
           <span>{t.common.logout}</span>
