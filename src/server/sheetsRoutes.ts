@@ -9,6 +9,8 @@
  */
 import express from 'express';
 import {
+  SheetsError,
+  buildWorksheetRange,
   classifySheetsError,
   extractSourceInfo,
   fetchSheetRowsWithColors,
@@ -16,6 +18,7 @@ import {
   probeSpreadsheet,
   testSheetsConnection,
 } from './googleSheets.ts';
+import { getAppDataAsync } from './dataStore.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsRoutes.ts is server-only and must never be loaded in browser bundles.');
@@ -99,33 +102,132 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
   });
 
   /**
-   * POST /api/sheets/import-session { spreadsheetId, worksheetName }
+   * POST /api/sheets/import-session { spreadsheetId, worksheetName, schoolSessionId? }
    * Read-only row fetch. Classified statuses — never a blanket 502/500.
-   * This route never mutates sessions or records.
+   * Failures carry a requestId matching server logs. Never mutates records.
    */
   router.post('/import-session', requireAuth, async (req, res) => {
-    const opId = `sheets-${Date.now().toString(36)}`;
     try {
-      const { spreadsheetId, worksheetName } = req.body || {};
-      if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
-        return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
-      }
-      if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
-        return res.status(400).json({ error: 'MISSING_WORKSHEET', message: 'Nom de l’onglet requis.' });
-      }
-      const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), worksheetName.trim());
-      const source = extractSourceInfo(result.rows, result.sheetTitle);
-      console.log(`[api:${opId}] import fetch ok (${result.rows.length} rows from "${result.sheetTitle}")`);
-      res.json({ success: true, rows: result.rows, source });
+      const out = await runSheetsImport(req.body || {}, {
+        fetchRows: fetchSheetRowsWithColors,
+        findSession: async (id: string) => {
+          const data = await getAppDataAsync('shr-session');
+          return data.schoolSessions.find((s) => s.id === id) || null;
+        },
+      });
+      console.log(
+        `[sheets:${out.requestId}] ok (${out.rows.length} rows from "${out.source.sheetTitle}")`
+      );
+      res.json({ success: true, rows: out.rows, source: out.source, requestId: out.requestId });
     } catch (err: any) {
-      const classified = classifySheetsError(err);
-      console.warn(`[api:${opId}] import fetch failed: ${classified.code}`);
+      const classified = err instanceof SheetsError ? err : classifySheetsError(err);
+      // Safe diagnostics: identifiers + stage, never credentials or rows.
+      console.warn(
+        `[sheets:${classified.requestId || 'n/a'}] ${classified.stage || 'unknown'} failed: ${classified.code}`
+      );
       res.status(classified.httpStatus).json({
         error: classified.code,
         message: classified.message,
+        requestId: classified.requestId || null,
+        stage: classified.stage || null,
       });
     }
   });
 
   return router;
+}
+
+export interface SheetsImportInput {
+  spreadsheetId?: unknown;
+  worksheetName?: unknown;
+  schoolSessionId?: unknown;
+}
+
+export interface SheetsImportDeps {
+  fetchRows: (
+    spreadsheetId: string,
+    worksheetName: string
+  ) => Promise<{ sheetTitle: string | null; rows: Array<{ rowNumber: number; values: string[]; isTreated: boolean; sourceStatus: any }> }>;
+  findSession?: (id: string) => Promise<{ id: string; spreadsheetId?: string } | null>;
+}
+
+export interface SheetsImportOutput {
+  rows: Array<{ rowNumber: number; values: string[]; isTreated: boolean; sourceStatus: any }>;
+  source: { sheetTitle: string | null; headers: string[]; totalRows: number; dataRows: number };
+  requestId: string;
+}
+
+function failImport(code: string, message: string, httpStatus: number, requestId: string, stage: string): SheetsError {
+  const err = new SheetsError(code, message, httpStatus);
+  err.requestId = requestId;
+  err.stage = stage;
+  return err;
+}
+
+/**
+ * Testable core of POST /api/sheets/import-session: validates input,
+ * cross-checks the session configuration, fetches rows, and attaches a
+ * correlation ID + stage to every failure. No Express dependency.
+ */
+export async function runSheetsImport(
+  input: SheetsImportInput,
+  deps: SheetsImportDeps
+): Promise<SheetsImportOutput> {
+  const requestId = `shr-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`;
+  const { spreadsheetId, worksheetName, schoolSessionId } = input;
+
+  if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
+    throw failImport('MISSING_SPREADSHEET_ID', 'ID du tableur Google requis.', 400, requestId, 'validation');
+  }
+  if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
+    throw failImport('MISSING_WORKSHEET', 'Nom de l’onglet requis.', 400, requestId, 'validation');
+  }
+  const sheetId = spreadsheetId.trim();
+  const sheetName = worksheetName.trim();
+
+  // Session cross-check: the requested spreadsheet must match the session's
+  // saved configuration when both are present (detects stale/URL overrides).
+  if (typeof schoolSessionId === 'string' && schoolSessionId && deps.findSession) {
+    const session = await deps.findSession(schoolSessionId).catch(() => null);
+    if (!session) {
+      throw failImport('SESSION_NOT_FOUND', 'Session scolaire introuvable pour cet import.', 404, requestId, 'validation');
+    }
+    if (session.spreadsheetId && session.spreadsheetId !== sheetId) {
+      throw failImport(
+        'SHEETS_CONFIG_MISMATCH',
+        'L’ID du tableur demandé ne correspond pas à celui enregistré pour cette session. Vérifiez la configuration de la session.',
+        409,
+        requestId,
+        'validation'
+      );
+    }
+  }
+
+  let range = '';
+  try {
+    range = buildWorksheetRange(sheetName);
+  } catch (err: any) {
+    const classified = err instanceof SheetsError ? err : classifySheetsError(err);
+    classified.requestId = requestId;
+    classified.stage = 'validation';
+    throw classified;
+  }
+
+  try {
+    const result = await deps.fetchRows(sheetId, sheetName);
+    return {
+      rows: result.rows,
+      source: extractSourceInfo(result.rows, result.sheetTitle),
+      requestId,
+    };
+  } catch (err: any) {
+    const classified = err instanceof SheetsError ? err : classifySheetsError(err);
+    classified.requestId = requestId;
+    classified.stage = 'google-fetch';
+    // Server-side diagnostic: identifiers + range, never rows or secrets.
+    console.warn(
+      `[sheets:${requestId}] google-fetch failed: ${classified.code} range="${range}"`
+    );
+    throw classified;
+  }
 }

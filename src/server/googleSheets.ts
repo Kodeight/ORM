@@ -43,6 +43,10 @@ export function buildWorksheetRange(worksheetName: unknown): string {
 export class SheetsError extends Error {
   code: string;
   httpStatus: number;
+  /** Correlation ID matching server logs (attached by the route/core). */
+  requestId?: string;
+  /** Pipeline stage that failed: 'validation' | 'google-fetch'. */
+  stage?: string;
   constructor(code: string, message: string, httpStatus: number) {
     super(message);
     this.code = code;

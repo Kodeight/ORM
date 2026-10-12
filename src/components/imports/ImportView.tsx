@@ -195,6 +195,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         body: JSON.stringify({
           spreadsheetId: targetSpreadsheetId,
           worksheetName: activeSession?.worksheetName || selectedSheetTab || 'Form Responses 1',
+          schoolSessionId: activeSession?.id,
         }),
       });
 
@@ -207,6 +208,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
           errorData.message ||
             'Échec de la communication avec le tableur Google Sheets. Vérifiez les droits d\'accès du compte de service.'
         );
+        if (typeof errorData.requestId === 'string' && errorData.requestId) {
+          setSyncError((prev) => `${prev} (Réf : ${errorData.requestId})`);
+        }
         return;
       }
 
