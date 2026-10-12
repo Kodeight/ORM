@@ -3,6 +3,7 @@ import {
   Calendar,
   ChevronDown,
   Menu,
+  RefreshCw,
 } from 'lucide-react';
 import { SchoolSession } from '../../types';
 import { NavSection } from './Sidebar';
@@ -15,6 +16,8 @@ interface HeaderProps {
   activeSessionId: string;
   onSelectSession: (id: string) => void;
   onOpenMobileMenu?: () => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -23,6 +26,8 @@ export const Header: React.FC<HeaderProps> = ({
   activeSessionId,
   onSelectSession,
   onOpenMobileMenu,
+  onRefresh,
+  isRefreshing = false,
 }) => {
   const { t } = useLanguage();
   const meta = t.header[currentSection] || {
@@ -52,8 +57,20 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Right Zone: Session Selector & PWA Action (No language switcher here per Rule 5) */}
+      {/* Right Zone: Refresh, Session Selector & PWA Action */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {onRefresh && (
+          <button
+            onClick={onRefresh}
+            disabled={isRefreshing}
+            className="p-2 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition disabled:opacity-50"
+            title="Actualiser les données du serveur"
+            aria-label="Actualiser"
+          >
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-red-600' : ''}`} />
+          </button>
+        )}
+
         {/* School Session Selector Dropdown */}
         {sessions.length > 0 && (
           <div className="relative flex items-center">
@@ -85,3 +102,4 @@ export const Header: React.FC<HeaderProps> = ({
     </header>
   );
 };
+

@@ -139,31 +139,50 @@ export async function ensureDatabaseTables(): Promise<void> {
       );
     `);
 
-    // Ensure default admin (admin / A0dm@ikn) is present in PostgreSQL
-    const defaultSalt = 'b1ffa70f0560943bb4e49ed1ff9b6c37';
-    const defaultHash = hashPassword('A0dm@ikn', defaultSalt);
-    const now = new Date().toISOString();
+    // Synchronize configured administrator hash from store or environment into PostgreSQL
+    let seedHash = process.env.ADMIN_PASSWORD_HASH || '';
+    let seedSalt = process.env.ADMIN_PASSWORD_SALT || '';
+    let seedEmail = process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
+    let seedName = process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME;
+    let seedUsername = 'admin';
 
-    await pgPool.query(
-      `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
-       ON CONFLICT (email) DO UPDATE SET
-         username = 'admin',
-         password_hash = $5,
-         salt = $6,
-         status = 'active',
-         updated_at = $8`,
-      ['usr-admin-default', 'admin', DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_NAME, defaultHash, defaultSalt, DEFAULT_ADMIN_ROLE, now]
-    ).catch(() => {});
+    if ((!seedHash || !seedSalt) && fs.existsSync(CREDENTIALS_FILE)) {
+      try {
+        const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
+        const data = JSON.parse(raw);
+        if (data && data.hash && data.salt) {
+          seedHash = data.hash;
+          seedSalt = data.salt;
+          seedEmail = data.email || seedEmail;
+          seedName = data.name || seedName;
+          seedUsername = data.username || seedUsername;
+        }
+      } catch {}
+    }
 
-    await pgPool.query(
-      `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (email) DO UPDATE SET
-         salt = $3,
-         hash = $4`,
-      [DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_NAME, defaultSalt, defaultHash, now]
-    ).catch(() => {});
+    if (seedHash && seedSalt) {
+      const now = new Date().toISOString();
+      await pgPool.query(
+        `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
+         ON CONFLICT (email) DO UPDATE SET
+           username = $2,
+           password_hash = $5,
+           salt = $6,
+           status = 'active',
+           updated_at = $8`,
+        ['usr-admin-default', seedUsername, seedEmail, seedName, seedHash, seedSalt, DEFAULT_ADMIN_ROLE, now]
+      ).catch(() => {});
+
+      await pgPool.query(
+        `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (email) DO UPDATE SET
+           salt = $3,
+           hash = $4`,
+        [seedEmail, seedName, seedSalt, seedHash, now]
+      ).catch(() => {});
+    }
 
     tablesInitialized = true;
   } catch (err) {
@@ -368,21 +387,22 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
     // Disk read failed
   }
 
-  // 4. Default provisioned administrator (admin / A0dm@ikn)
-  if (normalized === 'admin' || normalized === DEFAULT_ADMIN_EMAIL.toLowerCase()) {
-    const defaultSalt = 'b1ffa70f0560943bb4e49ed1ff9b6c37';
-    const defaultHash = hashPassword('A0dm@ikn', defaultSalt);
-    return {
-      id: 'usr-admin-default',
-      username: 'admin',
-      email: DEFAULT_ADMIN_EMAIL,
-      name: DEFAULT_ADMIN_NAME,
-      password_hash: defaultHash,
-      salt: defaultSalt,
-      role: DEFAULT_ADMIN_ROLE,
-      status: 'active',
-      created_at: new Date().toISOString(),
-    };
+  // 4. Environment variable configured administrator (secure hash & salt only)
+  if (process.env.ADMIN_PASSWORD_HASH && process.env.ADMIN_PASSWORD_SALT) {
+    const envEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).toLowerCase();
+    if (normalized === 'admin' || normalized === envEmail) {
+      return {
+        id: 'env-admin',
+        username: 'admin',
+        email: process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
+        name: process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME,
+        password_hash: process.env.ADMIN_PASSWORD_HASH,
+        salt: process.env.ADMIN_PASSWORD_SALT,
+        role: DEFAULT_ADMIN_ROLE,
+        status: 'active',
+        created_at: new Date().toISOString(),
+      };
+    }
   }
 
   return null;

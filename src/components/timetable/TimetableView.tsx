@@ -1,123 +1,817 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Clock,
+  Upload,
+  Download,
+  Calendar,
+  Layers,
+  Search,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  FileText,
+  FileSpreadsheet,
+  Trash2,
+  RefreshCw,
+  Plus,
+  ArrowRight,
+  Filter,
 } from 'lucide-react';
 import { SchoolSession, TimetableSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import {
+  parseTimetableJSON,
+  parseTimetableCSV,
+  generateExampleJSON,
+  generateExampleCSV,
+} from '../../services/timetableParser';
 
 interface TimetableViewProps {
   timetable: TimetableSlot[];
   teachers?: any[];
+  schoolSessions?: SchoolSession[];
   activeSession: SchoolSession | undefined;
+  onSelectSession?: (sessionId: string) => void;
+  onSaveTimetable?: (updatedTimetable: TimetableSlot[]) => void;
 }
+
+const SUPPORTED_LEVELS = ['A1', 'A2', 'B1', 'B2'] as const;
+type SupportedLevel = (typeof SUPPORTED_LEVELS)[number];
 
 export const TimetableView: React.FC<TimetableViewProps> = ({
   timetable,
+  schoolSessions = [],
   activeSession,
+  onSelectSession,
+  onSaveTimetable,
 }) => {
   const { language, t } = useLanguage();
-  const [levelFilter, setLevelFilter] = useState('ALL');
 
-  const sessionTimetable = timetable.filter(
-    (t) => !activeSession || t.schoolSessionId === activeSession.id
-  );
+  // Active filters
+  const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
+  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [viewMode, setViewMode] = useState<'GRID' | 'LIST'>('GRID');
 
-  const filtered = sessionTimetable.filter((t) => {
-    if (levelFilter !== 'ALL' && t.level !== levelFilter) return false;
-    return true;
-  });
+  // Modal / Import state
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [importTargetLevel, setImportTargetLevel] = useState<SupportedLevel>('A1');
+  const [importTargetSessionId, setImportTargetSessionId] = useState<string>(activeSession?.id || 'sess-sept-2026');
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [fileContent, setFileContent] = useState<string>('');
+  const [fileFormat, setFileFormat] = useState<'json' | 'csv' | null>(null);
+  const [importMode, setImportMode] = useState<'REPLACE' | 'MERGE'>('REPLACE');
+  const [validationResult, setValidationResult] = useState<ReturnType<typeof parseTimetableJSON> | null>(null);
+  const [isProcessingFile, setIsProcessingFile] = useState(false);
+  const [importSuccessNotice, setImportSuccessNotice] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Synchronize target session ID when activeSession changes
+  React.useEffect(() => {
+    if (activeSession?.id) {
+      setImportTargetSessionId(activeSession.id);
+    }
+  }, [activeSession?.id]);
+
+  // Session-isolated timetable
+  const sessionTimetable = useMemo(() => {
+    return timetable.filter((slot) => !activeSession || slot.schoolSessionId === activeSession.id);
+  }, [timetable, activeSession?.id]);
+
+  // Detected unique groups in current session
+  const availableGroups = useMemo(() => {
+    const set = new Set<string>();
+    sessionTimetable.forEach((s) => {
+      if (s.groupName) set.add(s.groupName);
+    });
+    return Array.from(set).sort();
+  }, [sessionTimetable]);
+
+  // Filtered timetable
+  const filteredSlots = useMemo(() => {
+    return sessionTimetable.filter((slot) => {
+      if (selectedLevel !== 'ALL') {
+        const slotLevel = (slot.level || '').toUpperCase();
+        if (!slotLevel.startsWith(selectedLevel)) return false;
+      }
+      if (selectedGroup !== 'ALL' && slot.groupName !== selectedGroup) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const matchTitle = (slot.lessonTitle || '').toLowerCase().includes(q);
+        const matchTeacher = (slot.teacherName || '').toLowerCase().includes(q);
+        const matchGroup = (slot.groupName || '').toLowerCase().includes(q);
+        const matchDate = (slot.date || '').includes(q);
+        if (!matchTitle && !matchTeacher && !matchGroup && !matchDate) return false;
+      }
+      return true;
+    });
+  }, [sessionTimetable, selectedLevel, selectedGroup, searchQuery]);
+
+  // File selection & parse
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setImportFile(file);
+    setIsProcessingFile(true);
+    setValidationResult(null);
+
+    const isJson = file.name.toLowerCase().endsWith('.json');
+    const isCsv = file.name.toLowerCase().endsWith('.csv');
+    const format = isJson ? 'json' : isCsv ? 'csv' : null;
+    setFileFormat(format);
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = event.target?.result as string;
+      setFileContent(text);
+
+      if (format === 'json') {
+        const res = parseTimetableJSON(text, importTargetSessionId, importTargetLevel, file.name);
+        setValidationResult(res);
+      } else if (format === 'csv') {
+        const res = parseTimetableCSV(text, importTargetSessionId, importTargetLevel, file.name);
+        setValidationResult(res);
+      }
+      setIsProcessingFile(false);
+    };
+    reader.onerror = () => {
+      setIsProcessingFile(false);
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+
+  // Confirm and persist import
+  const handleConfirmImport = () => {
+    if (!validationResult || !validationResult.valid || !onSaveTimetable) return;
+
+    const newLessons = validationResult.parsedLessons;
+    const targetSession = importTargetSessionId;
+    const targetLevel = importTargetLevel;
+
+    let updated: TimetableSlot[] = [];
+
+    if (importMode === 'REPLACE') {
+      // Remove existing lessons for this session and this level
+      updated = timetable.filter(
+        (slot) => !(slot.schoolSessionId === targetSession && (slot.level || '').toUpperCase().startsWith(targetLevel))
+      );
+      updated = [...updated, ...newLessons];
+    } else {
+      // Merge mode: keep existing, update matching date+group, append new
+      const existingKeySet = new Set(
+        timetable.map((s) => `${s.schoolSessionId}_${s.groupName}_${s.date || s.dayOfWeek}_${s.startTime}`)
+      );
+      const nonDuplicates = newLessons.filter(
+        (l) => !existingKeySet.has(`${l.schoolSessionId}_${l.groupName}_${l.date || l.dayOfWeek}_${l.startTime}`)
+      );
+      updated = [...timetable, ...nonDuplicates];
+    }
+
+    onSaveTimetable(updated);
+    setImportSuccessNotice(
+      `${validationResult.validRecordsCount} leçons importées avec succès pour le niveau ${targetLevel}.`
+    );
+    setIsImportModalOpen(false);
+    setImportFile(null);
+    setValidationResult(null);
+    setFileContent('');
+
+    setTimeout(() => {
+      setImportSuccessNotice(null);
+    }, 4000);
+  };
+
+  // Download template helpers
+  const handleDownloadTemplate = (format: 'json' | 'csv') => {
+    const level = selectedLevel !== 'ALL' ? selectedLevel : 'A1';
+    const content = format === 'json' ? generateExampleJSON(level) : generateExampleCSV(level);
+    const mime = format === 'json' ? 'application/json' : 'text/csv;charset=utf-8;';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `modele_emploi_du_temps_${level.toLowerCase()}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // Delete level timetable confirmation
+  const handleClearLevelTimetable = (levelToClear: string) => {
+    if (!onSaveTimetable) return;
+    const count = sessionTimetable.filter((s) => (s.level || '').toUpperCase().startsWith(levelToClear)).length;
+    if (count === 0) return;
+
+    if (
+      confirm(
+        `Confirmez-vous la suppression des ${count} séances du niveau ${levelToClear} pour la session active ?`
+      )
+    ) {
+      const remaining = timetable.filter(
+        (slot) => !(slot.schoolSessionId === activeSession?.id && (slot.level || '').toUpperCase().startsWith(levelToClear))
+      );
+      onSaveTimetable(remaining);
+    }
+  };
 
   const daysOfWeek = language === 'fr'
     ? ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi']
     : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-neutral-200">
-        <div>
-          <h2 className="text-base font-bold text-neutral-900">
-            {t.timetable.title}
-          </h2>
-          <p className="text-xs text-neutral-500">
-            {t.timetable.subtitle}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-neutral-500">{t.timetable.filterByLevel}</span>
-          <select
-            value={levelFilter}
-            onChange={(e) => setLevelFilter(e.target.value)}
-            className="text-xs p-1.5 rounded-lg border border-neutral-300 font-medium cursor-pointer"
+    <div className="space-y-6 max-w-7xl mx-auto">
+      {/* Toast Notification */}
+      {importSuccessNotice && (
+        <div className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-800 text-emerald-200 text-xs font-semibold flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span>{importSuccessNotice}</span>
+          </div>
+          <button
+            onClick={() => setImportSuccessNotice(null)}
+            className="text-emerald-400 hover:text-emerald-200 text-xs"
           >
-            <option value="ALL">{t.requests.allLevels}</option>
-            <option value="A1.1">A1.1</option>
-            <option value="A1.2">A1.2</option>
-            <option value="A2.1">A2.1</option>
-            <option value="B1.1">B1.1</option>
-          </select>
+            Fermer
+          </button>
+        </div>
+      )}
+
+      {/* Primary Header Card (Apple Precision & High Density) */}
+      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 text-white shadow-xl">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-xs text-neutral-400 mb-1">
+              <span>ODAK Akademie</span>
+              <span>·</span>
+              <span className="text-red-400 font-medium">Session: {activeSession?.name || 'Septembre 2026'}</span>
+              <span>·</span>
+              <span className="tabular-nums font-mono text-neutral-300">{sessionTimetable.length} séances enregistrées</span>
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-white">
+              Emploi du Temps & Planning Pédagogique
+            </h1>
+            <p className="text-xs text-neutral-400 mt-0.5">
+              Gestion centralisée des plannings officiels par niveau (A1, A2, B1, B2) et synchronisation des groupes.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center bg-neutral-800/80 p-1 rounded-xl border border-neutral-700/60">
+              <button
+                onClick={() => handleDownloadTemplate('json')}
+                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-neutral-700 transition flex items-center gap-1.5"
+                title="Télécharger modèle JSON"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>JSON</span>
+              </button>
+              <button
+                onClick={() => handleDownloadTemplate('csv')}
+                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-neutral-700 transition flex items-center gap-1.5"
+                title="Télécharger modèle CSV"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
+
+            <button
+              onClick={() => {
+                setValidationResult(null);
+                setImportFile(null);
+                setFileContent('');
+                setIsImportModalOpen(true);
+              }}
+              className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-2 cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Importer un planning</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Level Selector Tabs & View Controls */}
+        <div className="mt-5 pt-4 border-t border-neutral-800/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          {/* Level Filter Tabs */}
+          <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
+            <button
+              onClick={() => setSelectedLevel('ALL')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition ${
+                selectedLevel === 'ALL'
+                  ? 'bg-white text-neutral-900 shadow-sm font-semibold'
+                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
+              }`}
+            >
+              Tous les niveaux
+            </button>
+            {SUPPORTED_LEVELS.map((lvl) => {
+              const count = sessionTimetable.filter((s) => (s.level || '').toUpperCase().startsWith(lvl)).length;
+              return (
+                <button
+                  key={lvl}
+                  onClick={() => setSelectedLevel(lvl)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5 ${
+                    selectedLevel === lvl
+                      ? 'bg-red-600 text-white shadow-sm font-semibold'
+                      : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
+                  }`}
+                >
+                  <span>{lvl}</span>
+                  <span className="text-[10px] tabular-nums font-mono opacity-80">({count})</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Group Selector & Search */}
+          <div className="flex flex-wrap items-center gap-2">
+            {availableGroups.length > 0 && (
+              <select
+                value={selectedGroup}
+                onChange={(e) => setSelectedGroup(e.target.value)}
+                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+              >
+                <option value="ALL">Tous les groupes ({availableGroups.length})</option>
+                {availableGroups.map((grp) => (
+                  <option key={grp} value={grp}>
+                    {grp}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Rechercher séance, prof..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg pl-8 pr-3 py-1.5 text-xs w-48 sm:w-56 focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-500"
+              />
+            </div>
+
+            {/* View toggle */}
+            <div className="flex items-center bg-neutral-800 p-0.5 rounded-lg border border-neutral-700">
+              <button
+                onClick={() => setViewMode('GRID')}
+                className={`px-2 py-1 text-xs rounded transition ${
+                  viewMode === 'GRID' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'
+                }`}
+                title="Vue Semaine"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setViewMode('LIST')}
+                className={`px-2 py-1 text-xs rounded transition ${
+                  viewMode === 'LIST' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'
+                }`}
+                title="Vue Liste"
+              >
+                <Layers className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Weekday Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {daysOfWeek.map((day, idx) => {
-          // Normalize day matching (index 0 = Lundi/Monday, 1 = Mardi/Tuesday, etc.)
-          const frenchDays = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-          const matchDay = frenchDays[idx];
-          const daySlots = filtered.filter((t) => t.dayName.toLowerCase() === matchDay.toLowerCase());
+      {/* Main Content Area */}
+      {filteredSlots.length === 0 ? (
+        <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center shadow-xs">
+          <Calendar className="w-10 h-10 text-neutral-300 mx-auto mb-3" />
+          <h3 className="text-sm font-semibold text-neutral-800">Aucun planning trouvé</h3>
+          <p className="text-xs text-neutral-500 max-w-sm mx-auto mt-1 mb-5">
+            {selectedLevel !== 'ALL'
+              ? `Aucune leçon enregistrée pour le niveau ${selectedLevel} dans cette session.`
+              : 'Aucun emploi du temps n\'a encore été importé pour cette session.'}
+          </p>
+          <button
+            onClick={() => {
+              if (selectedLevel !== 'ALL' && SUPPORTED_LEVELS.includes(selectedLevel as SupportedLevel)) {
+                setImportTargetLevel(selectedLevel as SupportedLevel);
+              }
+              setIsImportModalOpen(true);
+            }}
+            className="px-4 py-2 bg-neutral-900 text-white hover:bg-neutral-800 text-xs font-semibold rounded-xl inline-flex items-center gap-2"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Importer le planning {selectedLevel !== 'ALL' ? selectedLevel : 'A1/A2/B1/B2'}</span>
+          </button>
+        </div>
+      ) : viewMode === 'GRID' ? (
+        /* Weekday Grid View */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {daysOfWeek.map((day, idx) => {
+            const frenchDays = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+            const matchDay = frenchDays[idx];
+            const daySlots = filteredSlots.filter((t) => t.dayName.toLowerCase() === matchDay.toLowerCase());
 
-          return (
-            <div
-              key={day}
-              className="bg-white rounded-xl border border-neutral-200 overflow-hidden shadow-2xs"
-            >
-              <div className="px-4 py-3 bg-neutral-900 text-white flex items-center justify-between">
-                <span className="text-xs font-bold tracking-wide uppercase">{day}</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/20 text-white">
-                  {t.timetable.classesCount.replace('{count}', daySlots.length.toString())}
-                </span>
+            return (
+              <div
+                key={day}
+                className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs flex flex-col"
+              >
+                <div className="px-4 py-3 bg-neutral-900 text-white flex items-center justify-between">
+                  <span className="text-xs font-bold tracking-wide uppercase">{day}</span>
+                  <span className="text-[10px] font-mono tabular-nums text-neutral-400">
+                    {daySlots.length} séance{daySlots.length > 1 ? 's' : ''}
+                  </span>
+                </div>
+
+                <div className="p-3 space-y-2.5 flex-1 min-h-[140px]">
+                  {daySlots.length === 0 ? (
+                    <div className="h-full flex items-center justify-center py-8 text-xs text-neutral-400">
+                      Aucun cours programmé
+                    </div>
+                  ) : (
+                    daySlots.map((slot) => (
+                      <div
+                        key={slot.id}
+                        className="p-3 rounded-xl border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-50 transition space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-neutral-900 tracking-tight">{slot.groupName}</span>
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
+                            {slot.level}
+                          </span>
+                        </div>
+
+                        {slot.lessonTitle && (
+                          <p className="text-[11px] text-neutral-700 line-clamp-2 leading-relaxed">
+                            {slot.lessonTitle}
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-1.5 text-neutral-600 text-[11px]">
+                          <Clock className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                          <span className="font-semibold text-neutral-900 tabular-nums font-mono">
+                            {slot.startTime} - {slot.endTime}
+                          </span>
+                          {slot.effectiveTimeChange && (
+                            <span className="text-[10px] text-amber-700 bg-amber-100 px-1 py-0.2 rounded font-medium">
+                              Modifié dès {slot.effectiveTimeChange.effectiveDate}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-neutral-500 pt-1.5 border-t border-neutral-200/60">
+                          <span className="truncate max-w-[150px]">{slot.teacherName || 'Enseignant non assigné'}</span>
+                          {slot.date && (
+                            <span className="tabular-nums font-mono text-[10px] text-neutral-400">{slot.date}</span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Detailed List View (Tabular Precision) */
+        <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-semibold">
+                  <th className="py-3 px-4">Date / Jour</th>
+                  <th className="py-3 px-4">Horaire</th>
+                  <th className="py-3 px-4">Groupe</th>
+                  <th className="py-3 px-4">Niveau</th>
+                  <th className="py-3 px-4">Intitulé de la Séance</th>
+                  <th className="py-3 px-4">Catégorie</th>
+                  <th className="py-3 px-4">Enseignant</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100">
+                {filteredSlots.map((slot) => (
+                  <tr key={slot.id} className="hover:bg-neutral-50/60 transition">
+                    <td className="py-3 px-4 font-medium text-neutral-900">
+                      <div>{slot.dayName}</div>
+                      {slot.date && (
+                        <div className="text-[10px] font-mono tabular-nums text-neutral-400">{slot.date}</div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums font-mono font-medium text-neutral-800">
+                      {slot.startTime} - {slot.endTime}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-neutral-900">{slot.groupName}</td>
+                    <td className="py-3 px-4">
+                      <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-800 font-mono text-[10px] font-bold">
+                        {slot.level}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-neutral-700 max-w-xs">{slot.lessonTitle || 'Cours régulier'}</td>
+                    <td className="py-3 px-4 text-neutral-500">{slot.category || 'Lesson'}</td>
+                    <td className="py-3 px-4 text-neutral-600">{slot.teacherName || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* IMPORT MODAL (Apple Sheet / Overlay Design) */}
+      {isImportModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white border border-neutral-200 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 text-neutral-900">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-4 border-b border-neutral-200">
+              <div>
+                <h3 className="text-base font-bold text-neutral-900">Importer un Emploi du Temps Officiel</h3>
+                <p className="text-xs text-neutral-500">
+                  Prise en charge déterministe des fichiers JSON et CSV pour les niveaux A1, A2, B1 et B2.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsImportModalOpen(false)}
+                className="text-neutral-400 hover:text-neutral-600 p-1 rounded-lg"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Modal Form */}
+            <div className="mt-5 space-y-4">
+              {/* Level & Session Selection */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
+                    Niveau scolaire ciblé *
+                  </label>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {SUPPORTED_LEVELS.map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => {
+                          setImportTargetLevel(lvl);
+                          setValidationResult(null);
+                        }}
+                        className={`py-2 text-xs font-bold rounded-lg border transition ${
+                          importTargetLevel === lvl
+                            ? 'bg-neutral-900 text-white border-neutral-900 shadow-xs'
+                            : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:bg-neutral-100'
+                        }`}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
+                    Session d'affectation *
+                  </label>
+                  <select
+                    value={importTargetSessionId}
+                    onChange={(e) => {
+                      setImportTargetSessionId(e.target.value);
+                      setValidationResult(null);
+                    }}
+                    className="w-full text-xs p-2.5 rounded-lg border border-neutral-300 font-medium bg-white focus:outline-none focus:ring-1 focus:ring-neutral-900"
+                  >
+                    {schoolSessions.length > 0 ? (
+                      schoolSessions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.shortCode})
+                        </option>
+                      ))
+                    ) : (
+                      <option value="sess-sept-2026">Session Septembre 2026 (SEPT-26)</option>
+                    )}
+                  </select>
+                </div>
               </div>
 
-              <div className="p-3 space-y-2.5 min-h-[120px]">
-                {daySlots.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-neutral-400">
-                    {t.timetable.emptyDay}
-                  </div>
-                ) : (
-                  daySlots.map((slot) => (
-                    <div
-                      key={slot.id}
-                      className="p-3 rounded-lg border border-neutral-200 bg-neutral-50/60 hover:bg-neutral-50 transition space-y-1.5 text-xs"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-neutral-900">{slot.groupName}</span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
-                          {slot.level}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 text-neutral-600 text-[11px]">
-                        <Clock className="w-3.5 h-3.5 text-red-600" />
-                        <span className="font-semibold text-neutral-800">
-                          {slot.startTime} - {slot.endTime}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-neutral-500 pt-1 border-t border-neutral-200/60">
-                        <span>{slot.teacherName}</span>
-                        <span>
-                          {t.timetable.studentsCount
-                            .replace('{curr}', slot.currentCapacity.toString())
-                            .replace('{max}', slot.maxCapacity.toString())}
-                        </span>
+              {/* Import Mode Radio */}
+              <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200/80">
+                <span className="block text-xs font-semibold text-neutral-800 mb-2">Mode d'intégration :</span>
+                <div className="space-y-2 text-xs">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="importMode"
+                      value="REPLACE"
+                      checked={importMode === 'REPLACE'}
+                      onChange={() => setImportMode('REPLACE')}
+                      className="mt-0.5 text-red-600 focus:ring-red-500"
+                    />
+                    <div>
+                      <span className="font-semibold text-neutral-900">
+                        Remplacer l'emploi du temps existant pour {importTargetLevel}
+                      </span>
+                      <p className="text-neutral-500 text-[11px]">
+                        Supprime les anciennes séances de ce niveau pour cette session et les remplace intégralement.
+                      </p>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="importMode"
+                      value="MERGE"
+                      checked={importMode === 'MERGE'}
+                      onChange={() => setImportMode('MERGE')}
+                      className="mt-0.5 text-red-600 focus:ring-red-500"
+                    />
+                    <div>
+                      <span className="font-semibold text-neutral-900">
+                        Mettre à jour & fusionner (sans doublons)
+                      </span>
+                      <p className="text-neutral-500 text-[11px]">
+                        Conserve les séances existantes et ajoute les nouvelles sans dupliquer le même horaire.
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* File Dropzone */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
+                  Fichier de planning (.json ou .csv) *
+                </label>
+                <div
+                  onClick={() => fileInputRef.current?.click()}
+                  className="border-2 border-dashed border-neutral-300 hover:border-neutral-500 rounded-xl p-6 text-center cursor-pointer transition bg-neutral-50/50 hover:bg-neutral-50"
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,.csv"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  {importFile ? (
+                    <div className="flex items-center justify-center gap-3">
+                      {fileFormat === 'json' ? (
+                        <FileText className="w-8 h-8 text-amber-600" />
+                      ) : (
+                        <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
+                      )}
+                      <div className="text-left">
+                        <p className="text-xs font-bold text-neutral-900">{importFile.name}</p>
+                        <p className="text-[11px] text-neutral-500 font-mono">
+                          {(importFile.size / 1024).toFixed(1)} Ko · Format {fileFormat?.toUpperCase()}
+                        </p>
                       </div>
                     </div>
-                  ))
-                )}
+                  ) : (
+                    <div>
+                      <Upload className="w-8 h-8 text-neutral-400 mx-auto mb-2" />
+                      <p className="text-xs font-semibold text-neutral-800">
+                        Cliquez pour sélectionner un fichier .json ou .csv
+                      </p>
+                      <p className="text-[11px] text-neutral-400 mt-1">
+                        Encodage UTF-8 recommandé · Colonnes requises : group_name, date, lesson
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
+
+              {/* Validation Results Card */}
+              {isProcessingFile && (
+                <div className="p-4 rounded-xl bg-neutral-100 text-center text-xs text-neutral-600 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Validation du planning en cours...</span>
+                </div>
+              )}
+
+              {validationResult && (
+                <div className="space-y-3 pt-2">
+                  {/* Summary Metric Chips */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+                    <div className="p-2.5 rounded-xl bg-neutral-100 border border-neutral-200">
+                      <span className="text-[10px] text-neutral-500 block uppercase font-bold">Groupes</span>
+                      <span className="text-base font-bold text-neutral-900 tabular-nums">
+                        {validationResult.groupsCount}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-neutral-100 border border-neutral-200">
+                      <span className="text-[10px] text-neutral-500 block uppercase font-bold">Séances</span>
+                      <span className="text-base font-bold text-neutral-900 tabular-nums">
+                        {validationResult.lessonsCount}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
+                      <span className="text-[10px] text-emerald-600 block uppercase font-bold">Valides</span>
+                      <span className="text-base font-bold tabular-nums">
+                        {validationResult.validRecordsCount}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
+                      <span className="text-[10px] text-amber-600 block uppercase font-bold">Alertes</span>
+                      <span className="text-base font-bold tabular-nums">
+                        {validationResult.warningsCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Errors Notice */}
+                  {validationResult.errors.length > 0 && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-1">
+                      <div className="flex items-center gap-1.5 text-red-800 font-bold text-xs">
+                        <XCircle className="w-4 h-4 text-red-600 shrink-0" />
+                        <span>Erreurs bloquantes détectées ({validationResult.errors.length})</span>
+                      </div>
+                      <ul className="text-[11px] text-red-700 list-disc list-inside space-y-0.5">
+                        {validationResult.errors.map((err, i) => (
+                          <li key={i}>{err.message}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Warnings Notice */}
+                  {validationResult.warnings.length > 0 && (
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-1">
+                      <div className="flex items-center gap-1.5 text-amber-800 font-bold text-xs">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Avertissements de validation ({validationResult.warnings.length})</span>
+                      </div>
+                      <ul className="text-[11px] text-amber-700 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto">
+                        {validationResult.warnings.map((warn, i) => (
+                          <li key={i}>{warn.message}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Preview Table */}
+                  {validationResult.parsedLessons.length > 0 && (
+                    <div className="border border-neutral-200 rounded-xl overflow-hidden max-h-40 overflow-y-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-neutral-100 sticky top-0 font-semibold text-neutral-700">
+                          <tr>
+                            <th className="p-2">Date</th>
+                            <th className="p-2">Horaire</th>
+                            <th className="p-2">Groupe</th>
+                            <th className="p-2">Leçon</th>
+                            <th className="p-2">Enseignant</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100">
+                          {validationResult.parsedLessons.slice(0, 10).map((lesson, idx) => (
+                            <tr key={idx} className="hover:bg-neutral-50">
+                              <td className="p-2 font-mono tabular-nums">{lesson.date}</td>
+                              <td className="p-2 font-mono tabular-nums">{lesson.startTime}</td>
+                              <td className="p-2 font-semibold text-neutral-900">{lesson.groupName}</td>
+                              <td className="p-2 truncate max-w-xs">{lesson.lessonTitle}</td>
+                              <td className="p-2 text-neutral-500">{lesson.teacherName}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {validationResult.parsedLessons.length > 10 && (
+                        <div className="p-1.5 text-center bg-neutral-50 text-[10px] text-neutral-500 font-medium border-t border-neutral-200">
+                          + {validationResult.parsedLessons.length - 10} autres séances prêtes à être importées
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          );
-        })}
-      </div>
+
+            {/* Modal Actions */}
+            <div className="mt-6 pt-4 border-t border-neutral-200 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setIsImportModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-neutral-600 hover:text-neutral-800 rounded-xl"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={!validationResult || !validationResult.valid}
+                onClick={handleConfirmImport}
+                className={`px-5 py-2 text-xs font-semibold rounded-xl text-white transition flex items-center gap-2 ${
+                  validationResult && validationResult.valid
+                    ? 'bg-red-600 hover:bg-red-500 shadow-sm cursor-pointer'
+                    : 'bg-neutral-300 cursor-not-allowed text-neutral-500'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  {importMode === 'REPLACE' ? 'Remplacer et enregistrer' : 'Fusionner et enregistrer'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

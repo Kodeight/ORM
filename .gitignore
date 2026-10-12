@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+.admin-store.json
+.app-data.json
+*.pem
+*.key

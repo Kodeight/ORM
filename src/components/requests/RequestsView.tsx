@@ -52,15 +52,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
-  const [copiedTemplateId, setCopiedTemplateId] = useState<string | null>(null);
-
-  // New Request Quick Form Modal State
-  const [isNewRequestModalOpen, setIsNewRequestModalOpen] = useState(false);
-  const [newStudentName, setNewStudentName] = useState('');
-  const [newStudentPhone, setNewStudentPhone] = useState('');
-  const [newLevel, setNewLevel] = useState('A1.2');
-  const [newLessonTitle, setNewLessonTitle] = useState('');
-  const [newReason, setNewReason] = useState('Absence');
 
   // Filter requests by active school session, status, level and search text
   const filteredRequests = requests.filter((req) => {
@@ -190,66 +181,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
-  // Quick Create New Request
-  const handleCreateNewRequest = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newStudentName.trim()) return;
-
-    const newReq: MakeUpRequest = {
-      id: `REQ-${Date.now().toString().slice(-4)}`,
-      schoolSessionId: activeSession ? activeSession.id : 'sess-sept-2026',
-      studentId: `stu-custom-${Date.now()}`,
-      studentName: newStudentName,
-      studentPhone: newStudentPhone || '+33 6 00 00 00 00',
-      studentTelegram: `@${newStudentName.toLowerCase().replace(/\s+/g, '_')}`,
-      level: newLevel,
-      regularGroupId: `GRP-${newLevel}-SOIR`,
-      regularSchedule: 'Mardi & Jeudi 18:00 - 20:00',
-      regularTeacherId: 't-weber',
-      regularTeacherName: 'Herr Lukas Weber',
-      missedLessonNumber: 5,
-      missedLessonTitle: newLessonTitle || `${newLevel}`,
-      missedDate: new Date().toISOString().split('T')[0],
-      reason: newReason,
-      submissionDate: new Date().toISOString().split('T')[0],
-      status: 'NEW',
-      priority: 'NORMAL',
-      availabilityStatus: 'NOT_CHECKED',
-      zoomStatus: 'MISSING',
-      auditLog: [
-        {
-          id: 'aud-' + Date.now(),
-          timestamp: new Date().toLocaleString(),
-          action: 'MANUAL_ENTRY',
-          performedBy: t.common.coordinator,
-          details: 'Creation',
-        },
-      ],
-    };
-
-    onUpdateRequest(newReq);
-    setIsNewRequestModalOpen(false);
-    setNewStudentName('');
-    setNewLessonTitle('');
-    setSelectedRequest(newReq);
-  };
-
-  // Helper to copy Telegram template to clipboard
-  const handleCopyTelegramText = (template: TelegramTemplate, req: MakeUpRequest) => {
-    const proposedSlot = slots.find((s) => s.id === req.proposedSlotId || s.id === req.confirmedSlotId);
-    let rendered = template.content
-      .replace(/{nom_etudiant}/g, req.studentName)
-      .replace(/{lecon_manquee}/g, req.missedLessonTitle)
-      .replace(/{jour_date}/g, proposedSlot ? `${proposedSlot.dayOfWeek} ${proposedSlot.date}` : 'TBD')
-      .replace(/{horaire}/g, proposedSlot ? `${proposedSlot.startTime} - ${proposedSlot.endTime}` : '18:00')
-      .replace(/{nom_professeur}/g, proposedSlot ? proposedSlot.teacherName : req.regularTeacherName)
-      .replace(/{lien_zoom}/g, req.zoomLink || 'https://odak.zoom.us/j/...');
-
-    navigator.clipboard.writeText(rendered);
-    setCopiedTemplateId(template.id);
-    setTimeout(() => setCopiedTemplateId(null), 2500);
-  };
-
   const getStatusBadge = (status: RequestStatus) => {
     const label = t.statuses[status] || status;
     switch (status) {
@@ -365,15 +296,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               <option value="needs_review">À vérifier (Ambigu)</option>
             </select>
           </div>
-
-          {/* Manual Request Creator */}
-          <button
-            onClick={() => setIsNewRequestModalOpen(true)}
-            className="flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-3 py-2 rounded-lg transition shadow-2xs whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t.requests.newRequestBtn}</span>
-          </button>
         </div>
       </div>
 
@@ -588,116 +510,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </div>
             </div>
 
-            {/* Telegram Copy-Paste Message Generator */}
-            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-neutral-900 flex items-center gap-1.5">
-                  <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{t.requests.telegramTemplatesTitle}</span>
-                </span>
-                <span className="text-[10px] text-neutral-500">{t.requests.telegramCopyNotice}</span>
-              </div>
-              <p className="text-[11px] text-neutral-500">
-                {t.requests.telegramCopyDesc}
-              </p>
-              <div className="space-y-1.5">
-                {telegramTemplates.map((tmpl) => (
-                  <button
-                    key={tmpl.id}
-                    onClick={() => handleCopyTelegramText(tmpl, selectedRequest)}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-700 text-xs transition text-left cursor-pointer"
-                  >
-                    <span className="font-medium truncate">{tmpl.name}</span>
-                    <span className="text-[10px] text-red-600 font-bold flex items-center gap-1 shrink-0 ml-2">
-                      {copiedTemplateId === tmpl.id ? (
-                        <span className="text-emerald-600 font-bold">{t.common.copied}</span>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" /> {t.common.copy}
-                        </>
-                      )}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Zoom Link Follow-up Section */}
-            <div className="space-y-2 pt-2 border-t border-neutral-100">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-neutral-800 flex items-center gap-1.5">
-                  <Video className="w-3.5 h-3.5 text-red-600" />
-                  <span>{t.requests.zoomSectionTitle}</span>
-                </label>
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-600">
-                  {selectedRequest.zoomStatus}
-                </span>
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="url"
-                  value={selectedRequest.zoomLink || ''}
-                  onChange={(e) =>
-                    handleUpdateZoom(
-                      selectedRequest,
-                      e.target.value,
-                      selectedRequest.zoomStatus
-                    )
-                  }
-                  placeholder={t.requests.zoomInputPlaceholder}
-                  className="flex-1 text-xs p-2 rounded-lg border border-neutral-300 bg-white text-neutral-900 focus:outline-none focus:ring-1 focus:ring-red-500"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-1">
-                <button
-                  onClick={() =>
-                    handleUpdateZoom(
-                      selectedRequest,
-                      selectedRequest.zoomLink || '',
-                      'READY_TO_SEND'
-                    )
-                  }
-                  className={`flex-1 text-[11px] font-semibold py-1.5 rounded-lg border transition cursor-pointer ${
-                    selectedRequest.zoomStatus === 'READY_TO_SEND'
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50'
-                  }`}
-                >
-                  {t.requests.markReadyToSend}
-                </button>
-                <button
-                  onClick={() =>
-                    handleUpdateZoom(
-                      selectedRequest,
-                      selectedRequest.zoomLink || '',
-                      'SENT'
-                    )
-                  }
-                  className={`flex-1 text-[11px] font-semibold py-1.5 rounded-lg border transition cursor-pointer ${
-                    selectedRequest.zoomStatus === 'SENT'
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50'
-                  }`}
-                >
-                  {t.requests.markSent}
-                </button>
-              </div>
-            </div>
-
             {/* Audit Log Trail */}
             <div className="pt-2 border-t border-neutral-100">
               <span className="text-xs font-bold text-neutral-700 flex items-center gap-1.5 mb-2">
                 <History className="w-3.5 h-3.5 text-neutral-400" />
                 <span>{t.requests.auditTitle.replace('{count}', selectedRequest.auditLog.length.toString())}</span>
               </span>
-              <div className="space-y-1.5 max-h-32 overflow-y-auto text-[11px]">
+              <div className="space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
                 {selectedRequest.auditLog.map((log) => (
                   <div key={log.id} className="p-2 bg-neutral-50 rounded border border-neutral-100 text-neutral-600">
                     <div className="flex justify-between font-semibold text-neutral-800">
                       <span>{log.action}</span>
-                      <span className="text-neutral-400">{log.timestamp}</span>
+                      <span className="text-neutral-400 font-mono text-[10px]">{log.timestamp}</span>
                     </div>
                     <p className="mt-0.5">{log.details}</p>
                   </div>
@@ -719,98 +543,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           onClose={() => setIsRecommendationModalOpen(false)}
           onApproveSlot={handleApproveSlot}
         />
-      )}
-
-      {/* Manual Request Creator Modal */}
-      {isNewRequestModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-2xl border border-neutral-200">
-            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-              <h3 className="text-sm font-bold text-neutral-900">{t.requests.modalNewTitle}</h3>
-              <button
-                onClick={() => setIsNewRequestModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleCreateNewRequest} className="mt-4 space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-neutral-700 mb-1">{t.requests.studentFullName}</label>
-                <input
-                  type="text"
-                  required
-                  value={newStudentName}
-                  onChange={(e) => setNewStudentName(e.target.value)}
-                  placeholder="Ex: Karim Trabelsi"
-                  className="w-full p-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold text-neutral-700 mb-1">{t.common.level} *</label>
-                  <select
-                    value={newLevel}
-                    onChange={(e) => setNewLevel(e.target.value)}
-                    className="w-full p-2 border border-neutral-300 rounded-lg"
-                  >
-                    <option value="A1.1">A1.1</option>
-                    <option value="A1.2">A1.2</option>
-                    <option value="A2.1">A2.1</option>
-                    <option value="A2.2">A2.2</option>
-                    <option value="B1.1">B1.1</option>
-                    <option value="B1.2">B1.2</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-neutral-700 mb-1">{t.requests.studentPhone}</label>
-                  <input
-                    type="text"
-                    value={newStudentPhone}
-                    onChange={(e) => setNewStudentPhone(e.target.value)}
-                    placeholder="+33 6 ..."
-                    className="w-full p-2 border border-neutral-300 rounded-lg"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-neutral-700 mb-1">{t.requests.missedCourseTitle}</label>
-                <input
-                  type="text"
-                  value={newLessonTitle}
-                  onChange={(e) => setNewLessonTitle(e.target.value)}
-                  placeholder="Ex: Leçon 6 : Dativ et prépositions"
-                  className="w-full p-2 border border-neutral-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-neutral-700 mb-1">{t.requests.reasonLabel}</label>
-                <input
-                  type="text"
-                  value={newReason}
-                  onChange={(e) => setNewReason(e.target.value)}
-                  placeholder="Ex: Raison médicale ou professionnelle"
-                  className="w-full p-2 border border-neutral-300 rounded-lg"
-                />
-              </div>
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsNewRequestModalOpen(false)}
-                  className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer"
-                >
-                  {t.common.cancel}
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer"
-                >
-                  {t.requests.createRequestSubmit}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
     </div>
   );

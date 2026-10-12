@@ -158,9 +158,9 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                   <button
                     key={item.id}
                     onClick={() => handleTabClick(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-medium transition cursor-pointer min-h-[44px] ${
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer min-h-[44px] ${
                       isActive
-                        ? 'bg-neutral-800 text-white font-semibold border-l-2 border-red-500'
+                        ? 'bg-neutral-800 text-white font-semibold'
                         : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
                     }`}
                   >

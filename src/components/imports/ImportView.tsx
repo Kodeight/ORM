@@ -10,9 +10,14 @@ import {
   Server,
   KeyRound,
   Lock,
+  XCircle,
+  Clock,
+  History,
+  Info,
 } from 'lucide-react';
 import { ImportPreviewRow, MakeUpRequest, SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { parseCSVLine } from '../../services/timetableParser';
 
 interface ImportViewProps {
   activeSession: SchoolSession | undefined;
@@ -28,22 +33,42 @@ interface ServerSheetsStatus {
   checkedAt?: string;
 }
 
+interface ImportSummaryLog {
+  timestamp: string;
+  source: string;
+  totalRead: number;
+  newCount: number;
+  existingCount: number;
+  updatedCount: number;
+  rejectedCount: number;
+  status: 'SUCCESS' | 'PARTIAL' | 'ERROR';
+}
+
 export const ImportView: React.FC<ImportViewProps> = ({
   activeSession,
   onImportRequests,
 }) => {
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
-  const [sheetUrl, setSheetUrl] = useState('https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit');
+  const [sheetUrl, setSheetUrl] = useState('');
   const [selectedSheetTab, setSelectedSheetTab] = useState('Form Responses 1');
   const [isSimulatingSync, setIsSimulatingSync] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
   const [importReport, setImportReport] = useState<{
     totalRead: number;
-    validCount: number;
+    newCount: number;
+    existingCount: number;
+    updatedCount: number;
     flaggedExceptions: number;
-    rows: ImportPreviewRow[];
+    rows: (ImportPreviewRow & {
+      horodateur?: string;
+      importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED';
+    })[];
   } | null>(null);
+
   const [hasCommitted, setHasCommitted] = useState(false);
+  const [importHistory, setImportHistory] = useState<ImportSummaryLog[]>([]);
 
   // Server-side integration status
   const [serverStatus, setServerStatus] = useState<ServerSheetsStatus | null>(null);
@@ -62,7 +87,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           connected: false,
           scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
           status: 'CONNECTION_ERROR',
-          message: 'Server endpoint returned an error status.',
+          message: 'Le serveur a renvoyé un statut d\'erreur lors du diagnostic.',
         });
       }
     } catch {
@@ -71,7 +96,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         connected: false,
         scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
         status: 'NOT_CONFIGURED',
-        message: 'Google Sheets integration is prepared in server-side code.',
+        message: 'Intégration Google Sheets préparée sur le serveur. Variables requises pour la production.',
       });
     } finally {
       setIsCheckingServer(false);
@@ -82,6 +107,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
     fetchServerSheetsStatus();
     if (activeSession?.spreadsheetId) {
       setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
+    } else {
+      setSheetUrl('https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit');
     }
     if (activeSession?.worksheetName) {
       setSelectedSheetTab(activeSession.worksheetName);
@@ -91,6 +118,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   // Safe data validation preview & live fetch per session
   const handleInspectAndValidate = async () => {
     setIsSimulatingSync(true);
+    setSyncError(null);
     setHasCommitted(false);
 
     let targetSpreadsheetId = activeSession?.spreadsheetId;
@@ -101,185 +129,286 @@ export const ImportView: React.FC<ImportViewProps> = ({
       }
     }
 
+    if (!targetSpreadsheetId) {
+      setIsSimulatingSync(false);
+      setSyncError('Veuillez renseigner un ID ou une URL valide de tableur Google Sheets.');
+      return;
+    }
+
     try {
-      if (targetSpreadsheetId) {
-        const res = await fetch('/api/sheets/import-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            spreadsheetId: targetSpreadsheetId,
-            worksheetName: activeSession?.worksheetName || selectedSheetTab || 'Form Responses 1',
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const apiRows: Array<{ rowNumber: number; values: string[]; isTreated: boolean; sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review' }> = data.rows || [];
-          if (apiRows.length > 1) {
-            // If row 1 is header, slice from index 1 (row 2 onwards)
-            const dataRows = apiRows.slice(1);
-            const previewRows: ImportPreviewRow[] = dataRows.map((item) => {
-              const cols = item.values || [];
-              const rowNumber = item.rowNumber;
-              const studentName = cols[1] || 'Inconnu';
-              const level = cols[3] || 'A1.2';
-              const missedDateLesson = cols[5] || '';
-              const phone = cols[6] || '';
-              const isTreated = Boolean(item.isTreated);
-              const sourceStatus = item.sourceStatus || 'untreated';
+      const res = await fetch('/api/sheets/import-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          spreadsheetId: targetSpreadsheetId,
+          worksheetName: activeSession?.worksheetName || selectedSheetTab || 'Form Responses 1',
+        }),
+      });
 
-              const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
-              const validationErrors = isValid ? [] : ['Données incomplètes (nom ou niveau manquant)'];
-
-              return {
-                rowNumber,
-                studentName,
-                level,
-                missedDate: missedDateLesson.slice(0, 10) || new Date().toISOString().split('T')[0],
-                missedLesson: missedDateLesson || 'Cours raté',
-                phone: phone || '+33 6 00 00 00 00',
-                schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
-                isValid,
-                validationErrors,
-                isTreated,
-                sourceStatus,
-              };
-            });
-
-            const validCount = previewRows.filter(r => r.isValid).length;
-            const treatedCount = previewRows.filter(r => r.isTreated).length;
-            const flaggedExceptions = previewRows.length - validCount;
-
-            setImportReport({
-              totalRead: previewRows.length,
-              validCount,
-              flaggedExceptions,
-              rows: previewRows,
-            });
-            setIsSimulatingSync(false);
-            return;
-          }
-        }
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        setIsSimulatingSync(false);
+        setSyncError(
+          errorData.message ||
+            'Échec de la communication avec le tableur Google Sheets. Vérifiez les droits d\'accès du compte de service.'
+        );
+        return;
       }
-    } catch {}
 
-    // Fallback mock rows if live fetch fails or no rows found
-    setTimeout(() => {
-      const mockRows: ImportPreviewRow[] = [
-        {
-          rowNumber: 2,
-          studentName: 'Amine Benali',
-          level: 'A1.2',
-          missedDate: '2026-10-08',
-          missedLesson: 'Leçon 5 : Perfekt',
-          phone: '+33 6 12 34 56 78',
+      const data = await res.json();
+      const apiRows: Array<{
+        rowNumber: number;
+        values: string[];
+        isTreated: boolean;
+        sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
+      }> = data.rows || [];
+
+      if (apiRows.length === 0) {
+        setIsSimulatingSync(false);
+        setSyncError('Le tableur a répondu avec succès mais l\'onglet sélectionné est vide.');
+        return;
+      }
+
+      // If row 1 is header, data starts from index 1 (row 2)
+      const dataRows = apiRows.slice(1);
+      if (dataRows.length === 0) {
+        setIsSimulatingSync(false);
+        setSyncError('Seule la ligne d\'en-tête a été trouvée. Aucune demande d\'élève présente dans cet onglet.');
+        return;
+      }
+
+      const previewRows = dataRows.map((item) => {
+        const cols = item.values || [];
+        const rowNumber = item.rowNumber;
+        const horodateur = cols[0] ? cols[0].trim() : '';
+        const studentName = cols[1] ? cols[1].trim() : 'Inconnu';
+        const level = cols[3] ? cols[3].trim() : 'A1.2';
+        const missedDateLesson = cols[5] ? cols[5].trim() : '';
+        const phone = cols[6] ? cols[6].trim() : cols[2] ? cols[2].trim() : '';
+        const isTreated = Boolean(item.isTreated);
+        const sourceStatus = item.sourceStatus || 'untreated';
+
+        const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
+        const validationErrors: string[] = [];
+        if (!studentName || studentName === 'Inconnu') validationErrors.push('Nom de l\'élève manquant');
+        if (!level) validationErrors.push('Niveau non renseigné');
+
+        let importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED' = 'NEW';
+        if (!isValid) {
+          importCategory = 'REJECTED';
+        } else if (isTreated) {
+          importCategory = 'EXISTING';
+        }
+
+        return {
+          rowNumber,
+          studentName,
+          level,
+          missedDate: missedDateLesson.slice(0, 10) || new Date().toISOString().split('T')[0],
+          missedLesson: missedDateLesson || 'Cours raté',
+          phone: phone || '—',
           schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
-          isValid: true,
-          validationErrors: [],
-          isTreated: true, // Colored row in sheet = treated
-        },
-        {
-          rowNumber: 3,
-          studentName: 'Sarah Khelifi',
-          level: 'A1.2',
-          missedDate: '2026-10-08',
-          missedLesson: 'Leçon 5 : Perfekt',
-          phone: '+33 6 23 45 67 89',
-          schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
-          isValid: true,
-          validationErrors: [],
-          isTreated: false, // Uncolored row = pending
-        },
-        {
-          rowNumber: 4,
-          studentName: 'Inès Bouazizi',
-          level: 'A2.2',
-          missedDate: '2026-10-10',
-          missedLesson: 'Leçon 9 : Adjektivdeklination',
-          phone: '+33 6 45 67 89 01',
-          schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
-          isValid: true,
-          validationErrors: [],
-          isTreated: false,
-        },
-      ];
+          isValid,
+          validationErrors,
+          isTreated,
+          sourceStatus,
+          horodateur,
+          importCategory: importCategory as 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED',
+        };
+      });
+
+      const newCount = previewRows.filter((r) => r.importCategory === 'NEW').length;
+      const existingCount = previewRows.filter((r) => r.importCategory === 'EXISTING').length;
+      const updatedCount = previewRows.filter((r) => r.importCategory === 'UPDATED').length;
+      const flaggedExceptions = previewRows.filter((r) => r.importCategory === 'REJECTED').length;
 
       setImportReport({
-        totalRead: mockRows.length,
-        validCount: 3,
-        flaggedExceptions: 0,
-        rows: mockRows,
+        totalRead: previewRows.length,
+        newCount,
+        existingCount,
+        updatedCount,
+        flaggedExceptions,
+        rows: previewRows,
       });
+
       setIsSimulatingSync(false);
-    }, 600);
+    } catch (err: any) {
+      setIsSimulatingSync(false);
+      setSyncError(`Erreur réseau ou indisponibilité du service Google Sheets : ${err.message || 'Inconnu'}`);
+    }
+  };
+
+  // CSV file parser
+  const handleCSVUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setSyncError(null);
+    setIsSimulatingSync(true);
+    const reader = new FileReader();
+
+    reader.onload = (event) => {
+      const text = event.target?.result as string;
+      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+
+      if (lines.length < 2) {
+        setIsSimulatingSync(false);
+        setSyncError('Le fichier CSV est vide ou ne comporte pas de données après l\'en-tête.');
+        return;
+      }
+
+      const rowsData = lines.slice(1).map((line, idx) => {
+        const cols = parseCSVLine(line);
+        const rowNumber = idx + 2;
+        const horodateur = cols[0] || '';
+        const studentName = cols[1] || 'Inconnu';
+        const level = cols[3] || 'A1.1';
+        const missed = cols[5] || cols[4] || '';
+        const phone = cols[6] || cols[2] || '';
+
+        const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
+        const validationErrors = isValid ? [] : ['Données incomplètes (nom ou niveau manquant)'];
+
+        return {
+          rowNumber,
+          studentName,
+          level,
+          missedDate: missed.slice(0, 10) || new Date().toISOString().split('T')[0],
+          missedLesson: missed || 'Séance ratée',
+          phone: phone || '—',
+          schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
+          isValid,
+          validationErrors,
+          isTreated: false,
+          sourceStatus: 'untreated' as const,
+          horodateur,
+          importCategory: isValid ? ('NEW' as const) : ('REJECTED' as const),
+        };
+      });
+
+      const newCount = rowsData.filter((r) => r.isValid).length;
+      const flaggedExceptions = rowsData.length - newCount;
+
+      setImportReport({
+        totalRead: rowsData.length,
+        newCount,
+        existingCount: 0,
+        updatedCount: 0,
+        flaggedExceptions,
+        rows: rowsData,
+      });
+
+      setIsSimulatingSync(false);
+    };
+
+    reader.onerror = () => {
+      setIsSimulatingSync(false);
+      setSyncError('Impossible de lire le fichier CSV.');
+    };
+
+    reader.readAsText(file, 'utf-8');
   };
 
   const handleCommitImport = () => {
     if (!importReport) return;
     const validRows = importReport.rows.filter((r) => r.isValid);
-    const newRequests: MakeUpRequest[] = validRows.map((r) => ({
-      id: `REQ-IMP-${Date.now().toString().slice(-4)}-${r.rowNumber}`,
-      schoolSessionId: activeSession ? activeSession.id : 'sess-sept-2026',
-      studentId: `stu-imp-${r.rowNumber}`,
-      studentName: r.studentName,
-      studentPhone: r.phone,
-      level: r.level,
-      regularGroupId: `GRP-${r.level}-SOIR`,
-      regularSchedule: 'Mardi & Jeudi 18:00 - 20:00',
-      regularTeacherId: 't-weber',
-      regularTeacherName: 'Herr Lukas Weber',
-      missedLessonNumber: 5,
-      missedLessonTitle: r.missedLesson,
-      missedDate: r.missedDate,
-      reason: 'Google Sheets Import (Read-only)',
-      submissionDate: new Date().toISOString().split('T')[0],
-      status: r.isTreated ? 'TREATED' : 'READY_FOR_REVIEW',
-      priority: 'NORMAL',
-      availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
-      zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
-      sourceStatus: r.sourceStatus,
-      auditLog: [
-        {
-          id: 'aud-' + Date.now(),
-          timestamp: new Date().toLocaleString(),
-          action: 'SHEETS_IMPORT',
-          performedBy: 'Pipeline ODAK',
-          details: `${selectedSheetTab} (#${r.rowNumber})`,
-        },
-      ],
-    }));
+
+    const newRequests: MakeUpRequest[] = validRows.map((r) => {
+      let mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
+      if (r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day') {
+        mappedStatus = 'APPROVED';
+      } else if (r.sourceStatus === 'rejected') {
+        mappedStatus = 'CANCELLED';
+      }
+
+      const stableId = `REQ-${activeSession?.shortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
+
+      return {
+        id: stableId,
+        schoolSessionId: activeSession ? activeSession.id : 'sess-sept-2026',
+        studentId: `stu-imp-${r.rowNumber}`,
+        studentName: r.studentName,
+        studentPhone: r.phone,
+        level: r.level,
+        regularGroupId: `GRP-${r.level}-SOIR`,
+        regularSchedule: 'Mardi & Jeudi 18:00 - 20:00',
+        regularTeacherId: 't-weber',
+        regularTeacherName: 'Herr Lukas Weber',
+        missedLessonNumber: 5,
+        missedLessonTitle: r.missedLesson,
+        missedDate: r.missedDate,
+        reason: 'Google Sheets Import (Read-only)',
+        submissionDate: r.horodateur ? r.horodateur.slice(0, 10) : new Date().toISOString().split('T')[0],
+        status: mappedStatus,
+        priority: 'NORMAL',
+        availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
+        zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
+        sourceStatus: r.sourceStatus,
+        auditLog: [
+          {
+            id: 'aud-' + Date.now() + '-' + r.rowNumber,
+            timestamp: new Date().toLocaleString(),
+            action: 'SHEETS_IMPORT',
+            performedBy: 'Pipeline ODAK',
+            details: `${selectedSheetTab} (Ligne #${r.rowNumber}, Horodateur: ${r.horodateur || 'N/A'})`,
+          },
+        ],
+      };
+    });
 
     onImportRequests(newRequests);
     setHasCommitted(true);
+
+    const logEntry: ImportSummaryLog = {
+      timestamp: new Date().toLocaleTimeString(),
+      source: activeTab === 'SHEETS' ? `Google Sheets: ${selectedSheetTab}` : 'Fichier CSV',
+      totalRead: importReport.totalRead,
+      newCount: importReport.newCount,
+      existingCount: importReport.existingCount,
+      updatedCount: importReport.updatedCount,
+      rejectedCount: importReport.flaggedExceptions,
+      status: importReport.flaggedExceptions > 0 ? 'PARTIAL' : 'SUCCESS',
+    };
+
+    setImportHistory((prev) => [logEntry, ...prev.slice(0, 4)]);
   };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Read-Only Safety Protocol Banner */}
-      <div className="p-4 rounded-xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3">
+      <div className="p-4 rounded-2xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3 shadow-md">
         <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
         <div className="text-xs space-y-1">
           <p className="font-bold text-sm text-white">
             Protocole de Sécurité en Lecture Seule (Read-Only)
           </p>
           <p className="text-neutral-300 leading-relaxed">
-            Connexion sécurisée par Google Service Account avec portée stricte <code className="bg-neutral-800 text-emerald-400 px-1 py-0.5 rounded font-mono">spreadsheets.readonly</code>. Aucune modification ni écriture n'est effectuée sur le tableur source.
+            Synchronisation sécurisée par Google Service Account avec portée stricte{' '}
+            <code className="bg-neutral-800 text-emerald-400 px-1 py-0.5 rounded font-mono">
+              spreadsheets.readonly
+            </code>
+            . Aucune écriture n'est jamais effectuée sur le formulaire ou tableur d'origine. Les identifiants source sont conservés sans doublons.
           </p>
         </div>
       </div>
 
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      {/* Header & Mode Switcher */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-bold text-neutral-900">
-            Import des demandes — {activeSession ? activeSession.name : 'Session active'}
+            Import des Demandes de Rattrapage — {activeSession ? activeSession.name : 'Session active'}
           </h2>
           <p className="text-xs text-neutral-500">
-            Synchronisation par session (Google Sheets & CSV)
+            Extraction, déduplication et audit des formulaires d'élèves par session
           </p>
         </div>
-        <div className="flex bg-neutral-100 p-1 rounded-xl">
+        <div className="flex bg-neutral-200/80 p-1 rounded-xl">
           <button
-            onClick={() => setActiveTab('SHEETS')}
+            onClick={() => {
+              setActiveTab('SHEETS');
+              setSyncError(null);
+              setImportReport(null);
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeTab === 'SHEETS'
                 ? 'bg-white text-neutral-900 shadow-xs'
@@ -289,7 +418,11 @@ export const ImportView: React.FC<ImportViewProps> = ({
             Google Sheets
           </button>
           <button
-            onClick={() => setActiveTab('CSV')}
+            onClick={() => {
+              setActiveTab('CSV');
+              setSyncError(null);
+              setImportReport(null);
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeTab === 'CSV'
                 ? 'bg-white text-neutral-900 shadow-xs'
@@ -300,6 +433,17 @@ export const ImportView: React.FC<ImportViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Sync Error Notice */}
+      {syncError && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs flex items-start gap-2.5">
+          <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold">Impossible de synchroniser les demandes</p>
+            <p className="text-red-700 leading-relaxed">{syncError}</p>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'SHEETS' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -313,18 +457,18 @@ export const ImportView: React.FC<ImportViewProps> = ({
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-semibold text-neutral-700 mb-1">
-                  URL du Google Sheet ({activeSession?.shortCode})
+                  URL ou ID du Google Sheet ({activeSession?.shortCode || 'SEPT-26'})
                 </label>
                 <input
                   type="text"
                   value={sheetUrl}
                   onChange={(e) => setSheetUrl(e.target.value)}
                   placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="w-full p-2.5 font-mono text-[11px] border border-neutral-300 rounded-lg"
+                  className="w-full p-2.5 font-mono text-[11px] border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
                 />
                 {activeSession?.spreadsheetId && (
                   <p className="text-[11px] text-emerald-600 font-medium mt-1">
-                    ID configuré pour la session : <code className="font-mono">{activeSession.spreadsheetId}</code>
+                    ID associé à la session : <code className="font-mono">{activeSession.spreadsheetId}</code>
                   </p>
                 )}
               </div>
@@ -338,7 +482,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   value={selectedSheetTab}
                   onChange={(e) => setSelectedSheetTab(e.target.value)}
                   placeholder="Form Responses 1"
-                  className="w-full p-2.5 border border-neutral-300 rounded-lg"
+                  className="w-full p-2.5 border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
                 />
               </div>
 
@@ -346,7 +490,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <button
                   onClick={handleInspectAndValidate}
                   disabled={isSimulatingSync}
-                  className="w-full py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className="w-full py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {isSimulatingSync ? (
                     <RefreshCw className="w-4 h-4 animate-spin" />
@@ -358,10 +502,11 @@ export const ImportView: React.FC<ImportViewProps> = ({
               </div>
             </div>
 
+            {/* Server connection diagnostics */}
             {serverStatus && (
-              <div className="mt-4 pt-4 border-t border-neutral-100 text-[11px] space-y-1.5 text-neutral-600">
+              <div className="mt-4 pt-4 border-t border-neutral-100 text-[11px] space-y-2 text-neutral-600">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-800">État serveur</span>
+                  <span className="font-semibold text-neutral-800">État du service</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                       serverStatus.connected
@@ -369,30 +514,35 @@ export const ImportView: React.FC<ImportViewProps> = ({
                         : 'bg-amber-100 text-amber-800'
                     }`}
                   >
-                    {serverStatus.connected ? 'Connecté' : 'Configuré'}
+                    {serverStatus.connected ? 'Connecté' : 'Configuration requise'}
                   </span>
                 </div>
-                <p className="text-neutral-500 leading-relaxed">{serverStatus.message}</p>
+                <p className="text-neutral-500 leading-relaxed text-[11px]">{serverStatus.message}</p>
               </div>
             )}
           </div>
 
-          {/* Right panel: validation preview */}
+          {/* Right panel: validation preview & categorization */}
           <div className="lg:col-span-2 bg-white rounded-2xl p-5 border border-neutral-200 shadow-xs space-y-4 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-                <h3 className="text-sm font-bold text-neutral-900">Aperçu et validation des données</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-neutral-100 gap-2">
+                <h3 className="text-sm font-bold text-neutral-900">Aperçu & Classification des Demandes</h3>
                 {importReport && (
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="px-2 py-0.5 rounded-full bg-neutral-100 font-semibold text-neutral-700">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="px-2 py-0.5 rounded bg-neutral-100 font-semibold text-neutral-700">
                       Total : {importReport.totalRead}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 font-semibold text-emerald-800">
-                      Valides : {importReport.validCount}
+                    <span className="px-2 py-0.5 rounded bg-emerald-100 font-semibold text-emerald-800">
+                      Nouveaux : {importReport.newCount}
                     </span>
+                    {importReport.existingCount > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-blue-100 font-semibold text-blue-800">
+                        Traités : {importReport.existingCount}
+                      </span>
+                    )}
                     {importReport.flaggedExceptions > 0 && (
-                      <span className="px-2 py-0.5 rounded-full bg-amber-100 font-semibold text-amber-800">
-                        Exceptions : {importReport.flaggedExceptions}
+                      <span className="px-2 py-0.5 rounded bg-red-100 font-semibold text-red-800">
+                        Rejetés : {importReport.flaggedExceptions}
                       </span>
                     )}
                   </div>
@@ -406,42 +556,49 @@ export const ImportView: React.FC<ImportViewProps> = ({
                       <thead className="bg-neutral-50 text-neutral-600 font-bold border-b border-neutral-200 sticky top-0">
                         <tr>
                           <th className="p-2.5">Ligne</th>
+                          <th className="p-2.5">Horodateur</th>
                           <th className="p-2.5">Élève</th>
                           <th className="p-2.5">Niveau</th>
-                          <th className="p-2.5">Date ratée</th>
-                          <th className="p-2.5">Cours / Sujet</th>
-                          <th className="p-2.5">Statut</th>
+                          <th className="p-2.5">Séance ratée</th>
+                          <th className="p-2.5">Statut source</th>
+                          <th className="p-2.5">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-neutral-100">
                         {importReport.rows.map((row) => (
                           <tr key={row.rowNumber} className="hover:bg-neutral-50/50">
                             <td className="p-2.5 font-mono text-neutral-500">#{row.rowNumber}</td>
+                            <td className="p-2.5 font-mono text-neutral-500 tabular-nums">
+                              {row.horodateur || '—'}
+                            </td>
                             <td className="p-2.5 font-bold text-neutral-900">{row.studentName}</td>
                             <td className="p-2.5 font-mono">{row.level}</td>
-                            <td className="p-2.5 text-neutral-600">{row.missedDate}</td>
-                            <td className="p-2.5 text-neutral-600">{row.missedLesson}</td>
+                            <td className="p-2.5 text-neutral-600 max-w-xs truncate">{row.missedLesson}</td>
                             <td className="p-2.5">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                {row.isValid ? (
-                                  <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                    <CheckCircle2 className="w-3 h-3" /> Valide
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 px-2 py-0.5 rounded font-semibold text-[10px]" title={row.validationErrors.join(', ')}>
-                                    <AlertTriangle className="w-3 h-3" /> Exception
-                                  </span>
-                                )}
-                                {row.isTreated ? (
-                                  <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                    Traité (Couleur)
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 text-neutral-600 bg-neutral-100 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                    En attente
-                                  </span>
-                                )}
-                              </div>
+                              {row.isTreated ? (
+                                <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                  Traité dans la feuille
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                  À traiter
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2.5">
+                              {row.importCategory === 'NEW' ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                  Nouveau
+                                </span>
+                              ) : row.importCategory === 'EXISTING' ? (
+                                <span className="inline-flex items-center gap-1 text-blue-700 bg-blue-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                  Existant
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-red-700 bg-red-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                  Incomplet
+                                </span>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -453,22 +610,23 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <div className="py-16 text-center text-neutral-400 space-y-2">
                   <FileSpreadsheet className="w-10 h-10 text-neutral-300 mx-auto" />
                   <p className="font-semibold text-neutral-700">Aucun aperçu chargé</p>
-                  <p className="text-xs text-neutral-500">
-                    Cliquez sur "Inspecter & Valider les lignes" pour interroger le tableur Google Sheets en lecture seule.
+                  <p className="text-xs text-neutral-500 max-w-md mx-auto">
+                    Cliquez sur "Inspecter & Valider les lignes" pour lire la feuille Google Sheets en direct. Les données réelles seront catégorisées sans altérer le tableur d'origine.
                   </p>
                 </div>
               )}
             </div>
 
             {importReport && (
-              <div className="pt-4 border-t border-neutral-100 flex items-center justify-between">
+              <div className="pt-4 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <span className="text-xs text-neutral-500">
-                  {importReport.validCount} demandes prêtes à être intégrées dans {activeSession?.name}
+                  {importReport.rows.filter((r) => r.isValid).length} demandes valides prêtes à être intégrées dans{' '}
+                  {activeSession?.name}
                 </span>
                 <button
                   onClick={handleCommitImport}
-                  disabled={hasCommitted || importReport.validCount === 0}
-                  className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+                  disabled={hasCommitted || importReport.rows.filter((r) => r.isValid).length === 0}
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>{hasCommitted ? 'Importé avec succès' : 'Confirmer l’import dans la session'}</span>
@@ -478,13 +636,50 @@ export const ImportView: React.FC<ImportViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl p-8 border border-neutral-200 text-center space-y-3">
-          <Upload className="w-10 h-10 text-neutral-300 mx-auto" />
-          <h3 className="text-sm font-bold text-neutral-900">Import de fichier CSV</h3>
+        /* CSV Upload tab */
+        <div className="bg-white rounded-2xl p-8 border border-neutral-200 text-center space-y-4">
+          <Upload className="w-10 h-10 text-neutral-400 mx-auto" />
+          <h3 className="text-sm font-bold text-neutral-900">Import direct de fichier CSV</h3>
           <p className="text-xs text-neutral-500 max-w-md mx-auto">
-            Glissez-déposez votre export CSV brut des réponses du formulaire d'inscription aux rattrapages.
+            Glissez-déposez ou sélectionnez votre export CSV des réponses du formulaire Google.
           </p>
-          <input type="file" accept=".csv" className="mx-auto block text-xs text-neutral-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-neutral-100 file:text-neutral-700 hover:file:bg-neutral-200 cursor-pointer" />
+          <input
+            type="file"
+            accept=".csv"
+            onChange={handleCSVUpload}
+            className="mx-auto block text-xs text-neutral-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-neutral-100 file:text-neutral-700 hover:file:bg-neutral-200 cursor-pointer"
+          />
+        </div>
+      )}
+
+      {/* Import Observability Log */}
+      {importHistory.length > 0 && (
+        <div className="bg-white rounded-2xl p-4 border border-neutral-200 shadow-2xs space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-neutral-800">
+            <History className="w-4 h-4 text-neutral-500" />
+            <span>Historique des imports de cette session</span>
+          </div>
+          <div className="divide-y divide-neutral-100 text-xs">
+            {importHistory.map((log, idx) => (
+              <div key={idx} className="py-2 flex items-center justify-between text-neutral-600">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-neutral-400">{log.timestamp}</span>
+                  <span className="font-medium text-neutral-800">{log.source}</span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="text-emerald-700">+{log.newCount} nouveaux</span>
+                  <span>·</span>
+                  <span className="text-neutral-500">{log.existingCount} existants</span>
+                  {log.rejectedCount > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-red-600">{log.rejectedCount} rejetés</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

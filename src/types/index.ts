@@ -74,9 +74,94 @@ export interface TimetableSlot {
   dayName: string;
   startTime: string; // "18:00"
   endTime: string; // "20:00"
-  currentCapacity: number;
-  maxCapacity: number;
-  currentLessonNumber: number;
+  currentCapacity?: number;
+  maxCapacity?: number;
+  currentLessonNumber?: number;
+  // Extended fields for official planning import
+  date?: string; // "2026-09-07"
+  lessonTitle?: string;
+  lessonNumber?: number;
+  category?: string; // "Lesson", "Revision", "Final Test"
+  sharedGroupLabel?: string; // e.g. "A1-A / B"
+  status?: 'VALID' | 'NEEDS_REVIEW';
+  reviewWarning?: string;
+  effectiveTimeChange?: {
+    effectiveDate: string;
+    newTime: string;
+  };
+}
+
+export type TimetableLesson = TimetableSlot;
+
+export interface TimetableGroupDefinition {
+  group_name: string;
+  start_time?: string;
+  time_changes?: Array<{
+    effective_date: string;
+    time: string;
+  }>;
+  lessons: Array<{
+    date: string;
+    teacher: string;
+    lesson: string;
+    category?: string;
+    start_time?: string;
+    end_time?: string;
+  }>;
+}
+
+export interface TimetableJSONSchema {
+  level: string; // "A1" | "A2" | "B1" | "B2"
+  timezone?: string; // "Africa/Algiers"
+  school_session_id?: string;
+  notes?: string;
+  groups: TimetableGroupDefinition[];
+}
+
+export interface TimetableValidationResult {
+  valid: boolean;
+  fileName: string;
+  format: 'json' | 'csv';
+  schoolSessionId: string;
+  level: string;
+  groupsCount: number;
+  lessonsCount: number;
+  validRecordsCount: number;
+  duplicateRecordsCount: number;
+  invalidRecordsCount: number;
+  warningsCount: number;
+  groups: string[];
+  parsedLessons: TimetableLesson[];
+  errors: Array<{
+    row?: number;
+    path?: string;
+    field?: string;
+    message: string;
+    fatal: boolean;
+  }>;
+  warnings: Array<{
+    row?: number;
+    path?: string;
+    field?: string;
+    message: string;
+  }>;
+}
+
+export interface TimetableImportHistory {
+  id: string;
+  schoolSessionId: string;
+  level: string;
+  fileName: string;
+  fileFormat: string;
+  importMode: 'append' | 'update' | 'replace';
+  groupsCount: number;
+  lessonsCount: number;
+  importedCount: number;
+  skippedCount: number;
+  updatedCount: number;
+  warningsCount: number;
+  importedBy: string;
+  importedAt: string;
 }
 
 export interface MakeUpSlot {

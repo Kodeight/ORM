@@ -59,11 +59,37 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(
     null
   );
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const showToast = (text: string, type: 'success' | 'info' | 'error' = 'success') => {
     setToastMessage({ text, type });
     setTimeout(() => setToastMessage(null), 3500);
   };
+
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    await loadPersistedData();
+    setIsRefreshing(false);
+    showToast('Données synchronisées avec succès.', 'info');
+  };
+
+  // Background polling every 30 seconds & window focus refresh for live dashboard updates
+  useEffect(() => {
+    if (!currentUser) return;
+    const interval = setInterval(() => {
+      loadPersistedData();
+    }, 30000);
+
+    const handleFocus = () => {
+      loadPersistedData();
+    };
+
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [currentUser]);
 
   // 1. Initial Session Verification (Server-Side)
   useEffect(() => {
@@ -377,6 +403,8 @@ export default function App() {
           sessions={schoolSessions}
           activeSessionId={activeSessionId}
           onSelectSession={handleSelectActiveSession}
+          onRefresh={handleManualRefresh}
+          isRefreshing={isRefreshing}
         />
 
         {/* Offline Connectivity Notification Banner */}
@@ -448,7 +476,14 @@ export default function App() {
                 key="timetable"
                 timetable={timetable}
                 teachers={teachers}
+                schoolSessions={schoolSessions}
                 activeSession={activeSession}
+                onSelectSession={handleSelectActiveSession}
+                onSaveTimetable={(newTimetable) => {
+                  setTimetable(newTimetable);
+                  syncToServer({ timetable: newTimetable });
+                  showToast('Emploi du temps mis à jour avec succès.');
+                }}
               />
             )}
 

@@ -186,9 +186,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     key={item.id}
                     onClick={() => onSelectSection(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all group cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all group cursor-pointer ${
                       isActive
-                        ? 'bg-neutral-800 text-white font-semibold shadow-2xs border-l-2 border-red-500'
+                        ? 'bg-neutral-800/90 text-white font-semibold shadow-2xs'
                         : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/70'
                     }`}
                   >

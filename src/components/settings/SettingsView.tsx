@@ -20,20 +20,18 @@ import { AuthenticatedUser } from '../../server/auth';
 
 interface SettingsViewProps {
   schedulingConfig: SchedulingRuleConfig;
-  telegramTemplates: TelegramTemplate[];
+  telegramTemplates?: TelegramTemplate[];
   currentUser: AuthenticatedUser | null;
   onSaveSchedulingConfig: (config: SchedulingRuleConfig) => void;
-  onSaveTelegramTemplates: (templates: TelegramTemplate[]) => void;
+  onSaveTelegramTemplates?: (templates: TelegramTemplate[]) => void;
   onLoadDevFixture: () => void;
   onClearAllData: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   schedulingConfig,
-  telegramTemplates,
   currentUser,
   onSaveSchedulingConfig,
-  onSaveTelegramTemplates,
   onLoadDevFixture,
   onClearAllData,
 }) => {
@@ -41,21 +39,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const shouldReduceMotion = useReducedMotion();
 
   const [config, setConfig] = useState<SchedulingRuleConfig>({ ...schedulingConfig });
-  const [templates, setTemplates] = useState<TelegramTemplate[]>([...telegramTemplates]);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   const handleSaveAll = (e: React.FormEvent) => {
     e.preventDefault();
     onSaveSchedulingConfig(config);
-    onSaveTelegramTemplates(templates);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 2500);
-  };
-
-  const handleUpdateTemplate = (index: number, content: string) => {
-    const updated = [...templates];
-    updated[index].content = content;
-    setTemplates(updated);
   };
 
   return (
@@ -341,45 +331,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* SECTION 5: TELEGRAM TEMPLATES */}
-        <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs space-y-4">
-          <div className="flex items-center gap-2.5 pb-3 border-b border-neutral-100">
-            <MessageSquare className="w-4 h-4 text-red-600" />
-            <div>
-              <h3 className="text-sm font-bold text-neutral-900">
-                {t.settings.telegramTemplatesTitle}
-              </h3>
-              <p className="text-xs text-neutral-500">
-                {t.settings.telegramVariablesDesc}{' '}
-                <code className="text-red-600 bg-neutral-100 px-1 py-0.5 rounded font-mono text-[10px]">
-                  &#123;nom_etudiant&#125;, &#123;lecon_manquee&#125;, &#123;jour_date&#125;, &#123;horaire&#125;, &#123;nom_professeur&#125;, &#123;lien_zoom&#125;
-                </code>
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            {templates.map((tmpl, idx) => (
-              <div key={tmpl.id} className="space-y-1.5 text-xs">
-                <label className="font-bold text-neutral-800 block">
-                  {tmpl.name}
-                </label>
-                <textarea
-                  rows={4}
-                  value={tmpl.content}
-                  onChange={(e) => handleUpdateTemplate(idx, e.target.value)}
-                  className="w-full p-3 border border-neutral-300 rounded-lg font-sans text-xs bg-neutral-50/50 focus:bg-white focus:outline-none focus:border-red-600"
-                />
-              </div>
-            ))}
-          </div>
-        </div>
-
         {/* Save Bar */}
         <div className="flex items-center justify-end gap-3 pt-2">
           <button
             type="submit"
-            className="flex items-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg text-xs transition shadow-sm cursor-pointer"
+            className="flex items-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs transition shadow-sm cursor-pointer"
           >
             <Save className="w-4 h-4" />
             <span>{t.settings.saveSettingsBtn}</span>

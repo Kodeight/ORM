@@ -1,5 +1,6 @@
 import { runSchedulingInvariantTests } from './src/services/schedulingEngine.test.ts';
 import { runAuthenticationSecurityTests } from './src/server/auth.test.ts';
+import { runTimetableTests } from './src/services/timetableParser.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -14,8 +15,14 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed;
+  console.log('\n--- Running ODAK Rattrapage Timetable Import & Validation Test Suite ---');
+  const timetableResults = runTimetableTests();
+  for (const log of timetableResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {
