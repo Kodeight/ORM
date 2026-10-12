@@ -7,6 +7,7 @@ import { runGeminiTests } from './src/server/geminiService.test.ts';
 import { runApiClientTests } from './src/services/apiClient.test.ts';
 import { runGoogleSheetsSecurityTests } from './src/server/googleSheets.test.ts';
 import { runTimetableCalendarTests, runTimetableCalendarIntegrationTests } from './src/services/timetableCalendar.test.ts';
+import { runPollBackoffTests } from './src/services/pollBackoff.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -65,8 +66,14 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed;
+  console.log('\n--- Running ODAK Polling Backoff Tests ---');
+  const backoffResults = await runPollBackoffTests();
+  for (const log of backoffResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

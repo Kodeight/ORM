@@ -29,38 +29,51 @@
   background: rgba(156, 163, 175, 0.6);
 }
 
-/* ODAK logo glow — strictly contained radial fade (sidebar header only).
-   A closest-side gradient fades to fully transparent INSIDE its own box,
-   so no glow can reach the session indicator, nav sections, or footer.
-   The header container keeps overflow-hidden + border-b as a second guard.
-   No box-shadow, no full-height gradients. */
-.odak-logo-glow-subtle {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: min(150px, 72%);
-  height: 64px;
-  border-radius: 9999px;
-  background: radial-gradient(
-    closest-side,
-    rgba(220, 38, 38, 0.13),
-    rgba(220, 38, 38, 0.04) 55%,
-    transparent 72%
-  );
-  pointer-events: none;
-  z-index: 0;
+/* Shared ODAK logo system — one contained glow definition for every logo.
+   Percent-based halo scales with each logo's rendered size. closest-side
+   falloff + overflow hidden guarantee the fade ends inside the wrap,
+   before any neighboring section. Layered to respect utility padding. */
+@layer components {
+  .odak-logo-wrap {
+    --odak-glow-red: 220, 38, 38;
+    --odak-glow-amber: 245, 158, 11;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 12px;
+  }
+
+  .odak-logo {
+    position: relative;
+    z-index: 10;
+    object-fit: contain;
+    object-position: center;
+    user-select: none;
+  }
+
+  .odak-logo-glow {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 78%;
+    height: 92%;
+    border-radius: 9999px;
+    background: radial-gradient(
+      closest-side,
+      rgba(var(--odak-glow-red), 0.14),
+      rgba(var(--odak-glow-amber), 0.05) 52%,
+      transparent 72%
+    );
+    pointer-events: none;
+    z-index: 0;
+  }
 }
 
-/* Legacy ambient glow (mobile drawer) — restrained */
-.odak-logo-ambient-glow {
-  position: absolute;
-  inset: -6px;
-  border-radius: 14px;
-  background: radial-gradient(circle at 35% 50%, rgba(220, 38, 38, 0.22), rgba(185, 28, 28, 0.08) 60%, transparent 80%);
-  pointer-events: none;
-  z-index: 0;
-}
+/* Removed legacy ambient/logo glows: the shared .odak-logo system above is
+   the single glow definition. No other glow styles may remain. */
 
 @media (prefers-reduced-motion: reduce) {
   .odak-sidebar,

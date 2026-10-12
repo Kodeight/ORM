@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { NavSection, Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { MobileNav } from './components/layout/MobileNav';
@@ -33,6 +33,8 @@ import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus } from './services/sessionService';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
+import { Logo } from './components/layout/Logo';
+import { shouldPausePolling } from './services/pollBackoff';
 import { useLanguage } from './i18n/LanguageContext';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -81,14 +83,31 @@ export default function App() {
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
-    await loadPersistedData();
+    const ok = await loadPersistedData();
     setIsRefreshing(false);
-    showToast('Données synchronisées avec succès.', 'info');
+    showToast(
+      ok ? 'Données synchronisées avec succès.' : 'Échec de la synchronisation. Réessayez.',
+      ok ? 'info' : 'error'
+    );
   };
+
+  // Polling failure backoff: after 3 consecutive load failures the 30s
+  // interval pauses (no backend/console flooding). Focus or manual refresh
+  // retries and resumes polling on success.
+  const aliveRef = useRef(true);
+  const loadFailuresRef = useRef(0);
+  const [pollPaused, setPollPaused] = useState(false);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   // Background polling every 30 seconds & window focus refresh for live dashboard updates
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || pollPaused) return;
     const interval = setInterval(() => {
       loadPersistedData();
     }, 30000);
@@ -102,7 +121,7 @@ export default function App() {
       clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [currentUser]);
+  }, [currentUser, pollPaused]);
 
   // 1. Initial Session Verification (Server-Side)
   useEffect(() => {
@@ -134,9 +153,12 @@ export default function App() {
   // Load real records from server persistence (Neon PostgreSQL first).
   // Never auto-switches the selected session: keeps the current selection
   // when still valid, else the server's activeSessionId when valid, else first.
-  const loadPersistedData = async () => {
+  // Returns true on success. Tracks consecutive failures for polling backoff
+  // and never updates state after disposal.
+  const loadPersistedData = async (): Promise<boolean> => {
     try {
       const data = await ApiClient.getAppData();
+      if (!aliveRef.current) return false;
       const rawSessions = data.schoolSessions || [];
       const enrichedSessions = enrichSessionsWithComputedStatus(rawSessions);
       setSchoolSessions(enrichedSessions);
@@ -154,10 +176,21 @@ export default function App() {
       setExceptions(data.exceptions || []);
       if (data.schedulingConfig) setSchedulingConfig(data.schedulingConfig);
       if (data.telegramTemplates) setTelegramTemplates(data.telegramTemplates);
+      loadFailuresRef.current = 0;
+      if (pollPaused) setPollPaused(false);
+      return true;
     } catch (err: any) {
+      if (!aliveRef.current) return false;
       if (err.message === 'UNAUTHORIZED') {
         setCurrentUser(null);
+        return false;
       }
+      loadFailuresRef.current += 1;
+      if (shouldPausePolling(loadFailuresRef.current) && !pollPaused) {
+        setPollPaused(true);
+        showToast('Synchronisation en pause après des échecs répétés. Actualisez manuellement.', 'error');
+      }
+      return false;
     }
   };
 
@@ -432,11 +465,7 @@ export default function App() {
   if (isVerifyingSession) {
     return (
       <div className="min-h-screen bg-neutral-950 flex flex-col justify-center items-center p-6 text-white select-none">
-        <img
-          src="/logo.png"
-          alt="ODAK AKADEMIE"
-          className="h-12 w-auto max-w-[200px] object-contain mb-4"
-        />
+        <Logo className="h-12 w-auto max-w-[200px]" wrapClassName="mb-4" />
         <div className="w-6 h-6 border-2 border-neutral-700 border-t-red-600 rounded-full animate-spin mb-3" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...

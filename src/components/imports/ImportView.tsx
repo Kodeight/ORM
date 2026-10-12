@@ -62,6 +62,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const [selectedSheetTab, setSelectedSheetTab] = useState('Form Responses 1');
   const [isSimulatingSync, setIsSimulatingSync] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncErrorCode, setSyncErrorCode] = useState<string | null>(null);
 
   const [importReport, setImportReport] = useState<{
     totalRead: number;
@@ -167,6 +168,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const handleInspectAndValidate = async () => {
     setIsSimulatingSync(true);
     setSyncError(null);
+    setSyncErrorCode(null);
     setHasCommitted(false);
 
     let targetSpreadsheetId = activeSession?.spreadsheetId;
@@ -197,6 +199,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
         setIsSimulatingSync(false);
+        // Keep backend and frontend errors distinguishable: error code chip + message.
+        setSyncErrorCode(typeof errorData.error === 'string' ? errorData.error : `HTTP_${res.status}`);
         setSyncError(
           errorData.message ||
             'Échec de la communication avec le tableur Google Sheets. Vérifiez les droits d\'accès du compte de service.'
@@ -485,6 +489,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             onClick={() => {
               setActiveTab('SHEETS');
               setSyncError(null);
+              setSyncErrorCode(null);
               setImportReport(null);
             }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
@@ -499,6 +504,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             onClick={() => {
               setActiveTab('CSV');
               setSyncError(null);
+              setSyncErrorCode(null);
               setImportReport(null);
             }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
@@ -516,8 +522,15 @@ export const ImportView: React.FC<ImportViewProps> = ({
       {syncError && (
         <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs flex items-start gap-2.5">
           <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
-            <p className="font-bold">Impossible de synchroniser les demandes</p>
+          <div className="space-y-1">
+            <p className="font-bold flex flex-wrap items-center gap-2">
+              <span>Impossible de synchroniser les demandes</span>
+              {syncErrorCode && (
+                <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-red-600 text-white">
+                  {syncErrorCode}
+                </span>
+              )}
+            </p>
             <p className="text-red-700 leading-relaxed">{syncError}</p>
           </div>
         </div>

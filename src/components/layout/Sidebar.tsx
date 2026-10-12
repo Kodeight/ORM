@@ -17,6 +17,7 @@ import {
 import { SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
+import { Logo } from './Logo';
 
 export type NavSection =
   | 'dashboard'
@@ -142,13 +143,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         collapsed ? 'w-[68px]' : 'w-64'
       }`}
     >
-      {/* Brand Header — centered logo, restrained localized glow */}
+      {/* Brand Header — shared Logo with contained glow */}
       <div className="relative px-3 py-4 border-b border-neutral-800/80 overflow-hidden flex flex-col items-center gap-1">
-        <div className="odak-logo-glow-subtle" aria-hidden="true" />
-        <img
-          src="/logo.png"
-          alt="ODAK AKADEMIE"
-          className={`relative z-10 object-contain object-center select-none transition-all duration-200 ${
+        <Logo
+          className={`object-center transition-all duration-200 ${
             collapsed ? 'h-9 w-auto max-w-[48px]' : 'h-12 w-auto max-w-[200px]'
           }`}
         />

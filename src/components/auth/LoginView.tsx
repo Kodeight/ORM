@@ -13,6 +13,7 @@ import {
 import { motion, useReducedMotion } from 'motion/react';
 import { ApiClient, AuthStatusResponse } from '../../services/apiClient';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { Logo } from '../layout/Logo';
 
 export interface AuthenticatedUser {
   name: string;
@@ -172,13 +173,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         variants={animVariants}
         className="w-full max-w-md bg-neutral-900/95 border border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10 backdrop-blur-md"
       >
-        {/* Brand Header — Official Favicon Icon */}
+        {/* Brand Header — shared logo treatment */}
         <div className="flex flex-col items-center text-center mb-6">
           <div className="relative mb-3">
-            <img
+            <Logo
               src="/favicon.png"
               alt="ODAK Rattrapage Manager"
-              className="h-14 w-14 sm:h-16 sm:w-16 object-contain relative z-10 drop-shadow-sm select-none"
+              className="h-14 w-14 sm:h-16 sm:w-16"
+              wrapClassName="rounded-2xl"
             />
           </div>
           <p className="text-xs text-neutral-400 font-medium">

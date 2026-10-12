@@ -18,6 +18,7 @@ import { SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
 import { PageContainer, PageSection } from './PageMotion';
+import { Logo } from './Logo';
 
 interface MorePageProps {
   currentSection: NavSection;
@@ -80,7 +81,7 @@ export const MorePage: React.FC<MorePageProps> = ({
     <PageContainer className="space-y-4 max-w-2xl mx-auto">
       {/* Session context */}
       <PageSection className="bg-neutral-900 rounded-2xl p-4 text-white flex items-center gap-3">
-        <img src="/logo.png" alt="ODAK AKADEMIE" className="h-8 w-auto object-contain" />
+        <Logo className="h-8 w-auto" />
         <div className="min-w-0">
           <p className="text-xs font-bold truncate">
             {activeSession ? `${t.common.session} : ${activeSession.shortCode}` : 'Aucune session active'}
