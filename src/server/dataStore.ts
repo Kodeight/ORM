@@ -29,6 +29,7 @@ import {
   INITIAL_TIMETABLE,
 } from '../services/mockData.ts';
 import { enrichSessionsWithComputedStatus } from '../services/sessionService.ts';
+import { isPlaceholderSpreadsheetId } from './googleSheets.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
 
 const DATA_FILE = path.resolve(process.cwd(), '.app-data.json');
@@ -115,14 +116,19 @@ function writeDiskData(merged: AppDataPayload): void {
 }
 
 function applyEnvMigrationAndStatus(data: AppDataPayload): AppDataPayload {
-  // Ensure September session has GOOGLE_SHEETS_SPREADSHEET_ID migrated if present in env
+  // Migrate GOOGLE_SHEETS_SPREADSHEET_ID into the September session only
+  // when it is a REAL spreadsheet ID. Placeholder/example values must never
+  // seed session configuration (they produce fake "Example Spreadsheet"
+  // connections and doomed imports).
   if (process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
     const envSheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID.trim();
-    for (const sess of data.schoolSessions) {
-      if (sess.id === 'sess-sept-2026' && !sess.spreadsheetId) {
-        sess.spreadsheetId = envSheetId;
-        sess.worksheetName = sess.worksheetName || 'Form Responses 1';
-        sess.connectionStatus = 'CONNECTED';
+    if (!isPlaceholderSpreadsheetId(envSheetId)) {
+      for (const sess of data.schoolSessions) {
+        if (sess.id === 'sess-sept-2026' && !sess.spreadsheetId) {
+          sess.spreadsheetId = envSheetId;
+          sess.worksheetName = sess.worksheetName || 'Form Responses 1';
+          sess.connectionStatus = 'CONNECTED';
+        }
       }
     }
   }

@@ -1,5 +1,6 @@
 import {
   READONLY_SHEETS_SCOPE,
+  GOOGLE_SAMPLE_SPREADSHEET_ID,
   getSheetsConfigurationState,
   testSheetsConnection,
   toA1SheetTitle,
@@ -7,6 +8,8 @@ import {
   classifySheetsError,
   extractSourceInfo,
   extractWorksheetTitles,
+  isPlaceholderSpreadsheetId,
+  assertRealSpreadsheetId,
   matchWorksheet,
   SheetsError,
 } from './googleSheets.ts';
@@ -174,6 +177,46 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
     if (buildWorksheetRange(input) !== expected) batteryOk = false;
   }
   assert(batteryOk, 'Ranges: arbitrary labels/titles build valid quoted A1 ranges');
+
+  // TEST 10: Placeholder/example spreadsheet IDs never reach Google.
+  assert(
+    isPlaceholderSpreadsheetId(GOOGLE_SAMPLE_SPREADSHEET_ID) === true,
+    'Placeholders: Google sample spreadsheet ID detected'
+  );
+  assert(
+    isPlaceholderSpreadsheetId('your_google_spreadsheet_id_here') === true &&
+      isPlaceholderSpreadsheetId('') === true &&
+      isPlaceholderSpreadsheetId('short') === true,
+    'Placeholders: template values, blanks, and short garbage detected'
+  );
+  assert(
+    isPlaceholderSpreadsheetId('a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2') === false &&
+      isPlaceholderSpreadsheetId('1ABCabc123-_XYZxyz78901234567890123456789012') === false,
+    'Placeholders: realistic 44-char IDs pass through'
+  );
+  try {
+    assertRealSpreadsheetId(GOOGLE_SAMPLE_SPREADSHEET_ID);
+    assert(false, 'Placeholders: sample ID throws');
+  } catch (err: any) {
+    assert(
+      err instanceof SheetsError && err.code === 'SHEETS_PLACEHOLDER_ID' && err.httpStatus === 400,
+      'Placeholders: sample ID throws actionable 400 before any Google call'
+    );
+  }
+
+  // TEST 11: Placeholder env ID counts as unconfigured (no fake connection).
+  const savedEnv = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
+  process.env.GOOGLE_SHEETS_SPREADSHEET_ID = GOOGLE_SAMPLE_SPREADSHEET_ID;
+  const placeholderState = getSheetsConfigurationState();
+  assert(
+    placeholderState.hasSpreadsheetId === false && placeholderState.isFullyConfigured === false,
+    'Placeholders: sample env ID reports unconfigured, never connected'
+  );
+  if (savedEnv === undefined) {
+    delete process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
+  } else {
+    process.env.GOOGLE_SHEETS_SPREADSHEET_ID = savedEnv;
+  }
 
   return { passed, failed, logs };
 }

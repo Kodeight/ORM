@@ -42,7 +42,8 @@
     align-items: center;
     justify-content: center;
     overflow: hidden;
-    border-radius: 12px;
+    border-radius: 14px;
+    padding: 6px;
   }
 
   .odak-logo {
@@ -53,18 +54,20 @@
     user-select: none;
   }
 
+  /* Visible but restrained halo: stronger core than v1 (screenshot showed
+     no perceptible glow), still fading to transparent inside its own box. */
   .odak-logo-glow {
     position: absolute;
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    width: 78%;
-    height: 92%;
+    width: 88%;
+    height: 98%;
     border-radius: 9999px;
     background: radial-gradient(
       closest-side,
-      rgba(var(--odak-glow-red), 0.14),
-      rgba(var(--odak-glow-amber), 0.05) 52%,
+      rgba(var(--odak-glow-red), 0.22),
+      rgba(var(--odak-glow-amber), 0.09) 52%,
       transparent 72%
     );
     pointer-events: none;

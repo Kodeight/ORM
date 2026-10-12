@@ -62,14 +62,14 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
   {
     let calls = 0;
     const out = await runSheetsImport(
-      { spreadsheetId: 'sheet-1', worksheetName: 'Réponses au formulaire 1', schoolSessionId: 'sess-a' },
+      { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: 'Réponses au formulaire 1', schoolSessionId: 'sess-a' },
       {
         fetchRows: async (id, name) => {
           calls += 1;
-          if (id !== 'sheet-1' || name !== 'Réponses au formulaire 1') throw new Error('wrong args');
+          if (id !== '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c' || name !== 'Réponses au formulaire 1') throw new Error('wrong args');
           return OK_ROWS;
         },
-        findSession: async () => ({ id: 'sess-a', spreadsheetId: 'sheet-1' }),
+        findSession: async () => ({ id: 'sess-a', spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c' }),
       }
     );
     check(
@@ -86,7 +86,7 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
   //    becomes SHEETS_INVALID_RANGE at google-fetch stage with a requestId.
   await expectSheetsError(
     'Unknown worksheet reproduces SHEETS_INVALID_RANGE with correlation ID',
-    { spreadsheetId: 'sheet-1', worksheetName: 'Demandes Sept26' },
+    { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: 'Demandes Sept26' },
     {
       fetchRows: async () => {
         throw { code: 400, message: 'Unable to parse range: Demandes Sept26' };
@@ -101,7 +101,7 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     let calls = 0;
     await expectSheetsError(
       'Blank worksheet fails validation without Google call',
-      { spreadsheetId: 'sheet-1', worksheetName: '   ' },
+      { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: '   ' },
       {
         fetchRows: async () => {
           calls += 1;
@@ -119,13 +119,13 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     let calls = 0;
     await expectSheetsError(
       'Session spreadsheet mismatch returns 409',
-      { spreadsheetId: 'sheet-OTHER', worksheetName: 'Réponses au formulaire 1', schoolSessionId: 'sess-a' },
+      { spreadsheetId: '9zY8xW7vU6tS5rR4qQ3pP2oO1nN0mM9lL8kK7jJ6iH5gF', worksheetName: 'Réponses au formulaire 1', schoolSessionId: 'sess-a' },
       {
         fetchRows: async () => {
           calls += 1;
           return OK_ROWS;
         },
-        findSession: async () => ({ id: 'sess-a', spreadsheetId: 'sheet-1' }),
+        findSession: async () => ({ id: 'sess-a', spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c' }),
       },
       'SHEETS_CONFIG_MISMATCH',
       'validation'
@@ -136,7 +136,7 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
   // 5. Unknown session → 404.
   await expectSheetsError(
     'Unknown session returns 404',
-    { spreadsheetId: 'sheet-1', worksheetName: 'X', schoolSessionId: 'sess-ghost' },
+    { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: 'X', schoolSessionId: 'sess-ghost' },
     {
       fetchRows: async () => OK_ROWS,
       findSession: async () => null,
@@ -148,7 +148,7 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
   // 6. Upstream permission errors keep their code with request context.
   await expectSheetsError(
     'Google 403 keeps code with requestId and stage',
-    { spreadsheetId: 'sheet-1', worksheetName: 'Réponses au formulaire 1' },
+    { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: 'Réponses au formulaire 1' },
     {
       fetchRows: async () => {
         throw { code: 403, message: 'The caller does not have permission' };
@@ -158,5 +158,24 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     'google-fetch'
   );
 
+  // 7. Placeholder spreadsheet ID fails in validation with zero Google calls.
+  {
+    let calls = 0;
+    await expectSheetsError(
+      'Sample spreadsheet ID rejected before Google call',
+      { spreadsheetId: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms', worksheetName: 'Class Data' },
+      {
+        fetchRows: async () => {
+          calls += 1;
+          return OK_ROWS;
+        },
+      },
+      'SHEETS_PLACEHOLDER_ID',
+      'validation'
+    );
+    check('Placeholder performs zero Google calls', calls === 0, `calls=${calls}`);
+  }
+
   return { passed, failed, logs };
 }
+

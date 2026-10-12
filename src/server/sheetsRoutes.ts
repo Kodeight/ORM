@@ -10,6 +10,7 @@
 import express from 'express';
 import {
   SheetsError,
+  assertRealSpreadsheetId,
   buildWorksheetRange,
   classifySheetsError,
   extractSourceInfo,
@@ -179,10 +180,19 @@ export async function runSheetsImport(
   if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
     throw failImport('MISSING_SPREADSHEET_ID', 'ID du tableur Google requis.', 400, requestId, 'validation');
   }
+  // Reject placeholder/example IDs before any Google call (zero network).
+  let sheetId: string;
+  try {
+    sheetId = assertRealSpreadsheetId(spreadsheetId);
+  } catch (err: any) {
+    const classified = err instanceof SheetsError ? err : classifySheetsError(err);
+    classified.requestId = requestId;
+    classified.stage = 'validation';
+    throw classified;
+  }
   if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
     throw failImport('MISSING_WORKSHEET', 'Nom de l’onglet requis.', 400, requestId, 'validation');
   }
-  const sheetId = spreadsheetId.trim();
   const sheetName = worksheetName.trim();
 
   // Session cross-check: the requested spreadsheet must match the session's

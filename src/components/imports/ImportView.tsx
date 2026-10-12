@@ -158,7 +158,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
       setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
       loadDiscoveredTabs(activeSession.spreadsheetId);
     } else {
-      setSheetUrl('https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit');
+      // Never prefill Google's sample spreadsheet: importing it produces a
+      // fake "Example Spreadsheet" connection and doomed imports. The admin
+      // configures the real ID in Sessions scolaires (or pastes a URL below).
+      setSheetUrl('');
       setDiscoveredTabs([]);
     }
     if (activeSession?.worksheetName) {
@@ -651,9 +654,17 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   </span>
                 </div>
                 <p className="text-neutral-500 leading-relaxed text-[11px]">{serverStatus.message}</p>
-                {serverStatus.spreadsheetTitle && (
+                {(serverStatus.spreadsheetId || serverStatus.spreadsheetTitle) && (
                   <p className="text-neutral-500 leading-relaxed text-[11px]">
-                    Tableur : <span className="font-semibold text-neutral-700">{serverStatus.spreadsheetTitle}</span>
+                    Tableur interrogé :{' '}
+                    <span className="font-semibold text-neutral-700">
+                      {serverStatus.spreadsheetTitle || 'sans titre'}
+                    </span>{' '}
+                    {serverStatus.spreadsheetId && (
+                      <code className="font-mono text-[10px] bg-neutral-100 px-1 py-px rounded">
+                        {serverStatus.spreadsheetId}
+                      </code>
+                    )}
                     {serverStatus.worksheets && serverStatus.worksheets.length > 0 && (
                       <> — onglets : {serverStatus.worksheets.join(', ')}</>
                     )}

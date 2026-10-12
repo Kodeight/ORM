@@ -227,6 +227,16 @@ export async function probeSpreadsheet(
       message: 'No Google Spreadsheet ID provided or configured.',
     };
   }
+  if (isPlaceholderSpreadsheetId(spreadsheetId)) {
+    return {
+      ...base,
+      configured: true,
+      connected: false,
+      status: 'NOT_CONFIGURED',
+      message: 'L’ID configuré est un ID d’exemple Google (« Example Spreadsheet »), pas le tableur de la session. Configurez le véritable ID dans la session scolaire.',
+      errorCode: 'SHEETS_PLACEHOLDER_ID',
+    };
+  }
 
   try {
     const sheets = getSheetsClient();
@@ -282,10 +292,8 @@ export async function probeSpreadsheet(
 export async function listWorksheets(
   spreadsheetId: string
 ): Promise<{ spreadsheetId: string; title: string | null; worksheets: string[] }> {
-  const id = (spreadsheetId || '').trim();
-  if (!id) {
-    throw new SheetsError('MISSING_SPREADSHEET_ID', 'ID du tableur Google requis.', 400);
-  }
+  // Placeholder IDs fail fast with an actionable error — never probed.
+  const id = assertRealSpreadsheetId(spreadsheetId);
   try {
     const sheets = getSheetsClient();
     const response = await sheets.spreadsheets.get({
@@ -297,6 +305,46 @@ export async function listWorksheets(
   } catch (err) {
     throw classifySheetsError(err);
   }
+}
+
+/** Google's public sample spreadsheet — never a real school source. */
+export const GOOGLE_SAMPLE_SPREADSHEET_ID = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+
+/**
+ * Detects placeholder/example spreadsheet IDs that can never hold school
+ * data (Google sample doc, template values, obvious non-IDs). Real IDs are
+ * 44-character opaque strings; anything far shorter or matching a known
+ * placeholder is rejected before any Google API call.
+ */
+export function isPlaceholderSpreadsheetId(id: unknown): boolean {
+  if (typeof id !== 'string') return true;
+  const trimmed = id.trim();
+  if (!trimmed) return true;
+  if (trimmed === GOOGLE_SAMPLE_SPREADSHEET_ID) return true;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('your_google_spreadsheet_id') ||
+    lower.includes('example') ||
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('xxx')
+  ) {
+    return true;
+  }
+  if (trimmed.length < 15 || /[\s/]/.test(trimmed)) return true;
+  return false;
+}
+
+export function assertRealSpreadsheetId(id: unknown): string {
+  const trimmed = typeof id === 'string' ? id.trim() : '';
+  if (isPlaceholderSpreadsheetId(trimmed)) {
+    throw new SheetsError(
+      'SHEETS_PLACEHOLDER_ID',
+      'L’ID configuré est un ID d’exemple ou d’espace réservé, pas le tableur de la session. Configurez le véritable ID du tableur Google de la session.',
+      400
+    );
+  }
+  return trimmed;
 }
 
 /**
@@ -312,7 +360,7 @@ export function getSheetsConfigurationState(): {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim();
   const key = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?.trim();
 
-  const hasSpreadsheetId = Boolean(spreadsheetId && spreadsheetId !== 'your_google_spreadsheet_id_here');
+  const hasSpreadsheetId = Boolean(spreadsheetId && !isPlaceholderSpreadsheetId(spreadsheetId));
   const hasServiceAccountEmail = Boolean(email && email !== 'your-service-account@your-project.iam.gserviceaccount.com');
   const hasPrivateKey = Boolean(key && key.includes('PRIVATE KEY'));
 
