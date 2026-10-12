@@ -10,6 +10,7 @@
 import express from 'express';
 import {
   classifySheetsError,
+  extractSourceInfo,
   fetchSheetRowsWithColors,
   listWorksheets,
   probeSpreadsheet,
@@ -113,8 +114,9 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         return res.status(400).json({ error: 'MISSING_WORKSHEET', message: 'Nom de l’onglet requis.' });
       }
       const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), worksheetName.trim());
-      console.log(`[api:${opId}] import fetch ok (${result.rows.length} rows)`);
-      res.json({ success: true, rows: result.rows });
+      const source = extractSourceInfo(result.rows, result.sheetTitle);
+      console.log(`[api:${opId}] import fetch ok (${result.rows.length} rows from "${result.sheetTitle}")`);
+      res.json({ success: true, rows: result.rows, source });
     } catch (err: any) {
       const classified = classifySheetsError(err);
       console.warn(`[api:${opId}] import fetch failed: ${classified.code}`);

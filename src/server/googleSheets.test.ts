@@ -5,6 +5,7 @@ import {
   toA1SheetTitle,
   buildWorksheetRange,
   classifySheetsError,
+  extractSourceInfo,
   extractWorksheetTitles,
   matchWorksheet,
   SheetsError,
@@ -136,6 +137,25 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
     'Discovery: unknown tab reports missing without invented suggestions'
   );
   assert(matchWorksheet(tabs, '   ').found === false, 'Discovery: blank worksheet name never matches');
+
+  // TEST 8: Import read receipt (tab actually retrieved + headers)
+  const srcRows = [
+    { rowNumber: 1, values: ['Horodateur', 'Nom', 'Tél'] },
+    { rowNumber: 2, values: ['2026-10-01', 'Amina', '0555'] },
+  ];
+  const src = extractSourceInfo(srcRows, 'Demandes Sept26');
+  assert(
+    src.sheetTitle === 'Demandes Sept26' &&
+      src.headers.join('|') === 'Horodateur|Nom|Tél' &&
+      src.totalRows === 2 &&
+      src.dataRows === 1,
+    'Import receipt: tab title, headers, and row counts extracted'
+  );
+  const emptySrc = extractSourceInfo([], 'Vide');
+  assert(
+    emptySrc.headers.length === 0 && emptySrc.totalRows === 0 && emptySrc.dataRows === 0,
+    'Import receipt: empty tab yields empty headers, never throws'
+  );
 
   return { passed, failed, logs };
 }

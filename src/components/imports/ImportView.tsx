@@ -70,6 +70,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
     existingCount: number;
     updatedCount: number;
     flaggedExceptions: number;
+    sourceSheetTitle: string | null;
+    sourceHeaders: string[];
     rows: (ImportPreviewRow & {
       horodateur?: string;
       importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED';
@@ -215,10 +217,18 @@ export const ImportView: React.FC<ImportViewProps> = ({
         isTreated: boolean;
         sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
       }> = data.rows || [];
+      // Authoritative read receipt: which tab was actually retrieved.
+      const sourceTitle: string | null =
+        data.source && typeof data.source.sheetTitle === 'string' ? data.source.sheetTitle : null;
+      const headerValues: string[] = apiRows.length > 0 ? [...(apiRows[0].values || [])] : [];
 
       if (apiRows.length === 0) {
         setIsSimulatingSync(false);
-        setSyncError('Le tableur a répondu avec succès mais l\'onglet sélectionné est vide.');
+        setSyncError(
+          sourceTitle
+            ? `Le tableur a répondu avec succès mais l’onglet « ${sourceTitle} » est vide.`
+            : 'Le tableur a répondu avec succès mais l\'onglet sélectionné est vide.'
+        );
         return;
       }
 
@@ -281,6 +291,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
         existingCount,
         updatedCount,
         flaggedExceptions,
+        sourceSheetTitle: sourceTitle,
+        sourceHeaders: headerValues,
         rows: previewRows,
       });
 
@@ -348,6 +360,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
         existingCount: 0,
         updatedCount: 0,
         flaggedExceptions,
+        sourceSheetTitle: null,
+        sourceHeaders: [],
         rows: rowsData,
       });
 
@@ -674,6 +688,21 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
               {importReport ? (
                 <div className="mt-4 space-y-3">
+                  {/* Read receipt: proves which tab + headers were retrieved */}
+                  {(importReport.sourceSheetTitle || importReport.sourceHeaders.length > 0) && (
+                    <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-600 space-y-1">
+                      {importReport.sourceSheetTitle && (
+                        <p>
+                          Onglet lu : <span className="font-bold text-neutral-900">{importReport.sourceSheetTitle}</span>
+                        </p>
+                      )}
+                      {importReport.sourceHeaders.length > 0 && (
+                        <p className="leading-relaxed">
+                          En-têtes : <span className="font-mono">{importReport.sourceHeaders.join(' · ')}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <div className="overflow-x-auto max-h-96">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-neutral-50 text-neutral-600 font-bold border-b border-neutral-200 sticky top-0">

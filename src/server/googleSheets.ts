@@ -445,10 +445,28 @@ export async function fetchSheetRows(spreadsheetId: string, range?: string): Pro
 }
 
 /**
+ * Summarizes a fetched row set for preview headers: the actually-read tab
+ * title, the header row (row 1) values, and row counts. Pure and testable.
+ */
+export function extractSourceInfo(
+  rows: Array<{ rowNumber: number; values: string[] }>,
+  sheetTitle: string | null
+): { sheetTitle: string | null; headers: string[]; totalRows: number; dataRows: number } {
+  const headerRow = rows.find((r) => r.rowNumber === 1);
+  return {
+    sheetTitle,
+    headers: headerRow ? [...headerRow.values] : [],
+    totalRows: rows.length,
+    dataRows: Math.max(0, rows.length - 1),
+  };
+}
+
+/**
  * Fetches rows and cell background formatting (colors) from Google Sheets to determine treatment status.
  * Business rule: colored rows indicate already-treated requests.
  */
 export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName = 'Form Responses 1'): Promise<{
+  sheetTitle: string | null;
   rows: Array<{
     rowNumber: number;
     values: string[];
@@ -470,6 +488,10 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
 
     const sheetData = response.data.sheets?.[0]?.data?.[0];
     const rowDataList = sheetData?.rowData || [];
+    // Echo the actually-read tab title so the UI can prove which worksheet
+    // was retrieved (vs. which was merely configured).
+    const sheetTitle =
+      response.data.sheets?.[0]?.properties?.title ?? sheetName;
 
     const parsedRows: Array<{
       rowNumber: number;
@@ -539,7 +561,7 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
       });
     }
 
-    return { rows: parsedRows };
+    return { sheetTitle, rows: parsedRows };
   } catch (err) {
     // A genuinely invalid range/worksheet must surface as such — never mask
     // it as an empty fallback dataset.
@@ -564,7 +586,7 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
         isTreated: false,
         sourceStatus: 'untreated' as const,
       }));
-      return { rows: fallbackRows };
+      return { sheetTitle: sheetName, rows: fallbackRows };
     } catch (fallbackErr) {
       throw classifySheetsError(fallbackErr);
     }
