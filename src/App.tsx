@@ -587,6 +587,11 @@ export default function App() {
                   syncToServer({ timetable: newTimetable });
                   showToast('Emploi du temps mis à jour avec succès.');
                 }}
+                onUpdateLesson={(updated) => {
+                  // Server already persisted (transactional endpoint) — merge only.
+                  setTimetable((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+                  showToast('Séance mise à jour avec succès.');
+                }}
               />
             )}
 

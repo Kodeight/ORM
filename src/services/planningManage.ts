@@ -1,0 +1,520 @@
+/**
+ * @file planningManage.ts
+ * Pure planning-management logic shared by client and server: filtering,
+ * lesson-patch validation, transactional lesson updates (optimistic
+ * concurrency), and import merge/replace reconciliation.
+ *
+ * No secrets, no network, no database access. Server routes wrap the pure
+ * core (`applyLessonUpdateToState`) with load/save; the UI uses the same
+ * validation so client and server never disagree.
+ */
+import {
+  AuditEvent,
+  TimetableSlot,
+} from '../types/index.ts';
+import {
+  calculateDefaultEndTime,
+  getDayInfoFromDate,
+  isValidDateString,
+  isValidTimeString,
+  formatTime24h,
+} from './timetableParser.ts';
+
+// ---------------------------------------------------------------------------
+// Filtering (search across levels/groups within explicit scope)
+// ---------------------------------------------------------------------------
+
+export interface PlanningFilter {
+  schoolSessionId?: string;
+  level?: string; // 'ALL' | 'A1' | 'A2' | 'B1' | 'B2'
+  group?: string; // 'ALL' | group name
+  teacher?: string; // 'ALL' | teacher name
+  dateFrom?: string; // ISO inclusive
+  dateTo?: string; // ISO inclusive
+  changedOnly?: boolean;
+  query?: string; // partial text across title/teacher/group/level/date/time
+}
+
+/** True when the lesson counts as changed/rescheduled by stored evidence. */
+export function isChangedLesson(slot: TimetableSlot): boolean {
+  return Boolean(slot.effectiveTimeChange || slot.manualEdit);
+}
+
+export function lessonMatchesQuery(slot: TimetableSlot, query: string): boolean {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    slot.lessonTitle || '',
+    slot.teacherName || '',
+    slot.groupName || '',
+    slot.groupId || '',
+    slot.level || '',
+    slot.date || '',
+    slot.dayName || '',
+    slot.startTime || '',
+    slot.endTime || '',
+    slot.category || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return q
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((token) => haystack.includes(token));
+}
+
+export function filterPlanningLessons(slots: TimetableSlot[], f: PlanningFilter): TimetableSlot[] {
+  return slots.filter((slot) => {
+    if (f.schoolSessionId && slot.schoolSessionId !== f.schoolSessionId) return false;
+    if (f.level && f.level !== 'ALL' && !(slot.level || '').toUpperCase().startsWith(f.level.toUpperCase())) {
+      return false;
+    }
+    if (f.group && f.group !== 'ALL' && slot.groupName !== f.group) return false;
+    if (f.teacher && f.teacher !== 'ALL' && slot.teacherName !== f.teacher) return false;
+    if (f.dateFrom && (!slot.date || slot.date < f.dateFrom)) return false;
+    if (f.dateTo && (!slot.date || slot.date > f.dateTo)) return false;
+    if (f.changedOnly && !isChangedLesson(slot)) return false;
+    if (!lessonMatchesQuery(slot, f.query || '')) return false;
+    return true;
+  });
+}
+
+/** Distinct teacher names in scope, sorted — never hardcoded. */
+export function distinctTeachers(slots: TimetableSlot[]): string[] {
+  const set = new Set<string>();
+  for (const s of slots) {
+    if (s.teacherName && s.teacherName !== 'Non assigné') set.add(s.teacherName);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'fr'));
+}
+
+/** Distinct group names in scope, sorted. */
+export function distinctGroups(slots: TimetableSlot[]): string[] {
+  const set = new Set<string>();
+  for (const s of slots) {
+    if (s.groupName) set.add(s.groupName);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'fr'));
+}
+
+// ---------------------------------------------------------------------------
+// Patch validation
+// ---------------------------------------------------------------------------
+
+export type EditableLessonField =
+  | 'date'
+  | 'startTime'
+  | 'endTime'
+  | 'teacherName'
+  | 'lessonTitle'
+  | 'category';
+
+export type LessonPatch = Partial<Record<EditableLessonField, string>>;
+
+const PROTECTED_FIELDS = ['id', 'schoolSessionId', 'level', 'groupId', 'groupName'] as const;
+
+export function validateLessonPatch(patch: Record<string, unknown>): { errors: string[]; patch: LessonPatch } {
+  const errors: string[] = [];
+
+  for (const field of PROTECTED_FIELDS) {
+    if (patch[field] !== undefined) {
+      errors.push(`Le champ "${field}" ne peut pas être modifié (intégrité session/niveau/groupe).`);
+    }
+  }
+
+  const clean: LessonPatch = {};
+  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
+  if (patch.date !== undefined) {
+    const d = str(patch.date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      errors.push('Date invalide. Format attendu : AAAA-MM-JJ.');
+    } else {
+      clean.date = d;
+    }
+  }
+  if (patch.startTime !== undefined) {
+    const t = str(patch.startTime);
+    if (!isValidTimeString(t)) errors.push('Heure de début invalide. Format attendu : HH:MM (24h).');
+    else clean.startTime = formatTime24h(t);
+  }
+  if (patch.endTime !== undefined) {
+    const t = str(patch.endTime);
+    if (!isValidTimeString(t)) errors.push('Heure de fin invalide. Format attendu : HH:MM (24h).');
+    else clean.endTime = formatTime24h(t);
+  }
+  if (patch.teacherName !== undefined) {
+    const name = str(patch.teacherName);
+    if (!name) errors.push('Le nom de l’enseignant ne peut pas être vide.');
+    else if (name.length > 120) errors.push('Nom d’enseignant trop long (120 caractères max).');
+    else clean.teacherName = name;
+  }
+  if (patch.lessonTitle !== undefined) {
+    const title = str(patch.lessonTitle);
+    if (!title) errors.push('L’intitulé de la leçon ne peut pas être vide.');
+    else if (title.length > 200) errors.push('Intitulé trop long (200 caractères max).');
+    else clean.lessonTitle = title;
+  }
+  if (patch.category !== undefined) {
+    const cat = str(patch.category);
+    if (!cat) errors.push('La catégorie ne peut pas être vide.');
+    else if (cat.length > 60) errors.push('Catégorie trop longue (60 caractères max).');
+    else clean.category = cat;
+  }
+
+  if (Object.keys(clean).length === 0 && errors.length === 0) {
+    errors.push('Aucune modification fournie.');
+  }
+
+  // End time must be strictly after start time when both are known.
+  const start = clean.startTime;
+  const end = clean.endTime;
+  if (start && end && end <= start) {
+    errors.push('L’heure de fin doit être postérieure à l’heure de début.');
+  }
+
+  return { errors, patch: clean };
+}
+
+// ---------------------------------------------------------------------------
+// Transactional update core (optimistic concurrency, history, no IO)
+// ---------------------------------------------------------------------------
+
+export class LessonUpdateError extends Error {
+  code:
+    | 'LESSON_NOT_FOUND'
+    | 'SESSION_MISMATCH'
+    | 'INVALID_PATCH'
+    | 'INVALID_TIME_RANGE'
+    | 'STALE_CONFLICT';
+  current?: TimetableSlot;
+  constructor(
+    code: LessonUpdateError['code'],
+    message: string,
+    current?: TimetableSlot
+  ) {
+    super(message);
+    this.code = code;
+    this.current = current;
+  }
+}
+
+export interface LessonUpdateInput {
+  lessonId: string;
+  schoolSessionId: string;
+  baseUpdatedAt?: string;
+  patch: Record<string, unknown>;
+  performedBy: string;
+  nowIso?: string;
+}
+
+function teacherIdFor(name: string): string {
+  if (!name) return 't-unassigned';
+  return `t-${name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
+}
+
+function summarizeChanges(before: TimetableSlot, after: TimetableSlot): string {
+  const parts: string[] = [];
+  const fields: Array<[string, string | undefined, string | undefined]> = [
+    ['date', before.date, after.date],
+    ['début', before.startTime, after.startTime],
+    ['fin', before.endTime, after.endTime],
+    ['enseignant', before.teacherName, after.teacherName],
+    ['intitulé', before.lessonTitle, after.lessonTitle],
+    ['catégorie', before.category, after.category],
+  ];
+  for (const [label, b, a] of fields) {
+    if ((b || '') !== (a || '')) parts.push(`${label} : ${b || '—'} → ${a || '—'}`);
+  }
+  return parts.join(' ; ') || 'sans changement détecté';
+}
+
+/**
+ * Applies a validated patch to one lesson inside a timetable array.
+ * Pure: returns a new array + the updated lesson, or throws LessonUpdateError.
+ * - Identity/session/level/group fields are immutable.
+ * - Stale baseUpdatedAt triggers STALE_CONFLICT with the current record.
+ * - Shared-schedule expansions are independent records: only the addressed
+ *   lesson changes; siblings sharing a label are untouched.
+ */
+export function applyLessonUpdateToState(
+  timetable: TimetableSlot[],
+  input: LessonUpdateInput
+): { timetable: TimetableSlot[]; lesson: TimetableSlot } {
+  const current = timetable.find((s) => s.id === input.lessonId);
+  if (!current) {
+    throw new LessonUpdateError('LESSON_NOT_FOUND', 'Leçon introuvable.');
+  }
+  if (current.schoolSessionId !== input.schoolSessionId) {
+    throw new LessonUpdateError(
+      'SESSION_MISMATCH',
+      'Cette leçon n’appartient pas à la session sélectionnée.'
+    );
+  }
+
+  const { errors, patch } = validateLessonPatch(input.patch);
+  if (errors.length > 0) {
+    throw new LessonUpdateError('INVALID_PATCH', errors[0]);
+  }
+
+  if (
+    input.baseUpdatedAt !== undefined &&
+    current.updatedAt &&
+    input.baseUpdatedAt !== current.updatedAt
+  ) {
+    throw new LessonUpdateError(
+      'STALE_CONFLICT',
+      'Cette leçon a été modifiée entre-temps. Rechargez ses valeurs actuelles avant de réessayer.',
+      current
+    );
+  }
+
+  const nextStart = patch.startTime ?? current.startTime;
+  // Changing the start without an explicit end re-derives the default duration.
+  const nextEnd =
+    patch.endTime ?? (patch.startTime ? calculateDefaultEndTime(nextStart) : current.endTime);
+  if (nextStart && nextEnd && nextEnd <= nextStart) {
+    throw new LessonUpdateError(
+      'INVALID_TIME_RANGE',
+      'L’heure de fin doit être postérieure à l’heure de début.'
+    );
+  }
+
+  const nextDate = patch.date ?? current.date ?? '';
+  const { dayOfWeek, dayName } = nextDate
+    ? getDayInfoFromDate(nextDate)
+    : { dayOfWeek: current.dayOfWeek, dayName: current.dayName };
+
+  const nextTeacher = patch.teacherName ?? current.teacherName;
+  const nextTitle = patch.lessonTitle ?? current.lessonTitle ?? '';
+  const numMatch = nextTitle.match(/(\d+)/);
+
+  let status = current.status || 'VALID';
+  let reviewWarning = current.reviewWarning;
+  if (!nextStart) {
+    status = 'NEEDS_REVIEW';
+    reviewWarning = 'Horaire de début non renseigné.';
+  } else if (!nextTeacher || nextTeacher === 'Non assigné') {
+    status = 'NEEDS_REVIEW';
+    reviewWarning = 'Enseignant non désigné.';
+  } else if (status !== 'NEEDS_REVIEW') {
+    status = 'VALID';
+    reviewWarning = undefined;
+  }
+  // A sticky NEEDS_REVIEW (e.g. impossible source date) survives edits that
+  // do not resolve it; only a clean record validates.
+
+  const nowIso = input.nowIso || new Date().toISOString();
+  const updated: TimetableSlot = {
+    ...current,
+    date: nextDate,
+    dayOfWeek,
+    dayName,
+    startTime: nextStart,
+    endTime: nextEnd,
+    teacherName: nextTeacher || 'Non assigné',
+    teacherId: teacherIdFor(nextTeacher),
+    lessonTitle: nextTitle,
+    lessonNumber: numMatch ? parseInt(numMatch[1], 10) : current.lessonNumber,
+    category: patch.category ?? current.category,
+    status,
+    reviewWarning,
+    manualEdit: true,
+    updatedAt: nowIso,
+    updatedBy: input.performedBy,
+  };
+
+  const event: AuditEvent = {
+    id: `aud-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`,
+    timestamp: nowIso,
+    action: 'LESSON_EDITED',
+    performedBy: input.performedBy,
+    details: summarizeChanges(current, updated),
+  };
+  updated.history = [event, ...(current.history || [])].slice(0, 20);
+
+  return {
+    timetable: timetable.map((s) => (s.id === current.id ? updated : s)),
+    lesson: updated,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Import reconciliation (merge updates in place, replace stays scoped)
+// ---------------------------------------------------------------------------
+
+/** Exact identity key used to deduplicate repeated imports. */
+export function lessonIdentityKey(s: {
+  schoolSessionId: string;
+  groupName: string;
+  date?: string;
+  dayOfWeek: number | string;
+  startTime: string;
+}): string {
+  return `${s.schoolSessionId}|${(s.groupName || '').toUpperCase()}|${s.date || s.dayOfWeek}|${s.startTime}`;
+}
+
+/** Reschedule-match key: same lesson moved to another time/teacher. */
+function rescheduleMatchKey(s: {
+  schoolSessionId: string;
+  groupName: string;
+  date?: string;
+  lessonTitle?: string;
+}): string {
+  return `${s.schoolSessionId}|${(s.groupName || '').toUpperCase()}|${s.date || ''}|${(s.lessonTitle || '').trim().toLowerCase()}`;
+}
+
+export interface MergeResult {
+  merged: TimetableSlot[];
+  added: number;
+  updated: number;
+  skippedDuplicates: number;
+  skippedManual: number;
+}
+
+/**
+ * Merges imported lessons into existing planning without duplicates:
+ * - Exact identity match + identical content → skipped duplicate.
+ * - Exact identity match + changed content → updated in place (id, history
+ *   preserved; manual edits append a merge event, never overwritten blindly).
+ * - Same lesson (group+date+title) at a new time/teacher → reschedule update.
+ * - Manually edited lessons are NEVER overwritten by an import (counted).
+ * - Otherwise → appended as new.
+ */
+export function mergePlanningLessons(
+  existing: TimetableSlot[],
+  incoming: TimetableSlot[],
+  nowIso?: string
+): MergeResult {
+  const now = nowIso || new Date().toISOString();
+  const byIdentity = new Map<string, TimetableSlot>();
+  for (const s of existing) byIdentity.set(lessonIdentityKey(s), s);
+  const byReschedule = new Map<string, TimetableSlot[]>();
+  for (const s of existing) {
+    const k = rescheduleMatchKey(s);
+    const arr = byReschedule.get(k) || [];
+    arr.push(s);
+    byReschedule.set(k, arr);
+  }
+
+  let added = 0;
+  let updated = 0;
+  let skippedDuplicates = 0;
+  let skippedManual = 0;
+  const merged = [...existing];
+  const indexById = new Map(merged.map((s, i) => [s.id, i] as const));
+
+  const sameContent = (a: TimetableSlot, b: TimetableSlot): boolean =>
+    (a.date || '') === (b.date || '') &&
+    a.startTime === b.startTime &&
+    a.endTime === b.endTime &&
+    (a.teacherName || '') === (b.teacherName || '') &&
+    (a.lessonTitle || '') === (b.lessonTitle || '') &&
+    (a.category || '') === (b.category || '');
+
+  const applyImportUpdate = (prev: TimetableSlot, next: TimetableSlot): TimetableSlot => {
+    if (prev.manualEdit) {
+      skippedManual += 1;
+      return prev;
+    }
+    updated += 1;
+    const refreshed: TimetableSlot = {
+      ...prev,
+      date: next.date,
+      dayOfWeek: next.dayOfWeek,
+      dayName: next.dayName,
+      startTime: next.startTime,
+      endTime: next.endTime,
+      teacherId: next.teacherId,
+      teacherName: next.teacherName,
+      lessonTitle: next.lessonTitle,
+      lessonNumber: next.lessonNumber,
+      category: next.category,
+      groupId: next.groupId,
+      status: next.status,
+      reviewWarning: next.reviewWarning,
+      effectiveTimeChange: next.effectiveTimeChange,
+      sharedGroupLabel: next.sharedGroupLabel,
+      updatedAt: now,
+      updatedBy: 'import',
+    };
+    const event: AuditEvent = {
+      id: `aud-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`,
+      timestamp: now,
+      action: 'IMPORT_MERGED',
+      performedBy: 'import',
+      details: summarizeChanges(prev, refreshed),
+    };
+    refreshed.history = [event, ...(prev.history || [])].slice(0, 20);
+    return refreshed;
+  };
+
+  for (const lesson of incoming) {
+    const exact = byIdentity.get(lessonIdentityKey(lesson));
+    if (exact) {
+      if (sameContent(exact, lesson)) {
+        skippedDuplicates += 1;
+      } else {
+        const next = applyImportUpdate(exact, lesson);
+        merged[indexById.get(exact.id)!] = next;
+        byIdentity.set(lessonIdentityKey(lesson), next);
+      }
+      continue;
+    }
+    const live = (byReschedule.get(rescheduleMatchKey(lesson)) || []).filter((s) => {
+      const cur = merged[indexById.get(s.id)!];
+      return cur && lessonIdentityKey(cur) !== lessonIdentityKey(lesson);
+    });
+    if (live.length === 1) {
+      const next = applyImportUpdate(live[0], lesson);
+      merged[indexById.get(live[0].id)!] = next;
+      byIdentity.set(lessonIdentityKey(lesson), next);
+      continue;
+    }
+    merged.push(lesson);
+    indexById.set(lesson.id, merged.length - 1);
+    byIdentity.set(lessonIdentityKey(lesson), lesson);
+    added += 1;
+  }
+
+  return { merged, added, updated, skippedDuplicates, skippedManual };
+}
+
+export interface ReplaceResult {
+  merged: TimetableSlot[];
+  replaced: number;
+  manualEditsLost: number;
+}
+
+/** Scoped replacement: only the selected level in the selected session. */
+export function replacePlanningLessons(
+  existing: TimetableSlot[],
+  incoming: TimetableSlot[],
+  sessionId: string,
+  level: string
+): ReplaceResult {
+  const prefix = (level || '').toUpperCase();
+  const inScope = (s: TimetableSlot) =>
+    s.schoolSessionId === sessionId && (s.level || '').toUpperCase().startsWith(prefix);
+  const replaced = existing.filter(inScope);
+  return {
+    merged: [...existing.filter((s) => !inScope(s)), ...incoming],
+    replaced: replaced.length,
+    manualEditsLost: replaced.filter((s) => s.manualEdit).length,
+  };
+}
+
+/** Manual edits inside one level+session (warn before REPLACE). */
+export function countManualEdits(
+  timetable: TimetableSlot[],
+  sessionId: string,
+  level: string
+): number {
+  const prefix = (level || '').toUpperCase();
+  return timetable.filter(
+    (s) =>
+      s.schoolSessionId === sessionId &&
+      (s.level || '').toUpperCase().startsWith(prefix) &&
+      s.manualEdit
+  ).length;
+}

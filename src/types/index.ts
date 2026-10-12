@@ -89,6 +89,12 @@ export interface TimetableSlot {
     effectiveDate: string;
     newTime: string;
   };
+  // Manual edit tracking (set only by the lesson-update API, never by imports)
+  manualEdit?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+  /** Bounded per-lesson change history (latest first). */
+  history?: AuditEvent[];
 }
 
 export type TimetableLesson = TimetableSlot;

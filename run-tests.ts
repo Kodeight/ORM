@@ -11,6 +11,7 @@ import { runPollBackoffTests } from './src/services/pollBackoff.test.ts';
 import { runLogoAuditTests } from './src/services/logoAudit.test.ts';
 import { runMobileLayoutTests } from './src/services/mobileLayout.test.ts';
 import { runSheetsRoutesTests } from './src/server/sheetsRoutes.test.ts';
+import { runPlanningManageTests } from './src/services/planningManage.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -93,8 +94,14 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed;
+  console.log('\n--- Running ODAK Planning Management Tests ---');
+  const planningResults = runPlanningManageTests();
+  for (const log of planningResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + planningResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + planningResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

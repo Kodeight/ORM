@@ -31,6 +31,7 @@ import {
   saveAppDataAsync,
 } from './src/server/dataStore.ts';
 import { createAIRouter } from './src/server/aiRoutes.ts';
+import { createTimetableRouter } from './src/server/timetableRoutes.ts';
 import { createSheetsRouter } from './src/server/sheetsRoutes.ts';
 
 dotenv.config();
@@ -368,6 +369,7 @@ app.use('/api/sheets', createSheetsRouter(requireAuth));
 // GEMINI AI INTELLIGENCE (server-side only)
 // ==========================================
 app.use('/api/ai', createAIRouter(requireAuth));
+app.use('/api/timetable', createTimetableRouter(requireAuth));
 
 // Mount Vite in development mode or serve dist in production
 async function startServer() {

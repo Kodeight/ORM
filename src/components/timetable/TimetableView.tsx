@@ -32,8 +32,18 @@ import {
   weekDaysISO,
   weekRangeLabel,
 } from '../../services/timetableCalendar';
+import {
+  countManualEdits,
+  distinctGroups,
+  distinctTeachers,
+  filterPlanningLessons,
+  mergePlanningLessons,
+  replacePlanningLessons,
+} from '../../services/planningManage';
+import { AIClient } from '../../services/aiClient';
 import { getTodayInAlgiers } from '../../services/sessionService';
 import { PageContainer, PageSection } from '../layout/PageMotion';
+import { LessonEditModal } from './LessonEditModal';
 
 interface TimetableViewProps {
   timetable: TimetableSlot[];
@@ -42,6 +52,8 @@ interface TimetableViewProps {
   activeSession: SchoolSession | undefined;
   onSelectSession?: (sessionId: string) => void;
   onSaveTimetable?: (updatedTimetable: TimetableSlot[]) => void;
+  /** Merges one server-saved lesson into local state (no extra PUT). */
+  onUpdateLesson?: (updated: TimetableSlot) => void;
 }
 
 const SUPPORTED_LEVELS = ['A1', 'A2', 'B1', 'B2'] as const;
@@ -53,14 +65,28 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   activeSession,
   onSelectSession,
   onSaveTimetable,
+  onUpdateLesson,
 }) => {
   const { language, t } = useLanguage();
 
-  // Active filters
+  // Active filters (combinable; session scope enforced by the shared filter)
   const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
+  const [selectedTeacher, setSelectedTeacher] = useState<string>('ALL');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [changedOnly, setChangedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewMode, setViewMode] = useState<'WEEK' | 'LIST'>('WEEK');
+
+  // Natural-language search (explicit submit; ordinary search needs no AI)
+  const [nlQuery, setNlQuery] = useState('');
+  const [nlLoading, setNlLoading] = useState(false);
+  const [nlNotice, setNlNotice] = useState<string | null>(null);
+
+  // Lesson editing + jump-to-lesson highlight
+  const [editingLesson, setEditingLesson] = useState<TimetableSlot | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
 
   // Dynamic week calendar state (ISO dates; week always runs Monday..Sunday)
   const [weekAnchor, setWeekAnchor] = useState<string>(() =>
@@ -109,36 +135,85 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     return timetable.filter((slot) => !activeSession || slot.schoolSessionId === activeSession.id);
   }, [timetable, activeSession?.id]);
 
-  // Detected unique groups in current session
-  const availableGroups = useMemo(() => {
-    const set = new Set<string>();
-    sessionTimetable.forEach((s) => {
-      if (s.groupName) set.add(s.groupName);
-    });
-    return Array.from(set).sort();
-  }, [sessionTimetable]);
+  // Detected unique groups/teachers in current session (real values only)
+  const availableGroups = useMemo(() => distinctGroups(sessionTimetable), [sessionTimetable]);
+  const availableTeachers = useMemo(() => distinctTeachers(sessionTimetable), [sessionTimetable]);
 
-  // Filtered timetable
+  // Filtered timetable (shared pure filter: session + level + group +
+  // teacher + date range + changed flag + text query)
   const filteredSlots = useMemo(() => {
-    return sessionTimetable.filter((slot) => {
-      if (selectedLevel !== 'ALL') {
-        const slotLevel = (slot.level || '').toUpperCase();
-        if (!slotLevel.startsWith(selectedLevel)) return false;
-      }
-      if (selectedGroup !== 'ALL' && slot.groupName !== selectedGroup) {
-        return false;
-      }
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchTitle = (slot.lessonTitle || '').toLowerCase().includes(q);
-        const matchTeacher = (slot.teacherName || '').toLowerCase().includes(q);
-        const matchGroup = (slot.groupName || '').toLowerCase().includes(q);
-        const matchDate = (slot.date || '').includes(q);
-        if (!matchTitle && !matchTeacher && !matchGroup && !matchDate) return false;
-      }
-      return true;
+    return filterPlanningLessons(sessionTimetable, {
+      level: selectedLevel,
+      group: selectedGroup,
+      teacher: selectedTeacher,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
+      changedOnly,
+      query: searchQuery,
     });
-  }, [sessionTimetable, selectedLevel, selectedGroup, searchQuery]);
+  }, [sessionTimetable, selectedLevel, selectedGroup, selectedTeacher, dateFrom, dateTo, changedOnly, searchQuery]);
+
+  const hasActiveFilters =
+    selectedLevel !== 'ALL' ||
+    selectedGroup !== 'ALL' ||
+    selectedTeacher !== 'ALL' ||
+    dateFrom !== '' ||
+    dateTo !== '' ||
+    changedOnly ||
+    searchQuery.trim() !== '';
+
+  const clearAllFilters = () => {
+    setSelectedLevel('ALL');
+    setSelectedGroup('ALL');
+    setSelectedTeacher('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setChangedOnly(false);
+    setSearchQuery('');
+    setNlQuery('');
+    setNlNotice(null);
+  };
+
+  // Natural-language search → validated params applied to real filters.
+  const handleNlSearch = async () => {
+    if (!nlQuery.trim() || nlLoading || !activeSession) return;
+    setNlLoading(true);
+    setNlNotice(null);
+    try {
+      const res = await AIClient.parseSearch(activeSession.id, nlQuery.trim());
+      const p = res.params;
+      if (p.level) setSelectedLevel(p.level);
+      if (p.teacher) setSelectedTeacher(p.teacher);
+      if (p.group) setSelectedGroup(p.group);
+      if (p.dateFrom) setDateFrom(p.dateFrom);
+      if (p.dateTo) setDateTo(p.dateTo);
+      if (p.changedOnly) setChangedOnly(true);
+      setSearchQuery((p.keywords || []).join(' '));
+      setNlNotice(
+        res.aiGenerated
+          ? null
+          : 'Recherche IA indisponible — recherche par mots-clés appliquée.'
+      );
+    } catch {
+      // Fallback: ordinary keyword search, never a dead end.
+      setSearchQuery(nlQuery.trim());
+      setNlNotice('Recherche IA indisponible — recherche par mots-clés appliquée.');
+    } finally {
+      setNlLoading(false);
+    }
+  };
+
+  // Jump directly to a lesson: week anchor + highlight, no reload.
+  const handleJumpToLesson = (lesson: TimetableSlot) => {
+    if (lesson.date && isISODate(lesson.date)) {
+      const monday = weekDaysISO(lesson.date)[0];
+      setWeekAnchor(monday);
+      setMobileDay(lesson.date);
+    }
+    setHighlightId(lesson.id);
+    setViewMode('WEEK');
+    setTimeout(() => setHighlightId(null), 4000);
+  };
 
   // Dynamic week derived from the anchor (Monday..Sunday, exact ISO dates)
   const weekDays = useMemo(() => weekDaysISO(weekAnchor), [weekAnchor]);
@@ -215,7 +290,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   const hasExistingPlanning = existingLevelCount > 0;
   const effectiveMode: 'REPLACE' | 'MERGE' = hasExistingPlanning ? importMode : 'REPLACE';
 
-  // Confirm and persist import
+  const manualEditsInScope = countManualEdits(timetable, importTargetSessionId, importTargetLevel);
+
+  // Confirm and persist import (shared reconciliation: merge updates in
+  // place and never overwrites manual edits; replace stays scoped)
   const handleConfirmImport = () => {
     if (!validationResult || !validationResult.valid || !onSaveTimetable) return;
 
@@ -223,29 +301,31 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     const targetSession = importTargetSessionId;
     const targetLevel = importTargetLevel;
 
-    let updated: TimetableSlot[] = [];
+    let updated: TimetableSlot[];
+    let notice: string;
 
     if (effectiveMode === 'REPLACE') {
-      // Remove existing lessons for this session and this level
-      updated = timetable.filter(
-        (slot) => !(slot.schoolSessionId === targetSession && (slot.level || '').toUpperCase().startsWith(targetLevel))
-      );
-      updated = [...updated, ...newLessons];
+      const result = replacePlanningLessons(timetable, newLessons, targetSession, targetLevel);
+      updated = result.merged;
+      notice =
+        result.manualEditsLost > 0
+          ? `${newLessons.length} leçons importées pour ${targetLevel} (${result.manualEditsLost} modification(s) manuelle(s) remplacée(s)).`
+          : `${newLessons.length} leçons importées avec succès pour le niveau ${targetLevel}.`;
     } else {
-      // Merge mode: keep existing, update matching date+group, append new
-      const existingKeySet = new Set(
-        timetable.map((s) => `${s.schoolSessionId}_${s.groupName}_${s.date || s.dayOfWeek}_${s.startTime}`)
-      );
-      const nonDuplicates = newLessons.filter(
-        (l) => !existingKeySet.has(`${l.schoolSessionId}_${l.groupName}_${l.date || l.dayOfWeek}_${l.startTime}`)
-      );
-      updated = [...timetable, ...nonDuplicates];
+      const result = mergePlanningLessons(timetable, newLessons);
+      updated = result.merged;
+      const parts: string[] = [];
+      if (result.added > 0) parts.push(`${result.added} ajoutée(s)`);
+      if (result.updated > 0) parts.push(`${result.updated} mise(s) à jour`);
+      if (result.skippedDuplicates > 0) parts.push(`${result.skippedDuplicates} doublon(s) ignoré(s)`);
+      if (result.skippedManual > 0) parts.push(`${result.skippedManual} modification(s) manuelle(s) préservée(s)`);
+      notice = parts.length > 0
+        ? `Fusion ${targetLevel} : ${parts.join(', ')}.`
+        : `Aucun changement pour le niveau ${targetLevel}.`;
     }
 
     onSaveTimetable(updated);
-    setImportSuccessNotice(
-      `${validationResult.validRecordsCount} leçons importées avec succès pour le niveau ${targetLevel}.`
-    );
+    setImportSuccessNotice(notice);
     setIsImportModalOpen(false);
     setImportFile(null);
     setValidationResult(null);
@@ -401,6 +481,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               <select
                 value={selectedGroup}
                 onChange={(e) => setSelectedGroup(e.target.value)}
+                aria-label="Filtrer par groupe"
                 className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
               >
                 <option value="ALL">Tous les groupes ({availableGroups.length})</option>
@@ -412,6 +493,52 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </select>
             )}
 
+            {availableTeachers.length > 0 && (
+              <select
+                value={selectedTeacher}
+                onChange={(e) => setSelectedTeacher(e.target.value)}
+                aria-label="Filtrer par enseignant"
+                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[160px]"
+              >
+                <option value="ALL">Tous les enseignants</option>
+                {availableTeachers.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="Date de début"
+              title="Date de début"
+              className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+            />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              aria-label="Date de fin"
+              title="Date de fin"
+              className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+            />
+
+            <button
+              onClick={() => setChangedOnly((v) => !v)}
+              aria-pressed={changedOnly}
+              title="Afficher uniquement les leçons modifiées/replanifiées"
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
+                changedOnly
+                  ? 'bg-amber-500 text-white border-amber-500'
+                  : 'text-neutral-400 border-neutral-700 hover:text-white'
+              }`}
+            >
+              Modifiées
+            </button>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -419,9 +546,19 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 placeholder="Rechercher séance, prof..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Recherche textuelle"
                 className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg pl-8 pr-3 py-1.5 text-xs w-48 sm:w-56 focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-500"
               />
             </div>
+
+            {hasActiveFilters && (
+              <button
+                onClick={clearAllFilters}
+                className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-300 hover:text-white hover:bg-neutral-800 transition cursor-pointer"
+              >
+                Effacer les filtres
+              </button>
+            )}
 
             {/* View toggle */}
             <div className="flex items-center bg-neutral-800 p-0.5 rounded-lg border border-neutral-700">
@@ -446,6 +583,34 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Natural-language search row (explicit submit; optional AI layer) */}
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={nlQuery}
+              onChange={(e) => setNlQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleNlSearch();
+              }}
+              placeholder="Question en langage naturel : ex. cours reportés de B1 la semaine prochaine…"
+              aria-label="Recherche en langage naturel"
+              className="w-full bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-500"
+            />
+          </div>
+          <button
+            onClick={handleNlSearch}
+            disabled={nlLoading || !nlQuery.trim()}
+            className="px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-700 hover:bg-neutral-600 disabled:opacity-50 text-white transition cursor-pointer shrink-0"
+          >
+            {nlLoading ? 'Interprétation…' : 'Recherche IA'}
+          </button>
+        </div>
+        {nlNotice && (
+          <p className="mt-2 text-[11px] text-neutral-400">{nlNotice}</p>
+        )}
       </PageSection>
 
       {/* Main Content Area */}
@@ -547,7 +712,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                         daySlots.map((slot) => (
                           <div
                             key={slot.id}
-                            className="p-2 rounded-lg border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-50 transition space-y-1 text-[11px]"
+                            className={`p-2 rounded-lg border bg-neutral-50/70 hover:bg-neutral-50 transition space-y-1 text-[11px] ${
+                              highlightId === slot.id
+                                ? 'border-red-500 ring-1 ring-red-500/40'
+                                : 'border-neutral-200/80'
+                            }`}
                           >
                             <p className="font-bold text-neutral-900 tabular-nums font-mono">
                               {slot.startTime} - {slot.endTime}
@@ -557,11 +726,22 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                               <span className="font-mono text-[10px] font-bold px-1 py-px rounded bg-neutral-200 text-neutral-700">
                                 {slot.level}
                               </span>
+                              {slot.manualEdit && (
+                                <span className="ml-1 text-[9px] font-bold px-1 py-px rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                  Modifié
+                                </span>
+                              )}
                             </p>
                             {slot.lessonTitle && (
                               <p className="text-neutral-600 line-clamp-2 leading-snug">{slot.lessonTitle}</p>
                             )}
                             <p className="text-neutral-500 truncate">{slot.teacherName || 'Enseignant non assigné'}</p>
+                            <button
+                              onClick={() => setEditingLesson(slot)}
+                              className="text-[10px] font-bold text-neutral-500 hover:text-red-700 underline underline-offset-2 cursor-pointer"
+                            >
+                              Modifier
+                            </button>
                           </div>
                         ))
                       )}
@@ -618,19 +798,36 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   .map((slot) => (
                     <div
                       key={slot.id}
-                      className="p-3 rounded-xl border border-neutral-200/80 bg-neutral-50/70 space-y-1 text-xs"
+                      className={`p-3 rounded-xl border bg-neutral-50/70 space-y-1 text-xs ${
+                        highlightId === slot.id
+                          ? 'border-red-500 ring-1 ring-red-500/40'
+                          : 'border-neutral-200/80'
+                      }`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-neutral-900 tabular-nums font-mono">
                           {slot.startTime} - {slot.endTime}
                         </span>
-                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
-                          {slot.level}
+                        <span className="flex items-center gap-1">
+                          {slot.manualEdit && (
+                            <span className="text-[9px] font-bold px-1 py-px rounded bg-amber-100 text-amber-800 border border-amber-200">
+                              Modifié
+                            </span>
+                          )}
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
+                            {slot.level}
+                          </span>
                         </span>
                       </div>
                       <p className="font-semibold text-neutral-900">{slot.groupName}</p>
                       {slot.lessonTitle && <p className="text-neutral-600">{slot.lessonTitle}</p>}
                       <p className="text-[11px] text-neutral-500">{slot.teacherName || 'Enseignant non assigné'}</p>
+                      <button
+                        onClick={() => setEditingLesson(slot)}
+                        className="text-[11px] font-bold text-neutral-600 hover:text-red-700 underline underline-offset-2 cursor-pointer"
+                      >
+                        Modifier
+                      </button>
                     </div>
                   ))
               )}
@@ -651,15 +848,21 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   <th className="py-3 px-4">Intitulé de la Séance</th>
                   <th className="py-3 px-4">Catégorie</th>
                   <th className="py-3 px-4">Enseignant</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {filteredSlots.map((slot) => (
-                  <tr key={slot.id} className="hover:bg-neutral-50/60 transition">
+                  <tr key={slot.id} className={`hover:bg-neutral-50/60 transition ${highlightId === slot.id ? 'bg-red-50/60' : ''}`}>
                     <td className="py-3 px-4 font-medium text-neutral-900">
                       <div>{slot.dayName}</div>
                       {slot.date && (
                         <div className="text-[10px] font-mono tabular-nums text-neutral-400">{slot.date}</div>
+                      )}
+                      {slot.manualEdit && (
+                        <span className="text-[9px] font-bold px-1 py-px rounded bg-amber-100 text-amber-800 border border-amber-200">
+                          Modifié
+                        </span>
                       )}
                     </td>
                     <td className="py-3 px-4 tabular-nums font-mono font-medium text-neutral-800">
@@ -674,6 +877,20 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     <td className="py-3 px-4 text-neutral-700 max-w-xs">{slot.lessonTitle || 'Cours régulier'}</td>
                     <td className="py-3 px-4 text-neutral-500">{slot.category || 'Lesson'}</td>
                     <td className="py-3 px-4 text-neutral-600">{slot.teacherName || '—'}</td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => setEditingLesson(slot)}
+                        className="text-[11px] font-bold text-neutral-600 hover:text-red-700 underline underline-offset-2 cursor-pointer mr-3"
+                      >
+                        Modifier
+                      </button>
+                      <button
+                        onClick={() => handleJumpToLesson(slot)}
+                        className="text-[11px] font-bold text-neutral-600 hover:text-red-700 underline underline-offset-2 cursor-pointer"
+                      >
+                        Voir date
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -803,6 +1020,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 ) : (
                   <p className="text-xs text-neutral-600">
                     {t.timetable.importInitialNote.replace('{level}', importTargetLevel)}
+                  </p>
+                )}
+                {hasExistingPlanning && effectiveMode === 'REPLACE' && manualEditsInScope > 0 && (
+                  <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                    Attention : {manualEditsInScope} leçon(s) modifiée(s) manuellement sera/seront remplacée(s). Choisissez « Fusionner » pour les préserver.
                   </p>
                 )}
               </div>
@@ -986,6 +1208,18 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Lesson edit modal (server-persisted, OCC-guarded) */}
+      {editingLesson && (
+        <LessonEditModal
+          lesson={editingLesson}
+          onClose={() => setEditingLesson(null)}
+          onSaved={(updated) => {
+            if (onUpdateLesson) onUpdateLesson(updated);
+            setEditingLesson(null);
+          }}
+        />
       )}
     </PageContainer>
   );

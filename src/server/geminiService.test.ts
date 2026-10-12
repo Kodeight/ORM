@@ -9,9 +9,11 @@ import {
   checkAIRateLimit,
   explainSchedulingOutcome,
   GeminiError,
+  parseSearchQuery,
   resetAIRateLimits,
   summarizeWorkload,
   validateAnalysisPayload,
+  validateSearchParams,
   type GenerateFn,
 } from './geminiService.ts';
 import {
@@ -276,6 +278,53 @@ export async function runGeminiTests(): Promise<GeminiTestSummary> {
   const sumOk: GenerateFn = async () => JSON.stringify({ summary: 'Charge sous contrôle.', bullets: ['Vérifier les nouvelles demandes.'] });
   const summed = await summarizeWorkload({ sessionLabel: 'S', counts: { total: 1, newCount: 1, needsReviewCount: 0, missingInfoCount: 0, withProposalsCount: 0, awaitingContactCount: 0, confirmedCount: 0, errorCount: 0 }, samples: [] }, { generate: sumOk });
   check('Workload summary words server counts', summed.bullets.length === 1);
+
+  // --- Natural-language search interpretation (mocked) ---
+  const vocab = { levels: ['A1', 'A2', 'B1', 'B2'], groups: ['A2A', 'B1A'], teachers: ['Dr Romaissa', 'Herr Zakaria'] };
+  const searchJson = JSON.stringify({
+    keywords: ['oral', 'expression'],
+    level: 'A2',
+    teacher: 'Dr Romaissa',
+    group: '',
+    dateFrom: '',
+    dateTo: '',
+    changedOnly: false,
+  });
+  const parsed = await parseSearchQuery('Find the oral-expression lesson for group A2', vocab, {
+    generate: mockGenerate(searchJson),
+  });
+  check(
+    'NL search interprets level/teacher/keywords',
+    parsed.level === 'A2' && parsed.teacher === 'Dr Romaissa' && parsed.keywords.join(' ') === 'oral expression' && parsed.changedOnly === false
+  );
+
+  // Unknown level/teacher are dropped, never invented.
+  const wild = await parseSearchQuery('C2 lessons by Nobody next week', vocab, {
+    generate: mockGenerate(
+      JSON.stringify({ keywords: ['lessons'], level: 'C2', teacher: 'Nobody', group: 'ZZZ', dateFrom: 'next-week', dateTo: '', changedOnly: true })
+    ),
+  });
+  check(
+    'NL search drops unknown level/teacher/group/dates',
+    wild.level === undefined && wild.teacher === undefined && wild.group === undefined &&
+      wild.dateFrom === undefined && wild.changedOnly === true && wild.keywords.length === 1
+  );
+
+  // Inverted date range is sanitized.
+  const direct = validateSearchParams(
+    { keywords: [], dateFrom: '2026-10-20', dateTo: '2026-10-10', changedOnly: false },
+    vocab
+  );
+  check('NL search sanitizes inverted date range', direct.dateFrom === '2026-10-20' && direct.dateTo === undefined);
+
+  // Empty query rejected without provider call.
+  let searchCalls = 0;
+  await expectCode(
+    'NL search rejects empty query',
+    () => parseSearchQuery('   ', vocab, { generate: async () => { searchCalls += 1; return '{}'; } }),
+    'GEMINI_BAD_RESPONSE'
+  );
+  check('Empty query performs zero provider calls', searchCalls === 0);
 
   // --- Live provider test (only with configured key) ---
   if (savedKey && savedKey.trim()) {

@@ -17,6 +17,7 @@ import {
   getGeminiConfigState,
   getGeminiModel,
   GeminiError,
+  parseSearchQuery,
   summarizeWorkload,
   ValidatedProposalInput,
 } from './geminiService.ts';
@@ -371,6 +372,54 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
 
   /** POST /api/ai/retry — controlled retry for a failed/outdated analysis. */
   router.post('/retry', requireAuth, (req, res) => runAnalyze(req, res, true));
+
+  /**
+   * POST /api/ai/parse-search { sessionId, query }
+   * Interprets a natural-language planning query into VALIDATED search
+   * params (level/teacher/group/dates checked server-side). The search
+   * itself runs client-side against real records — Gemini never returns
+   * lessons, only filter parameters. Ordinary search needs no AI.
+   */
+  router.post('/parse-search', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`search:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: 'AI_RATE_LIMITED', message: 'Trop de requêtes IA. Réessayez dans un instant.' });
+    }
+    const { sessionId, query } = req.body || {};
+    if (!sessionId || typeof sessionId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_SESSION_ID', message: 'Session scolaire requise.' });
+    }
+    if (!query || typeof query !== 'string' || !query.trim()) {
+      return res.status(400).json({ error: 'MISSING_QUERY', message: 'Question requise.' });
+    }
+    try {
+      const data = await getAppDataAsync(`aisearch-${Date.now().toString(36)}`);
+      const scoped = data.timetable.filter((t) => t.schoolSessionId === sessionId);
+      const vocab = {
+        levels: ['A1', 'A2', 'B1', 'B2'],
+        groups: [...new Set(scoped.map((t) => t.groupName).filter(Boolean))].sort(),
+        teachers: [...new Set(scoped.map((t) => t.teacherName).filter((n) => n && n !== 'Non assigné'))].sort(),
+      };
+      try {
+        const params = await parseSearchQuery(query, vocab);
+        return res.json({ success: true, aiGenerated: true, params });
+      } catch (aiErr: any) {
+        const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+        // Fallback contract: ordinary keyword search with a clear message.
+        return res.json({
+          success: true,
+          aiGenerated: false,
+          error: code,
+          message: aiErr instanceof GeminiError ? aiErr.message : 'Recherche IA indisponible.',
+          params: { keywords: query.trim().split(/\s+/).slice(0, 8), changedOnly: false },
+        });
+      }
+    } catch (err: any) {
+      console.error('[ai/parse-search] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_SEARCH_FAILED', message: 'Échec de la recherche IA.' });
+    }
+  });
 
   return router;
 }

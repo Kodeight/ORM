@@ -62,6 +62,22 @@ export interface AIStatusResponse {
   message: string;
 }
 
+export interface ParseSearchResponse {
+  success: boolean;
+  aiGenerated: boolean;
+  error?: string;
+  message?: string;
+  params: {
+    keywords: string[];
+    level?: string;
+    teacher?: string;
+    group?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    changedOnly: boolean;
+  };
+}
+
 export class AIClient {
   static async getStatus(): Promise<AIStatusResponse> {
     const res = await fetch('/api/ai/status', { headers: getAuthHeaders(), credentials: 'include' });
@@ -88,5 +104,32 @@ export class AIClient {
 
   static summarize(sessionId: string): Promise<SummarizeResponse> {
     return postAI<SummarizeResponse>('/summarize', { sessionId });
+  }
+
+  static parseSearch(sessionId: string, query: string): Promise<ParseSearchResponse> {
+    return postAI<ParseSearchResponse>('/parse-search', { sessionId, query });
+  }
+
+  static async updateLesson(
+    lessonId: string,
+    schoolSessionId: string,
+    patch: Record<string, string>,
+    baseUpdatedAt?: string
+  ): Promise<{ success: boolean; lesson: import('../types/index.ts').TimetableSlot }> {
+    const res = await fetch('/api/timetable/lessons/update', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify({ lessonId, schoolSessionId, patch, baseUpdatedAt }),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.status === 401) throw new Error('UNAUTHORIZED');
+    if (!res.ok || !json) {
+      const err = new Error((json as any)?.error || 'LESSON_UPDATE_FAILED');
+      (err as any).serverMessage = (json as any)?.message;
+      (err as any).current = (json as any)?.current;
+      throw err;
+    }
+    return json;
   }
 }

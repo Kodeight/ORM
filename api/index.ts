@@ -24,6 +24,7 @@ import {
   saveAppDataAsync,
 } from '../src/server/dataStore.ts';
 import { createAIRouter } from '../src/server/aiRoutes.ts';
+import { createTimetableRouter } from '../src/server/timetableRoutes.ts';
 import { createSheetsRouter } from '../src/server/sheetsRoutes.ts';
 
 const app = express();
@@ -243,5 +244,6 @@ app.use('/api/sheets', createSheetsRouter(requireAuth));
 
 // Gemini AI intelligence (server-side only, authenticated)
 app.use('/api/ai', createAIRouter(requireAuth));
+app.use('/api/timetable', createTimetableRouter(requireAuth));
 
 export default app;
