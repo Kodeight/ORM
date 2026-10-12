@@ -50,9 +50,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .odak-sidebar,
+  .odak-sidebar *,
   .odak-sidebar-nav-item,
   .odak-sidebar-active {
     transition: none !important;
+    animation: none !important;
   }
 }
 
@@ -72,8 +75,15 @@
 }
 
 /* iOS PWA standalone: reserve the top safe area for the header only.
-   Harmless on desktop (env() resolves to 0 there). */
+   Desktop browsers keep symmetric padding (env() is 0 there anyway;
+   the rule below scopes the inset strictly to standalone display mode). */
 .pwa-header-safe {
-  padding-top: env(safe-area-inset-top);
+  padding-top: 0;
+}
+
+@media (display-mode: standalone) {
+  .pwa-header-safe {
+    padding-top: env(safe-area-inset-top);
+  }
 }
 

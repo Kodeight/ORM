@@ -151,7 +151,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ? `${t.common.session} : ${activeSession.name} (${activeSession.shortCode})`
                   : 'Toutes les sessions scolaires'}
               </span>
-              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 whitespace-nowrap shrink-0 min-w-[86px] text-center">
                 {activeSession
                   ? getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')
                   : 'ISOLATION ACTIVE'}

@@ -13,6 +13,7 @@ import {
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getAuthHeaders } from '../../services/apiClient';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 import {
   calculateSessionStatus,
   getSessionStatusLabel,
@@ -139,9 +140,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <PageContainer className="space-y-6 max-w-7xl mx-auto">
       {/* Non-Negotiable Invariant Banner */}
-      <div className="p-4 rounded-xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3">
+      <PageSection className="p-4 rounded-xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3">
         <ShieldAlert className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
         <div className="text-xs space-y-1">
           <p className="font-bold text-sm text-white">
@@ -151,10 +152,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
             {t.sessions.isolationNoticeDesc} Chaque session possède son propre tableur Google Sheets et ses données isolées.
           </p>
         </div>
-      </div>
+      </PageSection>
 
       {/* Header Bar */}
-      <div className="flex items-center justify-between">
+      <PageSection className="flex items-center justify-between">
         <div>
           <h2 className="text-base font-bold text-neutral-900">
             {t.sessions.headerTitle}
@@ -170,10 +171,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
           <Plus className="w-4 h-4" />
           <span>{t.sessions.newSessionBtn}</span>
         </button>
-      </div>
+      </PageSection>
 
       {/* Sessions Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <PageSection className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {sessions.map((sess) => {
           const isActive = sess.id === activeSessionId;
           const reqCount = requests.filter((r) => r.schoolSessionId === sess.id).length;
@@ -282,7 +283,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
             </button>
           </div>
         )}
-      </div>
+      </PageSection>
 
       {/* Add Session Modal */}
       {isAddModalOpen && (
@@ -479,6 +480,6 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </PageContainer>
   );
 };

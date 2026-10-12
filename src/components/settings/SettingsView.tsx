@@ -99,7 +99,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }`}
           >
             <div className="flex items-center gap-3">
-              <span className="text-base">🇫🇷</span>
               <div>
                 <p className="text-xs font-bold text-neutral-900">
                   {t.settings.frenchLabel || 'Français (Par défaut)'}
@@ -124,7 +123,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }`}
           >
             <div className="flex items-center gap-3">
-              <span className="text-base">🇬🇧</span>
               <div>
                 <p className="text-xs font-bold text-neutral-900">
                   {t.settings.englishLabel || 'English (Anglais)'}

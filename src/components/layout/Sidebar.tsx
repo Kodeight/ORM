@@ -28,7 +28,8 @@ export type NavSection =
   | 'students'
   | 'teachers'
   | 'imports'
-  | 'settings';
+  | 'settings'
+  | 'more';
 
 interface SidebarProps {
   currentSection: NavSection;
@@ -137,7 +138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className={`hidden lg:flex flex-col bg-neutral-950 border-r border-neutral-800/90 text-neutral-200 select-none shrink-0 h-screen sticky top-0 z-30 shadow-[4px_0_24px_-4px_rgba(0,0,0,0.5)] transition-[width] duration-200 ease-out ${
+      className={`odak-sidebar hidden lg:flex flex-col bg-neutral-950 border-r border-neutral-800/90 text-neutral-200 select-none shrink-0 h-screen sticky top-0 z-30 overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
         collapsed ? 'w-[68px]' : 'w-64'
       }`}
     >
@@ -151,17 +152,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             collapsed ? 'h-9 w-auto max-w-[48px]' : 'h-12 w-auto max-w-[200px]'
           }`}
         />
-        {!collapsed && (
-          <p className="relative z-10 text-[10px] font-bold tracking-[0.18em] text-neutral-400 uppercase">
-            ODAK Akademie
-          </p>
-        )}
       </div>
 
       {/* Active Session Indicator */}
-      {!collapsed ? (
-        activeSession ? (
-          <div className="px-5 py-2.5 bg-neutral-900/60 border-b border-neutral-800/60 flex items-center justify-between text-xs">
+      <div
+        className={`border-b border-neutral-800/60 bg-neutral-900/60 transition-all duration-300 overflow-hidden whitespace-nowrap ${
+          collapsed ? 'opacity-0 max-h-0 border-b-0' : 'opacity-100 max-h-12'
+        }`}
+        aria-hidden={collapsed}
+      >
+        {activeSession ? (
+          <div className="px-5 py-2.5 flex items-center justify-between text-xs">
             <div className="flex items-center gap-2 truncate">
               <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
               <span className="text-neutral-400 text-[11px] truncate">{t.common.activePeriod}</span>
@@ -171,11 +172,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         ) : (
-          <div className="px-5 py-2 bg-neutral-900/40 border-b border-neutral-800/60 text-[11px] text-neutral-500">
+          <div className="px-5 py-2 text-[11px] text-neutral-500">
             Aucune session active
           </div>
-        )
-      ) : (
+        )}
+      </div>
+      {collapsed && (
         <div
           className="py-2 border-b border-neutral-800/60 flex items-center justify-center"
           title={activeSession ? `${t.common.activePeriod} ${activeSession.shortCode}` : 'Aucune session active'}
@@ -188,11 +190,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <nav className={`flex-1 overflow-y-auto py-4 space-y-5 ${collapsed ? 'px-2' : 'px-3'}`}>
         {navigationGroups.map((group) => (
           <div key={group.label} className="space-y-1">
-            {!collapsed && (
-              <div className="px-3 text-[10px] font-bold text-neutral-500 uppercase tracking-wider">
-                {group.label}
-              </div>
-            )}
+            <div
+              className={`px-3 text-[10px] font-bold text-neutral-500 uppercase tracking-wider whitespace-nowrap overflow-hidden transition-all duration-300 ${
+                collapsed ? 'opacity-0 max-h-0' : 'opacity-100 max-h-6'
+              }`}
+              aria-hidden={collapsed}
+            >
+              {group.label}
+            </div>
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
@@ -204,7 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     title={collapsed ? item.label : undefined}
                     aria-label={item.label}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`w-full flex items-center cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-1 focus-visible:ring-offset-neutral-950 ${
+                    className={`relative w-full flex items-center whitespace-nowrap overflow-hidden cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-1 focus-visible:ring-offset-neutral-950 ${
                       collapsed ? 'justify-center px-0 py-2.5 rounded-xl' : 'justify-between px-3 py-2 rounded-xl text-xs font-medium'
                     } ${
                       isActive
@@ -218,12 +223,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           isActive ? 'text-red-400' : 'text-neutral-400'
                         }`}
                       />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
+                      <span
+                        aria-hidden={collapsed}
+                        className={`truncate transition-all duration-300 ${
+                          collapsed ? 'opacity-0 max-w-0' : 'opacity-100 max-w-[140px]'
+                        }`}
+                      >
+                        {item.label}
+                      </span>
                     </div>
 
                     {!collapsed && item.badge !== null && (
                       <span
-                        className={`ml-2 px-1.5 py-0.5 text-[10px] font-bold rounded tabular-nums shrink-0 ${
+                        className={`ml-2 px-1.5 py-0.5 text-[10px] font-bold rounded tabular-nums shrink-0 transition-opacity duration-300 ${
                           item.badgeColor || 'bg-neutral-800 text-neutral-300'
                         }`}
                       >

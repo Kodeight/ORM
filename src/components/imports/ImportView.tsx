@@ -20,6 +20,7 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { parseCSVLine } from '../../services/timetableParser';
 import { getAuthHeaders } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ImportViewProps {
   activeSession: SchoolSession | undefined;
@@ -421,9 +422,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <PageContainer className="space-y-6 max-w-7xl mx-auto">
       {/* Read-Only Safety Protocol Banner */}
-      <div className="p-4 rounded-2xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3 shadow-md">
+      <PageSection className="p-4 rounded-2xl bg-neutral-900 border border-neutral-800 text-white flex items-start gap-3 shadow-md">
         <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
         <div className="text-xs space-y-1">
           <p className="font-bold text-sm text-white">
@@ -437,10 +438,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
             . Aucune écriture n'est jamais effectuée sur le formulaire ou tableur d'origine. Les identifiants source sont conservés sans doublons.
           </p>
         </div>
-      </div>
+      </PageSection>
 
       {/* Header & Mode Switcher */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+      <PageSection className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-bold text-neutral-900">
             Import des Demandes de Rattrapage — {activeSession ? activeSession.name : 'Session active'}
@@ -479,7 +480,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             Fichier CSV
           </button>
         </div>
-      </div>
+      </PageSection>
 
       {/* Sync Error Notice */}
       {syncError && (
@@ -493,7 +494,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       )}
 
       {activeTab === 'SHEETS' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <PageSection className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left panel: connection config */}
           <div className="lg:col-span-1 bg-white rounded-2xl p-5 border border-neutral-200 shadow-xs space-y-4">
             <div className="flex items-center gap-2 pb-3 border-b border-neutral-100">
@@ -709,10 +710,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </PageSection>
       ) : (
         /* CSV Upload tab */
-        <div className="bg-white rounded-2xl p-8 border border-neutral-200 text-center space-y-4">
+        <PageSection className="bg-white rounded-2xl p-8 border border-neutral-200 text-center space-y-4">
           <Upload className="w-10 h-10 text-neutral-400 mx-auto" />
           <h3 className="text-sm font-bold text-neutral-900">Import direct de fichier CSV</h3>
           <p className="text-xs text-neutral-500 max-w-md mx-auto">
@@ -724,12 +725,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
             onChange={handleCSVUpload}
             className="mx-auto block text-xs text-neutral-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-neutral-100 file:text-neutral-700 hover:file:bg-neutral-200 cursor-pointer"
           />
-        </div>
+        </PageSection>
       )}
 
       {/* Import Observability Log */}
       {importHistory.length > 0 && (
-        <div className="bg-white rounded-2xl p-4 border border-neutral-200 shadow-2xs space-y-2">
+        <PageSection className="bg-white rounded-2xl p-4 border border-neutral-200 shadow-2xs space-y-2">
           <div className="flex items-center gap-2 text-xs font-bold text-neutral-800">
             <History className="w-4 h-4 text-neutral-500" />
             <span>Historique des imports de cette session</span>
@@ -755,8 +756,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
               </div>
             ))}
           </div>
-        </div>
+        </PageSection>
       )}
-    </div>
+    </PageContainer>
   );
 };

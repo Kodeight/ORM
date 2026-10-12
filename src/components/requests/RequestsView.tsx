@@ -23,6 +23,7 @@ import {
 import { SlotRecommendationModal } from './SlotRecommendationModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
 import { buildContactClipboardText } from '../../services/aiAnalysisUtils';
 
@@ -288,9 +289,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <PageContainer className="space-y-4 max-w-7xl mx-auto">
       {/* Control Bar: Search, Filters, Add Request */}
-      <div className="bg-white p-4 rounded-xl border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+      <PageSection className="bg-white p-4 rounded-xl border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
         {/* Search */}
         <div className="relative flex-1 min-w-[240px]">
           <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -375,10 +376,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             <span>À contacter</span>
           </button>
         </div>
-      </div>
+      </PageSection>
 
       {/* Main Content Layout: Table/List and Selected Request Drawer */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Side: Requests Table */}
         <div className={`${selectedRequest ? 'lg:col-span-7' : 'lg:col-span-12'} bg-white rounded-xl border border-neutral-200 shadow-2xs overflow-hidden transition-all`}>
           <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between text-xs text-neutral-500">
@@ -714,7 +715,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </div>
           </div>
         )}
-      </div>
+      </PageSection>
 
       {/* Engine Modal Component */}
       {isRecommendationModalOpen && selectedRequest && (
@@ -728,6 +729,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           onApproveSlot={handleApproveSlot}
         />
       )}
-    </div>
+    </PageContainer>
   );
 };

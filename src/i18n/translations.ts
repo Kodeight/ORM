@@ -107,6 +107,10 @@ export const translations = {
         title: 'Paramètres du moteur',
         subtitle: 'Pondérations d’attribution, modèles Telegram & diagnostic PWA',
       },
+      more: {
+        title: 'Plus',
+        subtitle: 'Navigation complète et compte administrateur',
+      },
     },
     dashboard: {
       isolationBannerTitle: 'Session active : {sessionName}',
@@ -527,6 +531,10 @@ export const translations = {
       settings: {
         title: 'Engine Settings',
         subtitle: 'Allocation weightings, Telegram templates & PWA diagnostics',
+      },
+      more: {
+        title: 'More',
+        subtitle: 'Full navigation and administrator account',
       },
     },
     dashboard: {

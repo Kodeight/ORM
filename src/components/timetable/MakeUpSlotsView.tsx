@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { MakeUpSlot, SchoolSession, Teacher } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface MakeUpSlotsViewProps {
   slots: MakeUpSlot[];
@@ -73,9 +74,9 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   };
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
+    <PageContainer className="space-y-5 max-w-7xl mx-auto">
       {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-neutral-200">
+      <PageSection className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-neutral-200">
         <div>
           <h2 className="text-base font-bold text-neutral-900">
             {t.slots.title}
@@ -106,10 +107,10 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
             <span>{t.slots.openSlotBtn}</span>
           </button>
         </div>
-      </div>
+      </PageSection>
 
       {/* Slots Table */}
-      <div className="bg-white rounded-xl border border-neutral-200 overflow-hidden shadow-2xs">
+      <PageSection className="bg-white rounded-xl border border-neutral-200 overflow-hidden shadow-2xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 font-semibold uppercase text-[10px] tracking-wider">
@@ -195,7 +196,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
             </tbody>
           </table>
         </div>
-      </div>
+      </PageSection>
 
       {/* Add Slot Modal */}
       {isAddModalOpen && (
@@ -322,6 +323,6 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </PageContainer>
   );
 };

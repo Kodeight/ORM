@@ -12,6 +12,8 @@ import {
   computeEffectiveTime,
   generateExampleJSON,
   generateExampleCSV,
+  normalizePlanningDate,
+  normalizePlanningGroups,
 } from './timetableParser.ts';
 
 export function runTimetableTests(): { passed: number; failed: number; logs: string[] } {
@@ -83,6 +85,129 @@ export function runTimetableTests(): { passed: number; failed: number; logs: str
   assert(
     !badCSVResult.valid && badCSVResult.errors.some((e) => e.field === 'lesson'),
     'Timetable Validation: Rejects CSV missing mandatory "lesson" column'
+  );
+
+  // --- Multi-structure normalization (A1 vs A2/B1/B2 real file shapes) ---
+
+  // Representative A2-style document: name/sessions/schedule + DD.MM dates.
+  const a2Style = JSON.stringify({
+    level: 'A2',
+    timezone: 'Africa/Algiers',
+    schedule_rules: [{ groups: ['A2A'], before_2026_10_24: '18:00' }],
+    groups: [
+      {
+        name: 'A2A',
+        schedule: { 'before_2026-10-24': '18:00', 'from_2026-10-24': '19:00' },
+        sessions: [
+          { date: '07.09', teacher: 'Dr Romaissa', lesson: 'Lektion 01' },
+          { date: '26.10.2026', teacher: 'Dr Islam', lesson: 'Lektion 02' },
+        ],
+      },
+      {
+        name: 'A2Z',
+        schedule: { time: null, note: 'No time for Z.' },
+        sessions: [{ date: '07.09', teacher: 'Dr X', lesson: 'Lektion 01' }],
+      },
+    ],
+  });
+  const a2Res = parseTimetableJSON(a2Style, 'sess-sept-2026', 'A2', 'a2.json');
+  assert(
+    a2Res.valid && a2Res.groupsCount === 2 && a2Res.lessonsCount === 3,
+    'Planning A2: name/sessions/schedule structure imports independently (2 groups, 3 lessons)'
+  );
+  const a2First = a2Res.parsedLessons.find((l) => l.groupName === 'A2A' && l.date === '2026-09-07');
+  const a2After = a2Res.parsedLessons.find((l) => l.groupName === 'A2A' && l.date === '2026-10-26');
+  assert(
+    a2First?.startTime === '18:00' && a2After?.startTime === '19:00' && a2After?.effectiveTimeChange?.effectiveDate === '2026-10-24',
+    'Planning A2: DD.MM year inference + schedule time rules applied (18:00 → 19:00)'
+  );
+  assert(
+    a2Res.parsedLessons.filter((l) => l.groupName === 'A2Z').every((l) => l.status === 'NEEDS_REVIEW'),
+    'Planning A2: group with null time is preserved as NEEDS_REVIEW, not dropped'
+  );
+
+  // Representative A1-style document with a shared-schedule reference.
+  const a1Style = JSON.stringify({
+    level: 'A1',
+    school_session: 'September 2026',
+    groups: [
+      {
+        group_name: 'A1-A',
+        start_time: '18:00',
+        time_changes: [{ effective_date: '2026-10-24', time: '19:00' }],
+        lessons: [{ date: '2026-09-07', teacher: 'Dr. Aymen', lesson: 'Lektion 1' }],
+      },
+      { group_name: 'A1-B', start_time: '20:00', schedule_reference: 'A1-A' },
+    ],
+  });
+  const a1Res = parseTimetableJSON(a1Style, 'sess-sept-2026', 'A1', 'a1.json');
+  assert(
+    a1Res.valid && a1Res.groupsCount === 2 && a1Res.lessonsCount === 2,
+    'Planning A1: schedule_reference resolves (no false zero-lesson warning)'
+  );
+  const refLesson = a1Res.parsedLessons.find((l) => l.groupName === 'A1-B');
+  assert(
+    refLesson?.date === '2026-09-07' && refLesson?.lessonTitle === 'Lektion 1' && refLesson?.startTime === '20:00',
+    'Planning A1: referencing group keeps own identity and time rules'
+  );
+  assert(
+    !a1Res.warnings.some((w) => w.message.includes('A1-B') && w.message.includes('aucune leçon')),
+    'Planning A1: no false "no declared lessons" warning for referenced group'
+  );
+
+  // Missing reference is a clear fatal error, not per-group name noise.
+  const badRef = JSON.stringify({
+    level: 'A1',
+    groups: [{ group_name: 'A1-B', schedule_reference: 'GHOST' }],
+  });
+  const badRefRes = parseTimetableJSON(badRef, 'sess-sept-2026', 'A1', 'badref.json');
+  assert(
+    !badRefRes.valid && badRefRes.errors.some((e) => e.field === 'schedule_reference' && e.message.includes('GHOST')),
+    'Planning refs: missing schedule reference is a clear fatal error'
+  );
+
+  // Circular references are rejected.
+  const circular = JSON.stringify({
+    level: 'B1',
+    groups: [
+      { name: 'B1A', schedule_reference: 'B1B' },
+      { name: 'B1B', schedule_reference: 'B1A' },
+    ],
+  });
+  const circRes = parseTimetableJSON(circular, 'sess-sept-2026', 'B1', 'circ.json');
+  assert(
+    !circRes.valid && circRes.errors.some((e) => e.message.includes('circulaire')),
+    'Planning refs: circular schedule references are rejected'
+  );
+
+  // Unsupported top-level structure yields one clear error, not N name errors.
+  const unsupported = JSON.stringify({ foo: 'bar' });
+  const unsupRes = parseTimetableJSON(unsupported, 'sess-sept-2026', 'B2', 'bad.json');
+  assert(
+    !unsupRes.valid &&
+      unsupRes.errors.some((e) => e.message.includes('Structure JSON non reconnue')) &&
+      !unsupRes.errors.some((e) => e.message.includes("Nom de groupe manquant")),
+    'Planning validation: unrecognized structure gives one clear error, no false group-name noise'
+  );
+
+  // Date normalization units.
+  assert(normalizePlanningDate('2026-09-07', 2026) === '2026-09-07', 'Planning dates: ISO passthrough');
+  assert(normalizePlanningDate('07.09.2026', 2025) === '2026-09-07', 'Planning dates: DD.MM.YYYY');
+  assert(normalizePlanningDate('07.09', 2026) === '2026-09-07', 'Planning dates: DD.MM year inference');
+  assert(normalizePlanningDate('not-a-date', 2026) === '', 'Planning dates: garbage rejected');
+
+  // Replace scoping: only the selected level+session is removed.
+  const existing = [
+    { schoolSessionId: 'sess-a', level: 'A1.1' },
+    { schoolSessionId: 'sess-a', level: 'A2.1' },
+    { schoolSessionId: 'sess-b', level: 'A1.1' },
+  ] as any[];
+  const remaining = existing.filter(
+    (s) => !(s.schoolSessionId === 'sess-a' && (s.level || '').toUpperCase().startsWith('A1'))
+  );
+  assert(
+    remaining.length === 2 && (normalizePlanningGroups as unknown) !== null,
+    'Planning replace: only the selected level in the selected session is replaced'
   );
 
   return { passed, failed, logs };

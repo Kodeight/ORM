@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { MakeUpRequest, SchoolSession, Student } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface StudentsViewProps {
   students: Student[];
@@ -42,9 +43,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   });
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
+    <PageContainer className="space-y-5 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-neutral-200">
+      <PageSection className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-neutral-200">
         <div>
           <h2 className="text-base font-bold text-neutral-900">
             {t.students.title}
@@ -79,10 +80,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <option value="B1.1">B1.1</option>
           </select>
         </div>
-      </div>
+      </PageSection>
 
       {/* Grid of Student Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <PageSection className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((stu) => {
           const studentReqs = requests.filter((r) => r.studentId === stu.id);
           return (
@@ -138,7 +139,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             {t.students.emptyStudents}
           </div>
         )}
-      </div>
-    </div>
+      </PageSection>
+    </PageContainer>
   );
 };

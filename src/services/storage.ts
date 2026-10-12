@@ -114,8 +114,7 @@ export class AppState {
     setStored('telegramTemplates', templates);
   }
 
-  static getAuth(): { isAuthenticated: boolean; user: { name: string; email: string; role: string } | null } {
-    return getStored('auth', {
+  static getAuth(): { isAuthenticated: boolean; user: { name: string; email: string; role: string } | null } {    return getStored('auth', {
       isAuthenticated: true,
       user: {
         name: 'Coordinateur Pédagogique ODAK',
@@ -127,6 +126,15 @@ export class AppState {
 
   static saveAuth(auth: { isAuthenticated: boolean; user: { name: string; email: string; role: string } | null }): void {
     setStored('auth', auth);
+  }
+
+  /** Desktop sidebar collapse preference (desktop only — mobile uses More page). */
+  static getSidebarCollapsed(): boolean {
+    return getStored<boolean>('sidebarCollapsed', false);
+  }
+
+  static setSidebarCollapsed(collapsed: boolean): void {
+    setStored('sidebarCollapsed', collapsed);
   }
 
   static resetAllToDefaults(): void {

@@ -277,6 +277,320 @@ export function generateExampleCSV(level = 'A1'): string {
 }
 
 /**
+ * ---------------------------------------------------------------------------
+ * JSON normalization layer.
+ *
+ * Supported top-level document shapes (all verified in real planning files):
+ *
+ *   A1: { level, school_session?, time_change_effective_date?,
+ *         groups: [{ group_name, start_time?, time_changes?, lessons[] |
+ *                    schedule_reference }] }
+ *       Lesson dates are ISO "YYYY-MM-DD".
+ *
+ *   A2/B1/B2: { level, schedule_rules? (informational),
+ *         groups: [{ name, schedule?, sessions[] }] }
+ *       - "name" = group identifier, "sessions" = lessons.
+ *       - schedule = { before_<YYYY-MM-DD>: "<HH:MM>",
+ *                      from_<YYYY-MM-DD>: "<HH:MM>" } time rules.
+ *         A group may carry { time: null, note } = no declared time.
+ *       - Session dates are "DD.MM.YYYY" (B1/B2) or "DD.MM" (A2, year
+ *         inferred from sibling dates, the target session id, or current year).
+ *
+ *   Shared schedules: a group may declare "schedule_reference": "<other>"
+ *   instead of lessons. The referenced group's lessons are resolved before
+ *   validation; the importing group keeps its own identity and time rules.
+ *   Missing or circular references are fatal validation errors.
+ * ---------------------------------------------------------------------------
+ */
+
+export interface CanonicalLesson {
+  date: string;
+  /** Original date text as written in the file (for error messages). */
+  rawDate: string;
+  teacher: string;
+  lesson: string;
+  category?: string;
+  start_time?: string;
+  end_time?: string;
+}
+
+export interface CanonicalGroup {
+  group_name: string;
+  start_time: string;
+  time_changes: Array<{ effective_date: string; time: string }>;
+  lessons: CanonicalLesson[];
+  sourceIndex: number;
+}
+
+/** Normalizes ISO / DD.MM.YYYY / DD.MM dates to ISO YYYY-MM-DD. '' = invalid. */
+export function normalizePlanningDate(raw: unknown, fallbackYear: number): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  const iso = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso && isValidDateString(iso[1])) return iso[1];
+
+  const dmy = trimmed.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (dmy) {
+    const [, dd, mm, yyyy] = dmy;
+    const candidate = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    return isValidDateString(candidate) ? candidate : '';
+  }
+
+  const dm = trimmed.match(/^(\d{1,2})\.(\d{1,2})$/);
+  if (dm) {
+    const [, dd, mm] = dm;
+    const candidate = `${fallbackYear}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    return isValidDateString(candidate) ? candidate : '';
+  }
+
+  return '';
+}
+
+function inferPlanningYear(data: any, expectedSessionId: string): number {
+  if (data && Array.isArray(data.groups)) {
+    for (const g of data.groups) {
+      const lists = [g?.lessons, g?.sessions];
+      for (const list of lists) {
+        if (!Array.isArray(list)) continue;
+        for (const l of list) {
+          const d = typeof l?.date === 'string' ? l.date.trim() : '';
+          const iso = d.match(/(\d{4})-\d{2}-\d{2}/);
+          if (iso) return parseInt(iso[1], 10);
+          const dmy = d.match(/^\d{1,2}\.\d{1,2}\.(\d{4})$/);
+          if (dmy) return parseInt(dmy[1], 10);
+        }
+      }
+    }
+  }
+  const fromSession = (expectedSessionId || '').match(/(\d{4})/);
+  if (fromSession) return parseInt(fromSession[1], 10);
+  return new Date().getFullYear();
+}
+
+interface ScheduleTimes {
+  start_time: string;
+  time_changes: Array<{ effective_date: string; time: string }>;
+}
+
+/**
+ * Converts a per-group "schedule" object ({ before_<date>: time,
+ * from_<date>: time }) into canonical start_time + time_changes.
+ * Returns a note when the group explicitly declares no time.
+ */
+export function normalizeScheduleObject(
+  schedule: unknown,
+  groupLabel: string,
+  groupPath: string,
+  warnings: TimetableValidationResult['warnings']
+): ScheduleTimes & { note?: string } {
+  const out: ScheduleTimes & { note?: string } = { start_time: '', time_changes: [] };
+  if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule)) return out;
+
+  const entries = Object.entries(schedule as Record<string, unknown>);
+  if ('time' in (schedule as Record<string, unknown>) && entries.length <= 2) {
+    const t = (schedule as Record<string, unknown>).time;
+    const note = (schedule as Record<string, unknown>).note;
+    if (t === null || t === undefined || t === '') {
+      out.note = typeof note === 'string' && note ? note : `Aucun horaire déclaré pour le groupe "${groupLabel}".`;
+      warnings.push({
+        path: `${groupPath}.schedule`,
+        field: 'schedule',
+        message: out.note,
+      });
+      return out;
+    }
+  }
+
+  const befores: Array<{ date: string; time: string }> = [];
+  const froms: Array<{ date: string; time: string }> = [];
+  for (const [key, value] of entries) {
+    if (typeof value !== 'string' || !isValidTimeString(value)) continue;
+    const before = key.match(/^before_(\d{4}-\d{2}-\d{2})$/);
+    if (before && isValidDateString(before[1])) {
+      befores.push({ date: before[1], time: formatTime24h(value) });
+      continue;
+    }
+    const from = key.match(/^from_(\d{4}-\d{2}-\d{2})$/);
+    if (from && isValidDateString(from[1])) {
+      froms.push({ date: from[1], time: formatTime24h(value) });
+    }
+  }
+  befores.sort((a, b) => a.date.localeCompare(b.date));
+  froms.sort((a, b) => a.date.localeCompare(b.date));
+  if (befores.length > 0) out.start_time = befores[0].time;
+  out.time_changes = froms.map((f) => ({ effective_date: f.date, time: f.time }));
+  return out;
+}
+
+interface RawCanonicalGroup extends CanonicalGroup {
+  scheduleRef?: string;
+}
+
+/**
+ * First pass: canonicalize names, times and lesson lists without resolving
+ * references. Second pass: resolve "schedule_reference" against the group
+ * map (missing/circular references are fatal errors).
+ */
+export function normalizePlanningGroups(
+  data: any,
+  expectedSessionId: string,
+  errors: TimetableValidationResult['errors'],
+  warnings: TimetableValidationResult['warnings']
+): CanonicalGroup[] | null {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.groups)) {
+    errors.push({
+      path: 'groups',
+      field: 'groups',
+      message: 'Structure JSON non reconnue : le document doit être un objet contenant un tableau "groups" et une propriété "level".',
+      fatal: true,
+    });
+    return null;
+  }
+
+  const fallbackYear = inferPlanningYear(data, expectedSessionId);
+  const raws: RawCanonicalGroup[] = [];
+
+  data.groups.forEach((group: any, gIndex: number) => {
+    const groupPath = `groups[${gIndex}]`;
+    if (!group || typeof group !== 'object' || Array.isArray(group)) {
+      errors.push({ path: groupPath, message: `Le groupe #${gIndex + 1} est malformé.`, fatal: true });
+      return;
+    }
+
+    // Verified field variation: "group_name" (A1) or "name" (A2/B1/B2).
+    const rawGroupName = String(group.group_name ?? group.name ?? '').trim();
+    if (!rawGroupName) {
+      errors.push({
+        path: `${groupPath}.group_name`,
+        field: 'group_name',
+        message: `Nom de groupe manquant à l'index ${gIndex}.`,
+        fatal: true,
+      });
+      return;
+    }
+
+    // Times: explicit start_time/time_changes (A1) or schedule object (A2/B1/B2).
+    let startTime = typeof group.start_time === 'string' ? group.start_time.trim() : '';
+    const rawTimeChanges = Array.isArray(group.time_changes) ? group.time_changes : [];
+    let timeChanges: Array<{ effective_date: string; time: string }> = [];
+    rawTimeChanges.forEach((tc: any, tcIndex: number) => {
+      if (!tc || !isValidDateString(tc.effective_date)) {
+        warnings.push({
+          path: `groups[${gIndex}].time_changes[${tcIndex}]`,
+          message: `Date d'effet invalide "${tc?.effective_date}" pour le groupe "${rawGroupName || `#${gIndex + 1}`}".`,
+        });
+        return;
+      }
+      if (!isValidTimeString(tc.time)) {
+        warnings.push({
+          path: `groups[${gIndex}].time_changes[${tcIndex}]`,
+          message: `Nouvel horaire invalide "${tc?.time}" pour le groupe "${rawGroupName || `#${gIndex + 1}`}".`,
+        });
+        return;
+      }
+      timeChanges.push({ effective_date: tc.effective_date, time: formatTime24h(tc.time) });
+    });
+    if (group.schedule && typeof group.schedule === 'object') {
+      const sched = normalizeScheduleObject(group.schedule, rawGroupName, groupPath, warnings);
+      if (!startTime && sched.start_time) startTime = sched.start_time;
+      if (timeChanges.length === 0 && sched.time_changes.length > 0) timeChanges = sched.time_changes;
+    }
+
+    // Lessons: "lessons" (A1) or "sessions" (A2/B1/B2); or a shared reference.
+    const ref = typeof group.schedule_reference === 'string' && group.schedule_reference.trim()
+      ? group.schedule_reference.trim()
+      : undefined;
+    const rawLessons = group.lessons ?? group.sessions;
+    let lessons: CanonicalLesson[] = [];
+    if (Array.isArray(rawLessons)) {
+      lessons = rawLessons
+        .filter((l: any) => l && typeof l === 'object')
+        .map((l: any) => ({
+          date: normalizePlanningDate(l.date, fallbackYear),
+          rawDate: typeof l.date === 'string' ? l.date.trim() : '',
+          teacher: typeof l.teacher === 'string' ? l.teacher.trim() : '',
+          lesson: typeof l.lesson === 'string' ? l.lesson.trim() : '',
+          category: typeof l.category === 'string' ? l.category.trim() : undefined,
+          start_time: typeof l.start_time === 'string' ? l.start_time.trim() : undefined,
+          end_time: typeof l.end_time === 'string' ? l.end_time.trim() : undefined,
+        }));
+    } else if (!ref) {
+      warnings.push({
+        path: `${groupPath}.lessons`,
+        message: `Le groupe "${rawGroupName}" ne contient aucune leçon déclarée.`,
+      });
+    }
+
+    raws.push({
+      group_name: rawGroupName,
+      start_time: startTime,
+      time_changes: timeChanges,
+      lessons,
+      sourceIndex: gIndex,
+      scheduleRef: ref,
+    });
+  });
+
+  // Second pass: resolve shared-schedule references.
+  const byName = new Map<string, RawCanonicalGroup>();
+  for (const g of raws) {
+    if (!byName.has(g.group_name)) byName.set(g.group_name, g);
+    const lower = g.group_name.toLowerCase();
+    if (![...byName.keys()].some((k) => k.toLowerCase() === lower && k !== g.group_name)) {
+      byName.set(lower, g);
+    }
+  }
+
+  function resolve(g: RawCanonicalGroup, stack: string[]): CanonicalLesson[] | null {
+    if (g.lessons.length > 0 || !g.scheduleRef) return g.lessons;
+    if (stack.includes(g.group_name)) {
+      errors.push({
+        path: `groups[${g.sourceIndex}].schedule_reference`,
+        field: 'schedule_reference',
+        message: `Référence de planning circulaire détectée pour le groupe "${g.group_name}".`,
+        fatal: true,
+      });
+      return null;
+    }
+    const target = byName.get(g.scheduleRef) || byName.get(g.scheduleRef.toLowerCase());
+    if (!target) {
+      errors.push({
+        path: `groups[${g.sourceIndex}].schedule_reference`,
+        field: 'schedule_reference',
+        message: `Référence de planning introuvable "${g.scheduleRef}" pour le groupe "${g.group_name}".`,
+        fatal: true,
+      });
+      return null;
+    }
+    const resolved = resolve(target, [...stack, g.group_name]);
+    return resolved;
+  }
+
+  for (const g of raws) {
+    if (g.lessons.length === 0 && g.scheduleRef) {
+      const resolved = resolve(g, []);
+      if (resolved && resolved.length > 0) {
+        g.lessons = resolved;
+        warnings.push({
+          path: `groups[${g.sourceIndex}].schedule_reference`,
+          field: 'schedule_reference',
+          message: `Le groupe "${g.group_name}" partage le planning de "${g.scheduleRef}" (${resolved.length} leçons). Identité et horaires propres conservés.`,
+        });
+      } else if (resolved && resolved.length === 0) {
+        warnings.push({
+          path: `groups[${g.sourceIndex}].schedule_reference`,
+          message: `Le groupe "${g.group_name}" référence "${g.scheduleRef}" qui ne contient aucune leçon.`,
+        });
+      }
+    }
+  }
+
+  return raws.map(({ scheduleRef: _ref, ...canonical }) => canonical);
+}
+
+/**
  * Validates and parses JSON Timetable content
  */
 export function parseTimetableJSON(
@@ -354,17 +668,29 @@ export function parseTimetableJSON(
     });
   }
 
-  // 2. School Session check (if present in JSON)
-  if (data.school_session_id && data.school_session_id.trim() !== expectedSessionId) {
+  // 2. School Session check (if present in JSON: "school_session_id" or "school_session")
+  const fileSessionId = (data.school_session_id || data.school_session || '').trim();
+  if (fileSessionId && fileSessionId !== expectedSessionId) {
     warnings.push({
       path: 'school_session_id',
       field: 'school_session_id',
-      message: `La session dans le fichier ("${data.school_session_id}") sera réassignée à la session active sélectionnée ("${expectedSessionId}").`,
+      message: `La session dans le fichier ("${fileSessionId}") sera réassignée à la session active sélectionnée ("${expectedSessionId}").`,
     });
   }
 
-  // 3. Groups validation
-  if (!Array.isArray(data.groups) || data.groups.length === 0) {
+  // 3. Groups validation + normalization (single path — see normalizePlanningGroups).
+  // Unsupported structures produce one clear error here, never per-index noise.
+
+  const seenIdentityKeys = new Set<string>();
+
+  // Normalize all supported structures (A1 lessons, A2/B1/B2 sessions,
+  // schedule objects, shared references) into one canonical format.
+  // Counts below are computed from this normalized data.
+  const canonicalGroups = normalizePlanningGroups(data, expectedSessionId, errors, warnings);
+  if (!canonicalGroups) {
+    return resultTemplate;
+  }
+  if (canonicalGroups.length === 0) {
     errors.push({
       path: 'groups',
       field: 'groups',
@@ -374,29 +700,10 @@ export function parseTimetableJSON(
     return resultTemplate;
   }
 
-  const seenIdentityKeys = new Set<string>();
-
-  data.groups.forEach((group: TimetableGroupDefinition, gIndex: number) => {
+  canonicalGroups.forEach((group) => {
+    const gIndex = group.sourceIndex;
     const groupPath = `groups[${gIndex}]`;
-    if (!group || typeof group !== 'object') {
-      errors.push({
-        path: groupPath,
-        message: `Le groupe #${gIndex + 1} est malformé.`,
-        fatal: true,
-      });
-      return;
-    }
-
-    const rawGroupName = (group.group_name || '').trim();
-    if (!rawGroupName) {
-      errors.push({
-        path: `${groupPath}.group_name`,
-        field: 'group_name',
-        message: `Nom de groupe manquant à l'index ${gIndex}.`,
-        fatal: true,
-      });
-      return;
-    }
+    const rawGroupName = group.group_name;
 
     const { individualGroups, sharedLabel } = splitSharedGroups(rawGroupName);
     individualGroups.forEach((g) => detectedGroupsSet.add(g));
@@ -409,8 +716,10 @@ export function parseTimetableJSON(
       });
     }
 
-    // Check base start_time
-    const baseStartTime = group.start_time ? formatTime24h(group.start_time) : '';
+    // Check base start_time (canonicalized from start_time or schedule object)
+    const baseStartTime = group.start_time && isValidTimeString(group.start_time)
+      ? formatTime24h(group.start_time)
+      : '';
     if (group.start_time && !isValidTimeString(group.start_time)) {
       warnings.push({
         path: `${groupPath}.start_time`,
@@ -425,45 +734,24 @@ export function parseTimetableJSON(
       });
     }
 
-    // Validate time_changes
-    if (group.time_changes && Array.isArray(group.time_changes)) {
-      group.time_changes.forEach((tc, tcIndex: number) => {
-        if (!tc || !isValidDateString(tc.effective_date)) {
-          warnings.push({
-            path: `${groupPath}.time_changes[${tcIndex}]`,
-            message: `Date d'effet invalide "${tc?.effective_date}" pour le groupe "${rawGroupName}".`,
-          });
-        }
-        if (!tc || !isValidTimeString(tc.time)) {
-          warnings.push({
-            path: `${groupPath}.time_changes[${tcIndex}]`,
-            message: `Nouvel horaire invalide "${tc?.time}" pour le groupe "${rawGroupName}".`,
-          });
-        }
-      });
-    }
+    // time_changes were validated during normalization; nothing to re-check.
 
-    // Validate lessons
-    if (!Array.isArray(group.lessons) || group.lessons.length === 0) {
-      warnings.push({
-        path: `${groupPath}.lessons`,
-        message: `Le groupe "${rawGroupName}" ne contient aucune leçon déclarée.`,
-      });
-      return;
-    }
+    // Empty lesson lists were already reported during normalization
+    // (missing array, unresolvable reference, or shared-schedule notice).
+    // A group with zero effective lessons contributes no records.
 
     group.lessons.forEach((lesson, lIndex: number) => {
       const lessonPath = `${groupPath}.lessons[${lIndex}]`;
-      const lessonDate = (lesson.date || '').trim();
+      const lessonDate = lesson.date;
       const teacherName = (lesson.teacher || '').trim();
       const lessonTitle = (lesson.lesson || '').trim();
       const category = (lesson.category || 'Lesson').trim();
 
-      if (!isValidDateString(lessonDate)) {
+      if (!lessonDate || !isValidDateString(lessonDate)) {
         errors.push({
           path: `${lessonPath}.date`,
           field: 'date',
-          message: `Date invalide ou manquante "${lessonDate}" (Groupe ${rawGroupName}, leçon #${lIndex + 1}). Format attendu: YYYY-MM-DD.`,
+          message: `Date invalide ou manquante "${lesson.rawDate || lessonDate}" (Groupe ${rawGroupName}, leçon #${lIndex + 1}). Formats acceptés: YYYY-MM-DD, DD.MM.YYYY, DD.MM.`,
           fatal: true,
         });
         return;

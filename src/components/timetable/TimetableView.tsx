@@ -25,6 +25,7 @@ import {
   generateExampleJSON,
   generateExampleCSV,
 } from '../../services/timetableParser';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface TimetableViewProps {
   timetable: TimetableSlot[];
@@ -111,6 +112,15 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   }, [sessionTimetable, selectedLevel, selectedGroup, searchQuery]);
 
   // File selection & parse
+  const resetFileState = () => {
+    setImportFile(null);
+    setFileContent('');
+    setFileFormat(null);
+    setValidationResult(null);
+    setIsProcessingFile(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -224,7 +234,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <PageContainer className="space-y-6 max-w-7xl mx-auto">
       {/* Toast Notification */}
       {importSuccessNotice && (
         <div className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-800 text-emerald-200 text-xs font-semibold flex items-center justify-between">
@@ -242,7 +252,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       )}
 
       {/* Primary Header Card (Apple Precision & High Density) */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 text-white shadow-xl">
+      <PageSection className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 text-white shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-xs text-neutral-400 mb-1">
@@ -282,9 +292,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
             <button
               onClick={() => {
-                setValidationResult(null);
-                setImportFile(null);
-                setFileContent('');
+                resetFileState();
                 setIsImportModalOpen(true);
               }}
               className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-2 cursor-pointer"
@@ -379,9 +387,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             </div>
           </div>
         </div>
-      </div>
+      </PageSection>
 
       {/* Main Content Area */}
+      <PageSection>
       {filteredSlots.length === 0 ? (
         <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center shadow-xs">
           <Calendar className="w-10 h-10 text-neutral-300 mx-auto mb-3" />
@@ -518,6 +527,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           </div>
         </div>
       )}
+      </PageSection>
 
       {/* IMPORT MODAL (Apple Sheet / Overlay Design) */}
       {isImportModalOpen && (
@@ -554,7 +564,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                         type="button"
                         onClick={() => {
                           setImportTargetLevel(lvl);
-                          setValidationResult(null);
+                          // Never validate a previous level's file as the new level.
+                          resetFileState();
                         }}
                         className={`py-2 text-xs font-bold rounded-lg border transition ${
                           importTargetLevel === lvl
@@ -576,7 +587,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     value={importTargetSessionId}
                     onChange={(e) => {
                       setImportTargetSessionId(e.target.value);
-                      setValidationResult(null);
+                      resetFileState();
                     }}
                     className="w-full text-xs p-2.5 rounded-lg border border-neutral-300 font-medium bg-white focus:outline-none focus:ring-1 focus:ring-neutral-900"
                   >
@@ -812,6 +823,6 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </PageContainer>
   );
 };

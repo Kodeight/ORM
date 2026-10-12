@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { Teacher } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface TeachersViewProps {
   teachers: Teacher[];
@@ -17,9 +18,9 @@ export const TeachersView: React.FC<TeachersViewProps> = ({ teachers }) => {
   const { t } = useLanguage();
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
+    <PageContainer className="space-y-5 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs">
+      <PageSection className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs">
         <div>
           <h2 className="text-base font-bold text-neutral-900">
             {t.teachers.title}
@@ -31,10 +32,10 @@ export const TeachersView: React.FC<TeachersViewProps> = ({ teachers }) => {
         <span className="text-xs font-mono tabular-nums text-neutral-500 bg-neutral-100 px-2.5 py-1 rounded-lg">
           {teachers.length} enseignant{teachers.length > 1 ? 's' : ''}
         </span>
-      </div>
+      </PageSection>
 
       {/* Grid of Teacher Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <PageSection className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {teachers.map((teacher) => (
           <div
             key={teacher.id}
@@ -98,7 +99,7 @@ export const TeachersView: React.FC<TeachersViewProps> = ({ teachers }) => {
             </p>
           </div>
         )}
-      </div>
-    </div>
+      </PageSection>
+    </PageContainer>
   );
 };

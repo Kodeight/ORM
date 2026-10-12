@@ -12,6 +12,7 @@ import {
   Student,
 } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ExceptionQueueViewProps {
   exceptions: ExceptionItem[];
@@ -99,9 +100,9 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
   };
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
+    <PageContainer className="space-y-5 max-w-7xl mx-auto">
       {/* Overview Banner */}
-      <div className="bg-white p-5 rounded-xl border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <PageSection className="bg-white p-5 rounded-xl border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-600 shrink-0">
             <AlertTriangle className="w-5 h-5" />
@@ -135,10 +136,10 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             <option value="NO_SLOTS_AVAILABLE">{t.exceptions.filterCapacity}</option>
           </select>
         </div>
-      </div>
+      </PageSection>
 
       {/* Exception Cards Grid */}
-      <div className="space-y-3">
+      <PageSection className="space-y-3">
         {filteredExceptions.map((item) => (
           <div
             key={item.id}
@@ -236,7 +237,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             {t.exceptions.emptyExceptions}
           </div>
         )}
-      </div>
+      </PageSection>
 
       {/* Resolution Action Modal */}
       {selectedException && (
@@ -335,6 +336,6 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </PageContainer>
   );
 };

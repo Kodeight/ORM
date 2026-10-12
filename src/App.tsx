@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { NavSection, Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { MobileNav } from './components/layout/MobileNav';
+import { MorePage } from './components/layout/MorePage';
 import { OfflineIndicator } from './components/layout/OfflineIndicator';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { RequestsView } from './components/requests/RequestsView';
@@ -31,6 +32,7 @@ import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus } from './services/sessionService';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
+import { AppState } from './services/storage';
 import { useLanguage } from './i18n/LanguageContext';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -57,8 +59,14 @@ export default function App() {
   const [currentSection, setCurrentSection] = useState<NavSection>('dashboard');
   const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>('ALL');
   const [selectedRequestForDetail, setSelectedRequestForDetail] = useState<MakeUpRequest | null>(null);
-  // Sidebar collapsed state — single source of truth for layout + sidebar
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // Sidebar collapsed state — single source of truth, persisted per device.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => AppState.getSidebarCollapsed());
+  const handleToggleSidebar = () => {
+    setSidebarCollapsed((v) => {
+      AppState.setSidebarCollapsed(!v);
+      return !v;
+    });
+  };
 
   // Toast Feedback State
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(
@@ -440,7 +448,7 @@ export default function App() {
 
   // 4. Authenticated Administrator Workspace Flow
   return (
-    <div className="flex h-screen bg-neutral-100 text-neutral-900 font-sans overflow-hidden">
+    <div className="flex h-screen bg-neutral-100 text-neutral-900 font-sans overflow-hidden overflow-x-clip">
       {/* Desktop Dark Sidebar */}
       <Sidebar
         currentSection={currentSection}
@@ -451,11 +459,11 @@ export default function App() {
         currentUser={currentUser}
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
-        onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
+        onToggleCollapsed={handleToggleSidebar}
       />
 
       {/* Main Content Viewport */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col h-screen min-w-0 overflow-hidden">
         {/* Top Header */}
         <Header
           currentSection={currentSection}
@@ -587,6 +595,19 @@ export default function App() {
               />
             )}
 
+            {currentSection === 'more' && (
+              <MorePage
+                key="more"
+                currentSection={currentSection}
+                onSelectSection={setCurrentSection}
+                pendingRequestsCount={pendingRequestsCount}
+                exceptionsCount={exceptionsCount}
+                activeSession={activeSession}
+                currentUser={currentUser}
+                onLogout={handleLogout}
+              />
+            )}
+
             {currentSection === 'settings' && (
               <SettingsView
                 key="settings"
@@ -609,15 +630,12 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation & Drawer */}
+      {/* Mobile Bottom Navigation (dedicated More page — no desktop sidebar) */}
       <MobileNav
         currentSection={currentSection}
         onSelectSection={setCurrentSection}
         pendingRequestsCount={pendingRequestsCount}
         exceptionsCount={exceptionsCount}
-        activeSession={activeSession}
-        currentUser={currentUser}
-        onLogout={handleLogout}
       />
 
       {/* Toast Notification */}

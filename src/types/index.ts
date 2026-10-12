@@ -108,6 +108,22 @@ export interface TimetableGroupDefinition {
     start_time?: string;
     end_time?: string;
   }>;
+  // Verified variants found in real planning files (A2/B1/B2 + shared refs):
+  // - "name" instead of "group_name", "sessions" instead of "lessons".
+  // - "schedule": per-group time rules, e.g. { before_2026-10-24: "18:00",
+  //   from_2026-10-24: "19:00" } (A2Z uses { time: null, note } = no time).
+  // - "schedule_reference": name of another group whose lessons are shared.
+  name?: string;
+  sessions?: Array<{
+    date: string;
+    teacher: string;
+    lesson: string;
+    category?: string;
+    start_time?: string;
+    end_time?: string;
+  }>;
+  schedule?: Record<string, string | null>;
+  schedule_reference?: string;
 }
 
 export interface TimetableJSONSchema {
