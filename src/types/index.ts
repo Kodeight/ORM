@@ -1,4 +1,4 @@
-export type SchoolSessionStatus = 'ACTIVE' | 'UPCOMING' | 'ARCHIVED';
+export type SchoolSessionStatus = 'ACTIVE' | 'UPCOMING' | 'COMPLETED' | 'ARCHIVED';
 
 export interface SchoolSession {
   id: string; // e.g. "sess-sept-2026"

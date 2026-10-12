@@ -9,6 +9,7 @@ import { SchoolSession } from '../../types';
 import { NavSection } from './Sidebar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { calculateSessionStatus, getSessionStatusLabel } from '../../services/sessionService';
 
 interface HeaderProps {
   currentSection: NavSection;
@@ -85,11 +86,15 @@ export const Header: React.FC<HeaderProps> = ({
                 onChange={(e) => onSelectSession(e.target.value)}
                 className="bg-transparent font-bold text-neutral-900 focus:outline-none cursor-pointer pr-4 text-xs font-mono"
               >
-                {sessions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.shortCode} {s.status === 'ACTIVE' ? `(${t.common.active})` : `(${s.status})`}
-                  </option>
-                ))}
+                {sessions.map((s) => {
+                  const status = calculateSessionStatus(s.startDate, s.endDate);
+                  const statusLabel = getSessionStatusLabel(status, 'fr');
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.shortCode} ({statusLabel})
+                    </option>
+                  );
+                })}
               </select>
               <ChevronDown className="w-3 h-3 text-neutral-400 -ml-3 pointer-events-none" />
             </div>

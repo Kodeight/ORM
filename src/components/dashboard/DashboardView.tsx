@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Clock,
   Send,
-  Video,
   AlertTriangle,
   ChevronRight,
   TrendingUp,
@@ -26,6 +25,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ExceptionItem, MakeUpRequest, MakeUpSlot, SchoolSession } from '../../types';
 import { NavSection } from '../layout/Sidebar';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { calculateSessionStatus, getSessionStatusLabel } from '../../services/sessionService';
 
 interface DashboardViewProps {
   requests: MakeUpRequest[];
@@ -68,12 +68,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ).length;
   const unresolvedExceptionsCount = sessionExceptions.filter((e) => !e.resolved).length;
 
-  // Zoom links pending sending for confirmed/approved sessions
-  const zoomLinksToSend = sessionRequests.filter(
-    (r) =>
-      (r.status === 'APPROVED' || r.status === 'CONFIRMED') &&
-      r.zoomStatus !== 'SENT'
-  );
 
   // Priority queue items: requests needing immediate human attention
   const priorityQueue = sessionRequests
@@ -132,7 +126,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : 'Toutes les sessions scolaires'}
               </span>
               <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                {activeSession?.status || 'ISOLATION ACTIVE'}
+                {activeSession
+                  ? getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')
+                  : 'ISOLATION ACTIVE'}
               </span>
             </div>
             <p className="text-xs text-neutral-400 mt-0.5">
@@ -398,50 +394,68 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Zoom Follow-up & Quick Setup */}
+        {/* Right Column: Make-Up Slots Operational Capacity & Rules */}
         <div className="space-y-6">
-          {/* Zoom Follow-up Checklist */}
+          {/* Active Make-Up Slots Capacity & Availability */}
           <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs">
             <div className="flex items-center justify-between pb-3 border-b border-neutral-100 mb-3">
               <div className="flex items-center gap-2">
-                <Video className="w-4 h-4 text-red-600" />
-                <h3 className="text-sm font-bold text-neutral-900">{t.dashboard.zoomFollowUpTitle}</h3>
+                <Clock className="w-4 h-4 text-red-600" />
+                <h3 className="text-sm font-bold text-neutral-900">Créneaux de rattrapage</h3>
               </div>
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-600 tabular-nums">
-                {t.dashboard.zoomPendingCount.replace('{count}', zoomLinksToSend.length.toString())}
-              </span>
+              <button
+                onClick={() => onNavigate('slots')}
+                className="text-[11px] font-semibold text-red-600 hover:text-red-700 flex items-center gap-0.5 cursor-pointer"
+              >
+                <span>Gérer</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
             </div>
 
             <div className="space-y-3">
-              {zoomLinksToSend.length === 0 ? (
+              {slots.length === 0 ? (
                 <div className="py-6 text-center text-xs text-neutral-500">
                   <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
-                  {t.dashboard.zoomAllSent}
+                  Aucun créneau ouvert pour cette session
                 </div>
               ) : (
-                zoomLinksToSend.slice(0, 4).map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => onOpenRequest(item)}
-                    className="p-3 rounded-lg border border-neutral-200 hover:border-neutral-300 hover:bg-neutral-50/70 transition cursor-pointer text-xs space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-neutral-900">{item.studentName}</span>
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
-                        {item.zoomStatus === 'READY_TO_SEND' ? t.dashboard.zoomReady : t.dashboard.zoomMissing}
-                      </span>
+                slots.slice(0, 4).map((slot) => {
+                  const available = (slot.maxCapacity ?? 3) - (slot.bookedCount ?? 0);
+                  const isFull = available <= 0;
+                  return (
+                    <div
+                      key={slot.id}
+                      onClick={() => onNavigate('slots')}
+                      className="p-3 rounded-lg border border-neutral-200 hover:border-neutral-300 hover:bg-neutral-50/70 transition cursor-pointer text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-neutral-900 font-mono text-[11px] truncate max-w-[140px]">
+                          {slot.level} · {slot.lessonTitle || slot.lessonId}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            isFull
+                              ? 'bg-red-50 text-red-700'
+                              : available <= 1
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {isFull ? 'Complet' : `${available} place(s) dispo`}
+                        </span>
+                      </div>
+                      <p className="text-neutral-600 truncate text-[11px] font-medium">
+                        {slot.dayOfWeek} {slot.date} · {slot.startTime} - {slot.endTime}
+                      </p>
+                      <div className="flex items-center justify-between pt-1 text-[11px] text-neutral-500">
+                        <span>{t.common.teacher} : {slot.teacherName}</span>
+                        <span className="font-semibold text-neutral-800">
+                          {slot.bookedCount ?? 0}/{slot.maxCapacity ?? 3}
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-neutral-500 truncate text-[11px]">
-                      {item.missedLessonTitle}
-                    </p>
-                    <div className="flex items-center justify-between pt-1 text-[11px] text-neutral-600">
-                      <span>{t.common.teacher} : {item.regularTeacherName}</span>
-                      <span className="font-medium text-red-600 hover:underline">
-                        {t.dashboard.openCard}
-                      </span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

@@ -108,22 +108,20 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 
           {/* Drawer Content */}
           <div className="relative w-4/5 max-w-xs bg-neutral-950 h-full flex flex-col z-10 border-r border-neutral-800 shadow-2xl">
-            {/* Header — Unboxed logo and uppercase ODAK AKADEMIE */}
-            <div className="p-4 border-b border-neutral-800 flex items-center justify-between">
-              <div className="flex flex-col gap-1">
+            {/* Header — Unboxed logo with subtle red light flow */}
+            <div className="relative p-4 border-b border-neutral-800 flex items-center justify-between overflow-hidden">
+              <div className="odak-logo-ambient-glow" aria-hidden="true" />
+              <div className="relative z-10 flex items-center">
                 <img
                   src="/logo.png"
                   alt="ODAK AKADEMIE"
-                  className="h-8 w-auto max-w-[150px] object-contain object-left select-none"
+                  className="h-8 w-auto max-w-[150px] object-contain object-left select-none drop-shadow-[0_2px_8px_rgba(220,38,38,0.35)]"
                 />
-                <span className="text-xs font-extrabold text-white uppercase tracking-wider">
-                  ODAK AKADEMIE
-                </span>
               </div>
 
               <button
                 onClick={() => setDrawerOpen(false)}
-                className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                className="relative z-10 p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
                 aria-label="Fermer le menu"
               >
                 <X className="w-6 h-6" />
@@ -160,12 +158,12 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                     onClick={() => handleTabClick(item.id)}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer min-h-[44px] ${
                       isActive
-                        ? 'bg-neutral-800 text-white font-semibold'
-                        : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
+                        ? 'odak-sidebar-active text-white font-semibold'
+                        : 'odak-sidebar-hover text-neutral-400 hover:text-white border-l-[2.5px] border-transparent'
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <Icon className={`w-4 h-4 ${isActive ? 'text-red-400' : 'text-neutral-400'}`} />
+                      <Icon className={`w-4 h-4 ${isActive ? 'text-red-400 drop-shadow-[0_0_6px_rgba(239,68,68,0.8)]' : 'text-neutral-400'}`} />
                       <span>{item.label}</span>
                     </div>
                     {item.badge && item.badge > 0 ? (

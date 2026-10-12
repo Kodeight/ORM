@@ -10,8 +10,14 @@ import {
   AlertTriangle,
   Check,
 } from 'lucide-react';
-import { MakeUpRequest, MakeUpSlot, SchoolSession } from '../../types';
+import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import {
+  calculateSessionStatus,
+  getSessionStatusLabel,
+  getSessionStatusBadgeClass,
+  getTodayInAlgiers,
+} from '../../services/sessionService';
 
 interface SchoolSessionsViewProps {
   sessions: SchoolSession[];
@@ -20,7 +26,7 @@ interface SchoolSessionsViewProps {
   slots: MakeUpSlot[];
   onSelectActiveSession: (id: string) => void;
   onAddSession: (newSession: SchoolSession) => void;
-  onUpdateSessionStatus: (id: string, status: 'ACTIVE' | 'UPCOMING' | 'ARCHIVED') => void;
+  onUpdateSessionStatus?: (id: string, status: SchoolSessionStatus) => void;
   onUpdateSessionSheets: (sessionId: string, spreadsheetId: string, worksheetName: string, connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR') => void;
 }
 
@@ -55,14 +61,18 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     e.preventDefault();
     if (!name.trim() || !shortCode.trim()) return;
 
+    const start = startDate || getTodayInAlgiers();
+    const end = endDate || '2027-06-30';
+    const computedStatus = calculateSessionStatus(start, end);
+
     const newId = `sess-${shortCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString().slice(-4)}`;
     const newSession: SchoolSession = {
       id: newId,
       name,
       shortCode: shortCode.toUpperCase(),
-      startDate: startDate || new Date().toISOString().split('T')[0],
-      endDate: endDate || '2027-06-30',
-      status: 'UPCOMING',
+      startDate: start,
+      endDate: end,
+      status: computedStatus,
       totalStudents: 0,
       totalRequests: 0,
       worksheetName: 'Form Responses 1',
@@ -157,6 +167,11 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
           const reqCount = requests.filter((r) => r.schoolSessionId === sess.id).length;
           const slotCount = slots.filter((s) => s.schoolSessionId === sess.id).length;
 
+          // Dynamically calculate chronological session status from configured start and end dates
+          const dynamicStatus = calculateSessionStatus(sess.startDate, sess.endDate);
+          const statusLabel = getSessionStatusLabel(dynamicStatus, 'fr');
+          const statusBadgeClass = getSessionStatusBadgeClass(dynamicStatus);
+
           return (
             <div
               key={sess.id}
@@ -172,15 +187,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                     {sess.shortCode}
                   </span>
                   <span
-                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                      sess.status === 'ACTIVE'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : sess.status === 'UPCOMING'
-                        ? 'bg-blue-100 text-blue-800'
-                        : 'bg-neutral-100 text-neutral-600'
-                    }`}
+                    className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${statusBadgeClass}`}
                   >
-                    {sess.status === 'ACTIVE' ? t.common.active.toUpperCase() : sess.status === 'UPCOMING' ? t.common.upcoming.toUpperCase() : t.common.archived.toUpperCase()}
+                    {statusLabel}
                   </span>
                 </div>
 
@@ -233,7 +242,6 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   <button
                     onClick={() => {
                       onSelectActiveSession(sess.id);
-                      onUpdateSessionStatus(sess.id, 'ACTIVE');
                     }}
                     className="w-full py-2 px-3 rounded-lg border border-neutral-300 hover:border-red-600 bg-white hover:bg-red-50 text-neutral-800 hover:text-red-700 font-bold text-xs transition cursor-pointer"
                   >

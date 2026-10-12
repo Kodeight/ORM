@@ -1,6 +1,7 @@
 import { runSchedulingInvariantTests } from './src/services/schedulingEngine.test.ts';
 import { runAuthenticationSecurityTests } from './src/server/auth.test.ts';
 import { runTimetableTests } from './src/services/timetableParser.test.ts';
+import { runSessionServiceTests } from './src/services/sessionService.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -21,14 +22,17 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed;
+  console.log('\n--- Running ODAK Rattrapage School Session Status Date Logic Tests ---');
+  const sessionResults = runSessionServiceTests();
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {
     process.exit(1);
   } else {
-    console.log('All scheduling invariants and authentication security tests passed successfully.');
+    console.log('All scheduling invariants, session date logic, and authentication security tests passed successfully.');
   }
 }
 

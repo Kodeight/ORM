@@ -28,6 +28,7 @@ import {
   INITIAL_TEACHERS,
   INITIAL_TIMETABLE,
 } from '../services/mockData.ts';
+import { enrichSessionsWithComputedStatus } from '../services/sessionService.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
 
 const DATA_FILE = path.resolve(process.cwd(), '.app-data.json');
@@ -124,6 +125,11 @@ export function getAppData(): AppDataPayload {
     }
   }
 
+  // Ensure school sessions always have dynamic status computed from dates
+  if (Array.isArray(loadedData.schoolSessions)) {
+    loadedData.schoolSessions = enrichSessionsWithComputedStatus(loadedData.schoolSessions);
+  }
+
   return loadedData;
 }
 
@@ -143,9 +149,15 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
     current = getCleanEmptyData();
   }
 
+  // Normalise school sessions with dynamically calculated status
+  const normalizedData = { ...data };
+  if (Array.isArray(normalizedData.schoolSessions)) {
+    normalizedData.schoolSessions = enrichSessionsWithComputedStatus(normalizedData.schoolSessions);
+  }
+
   const merged: AppDataPayload = {
     ...current,
-    ...data,
+    ...normalizedData,
     updatedAt: new Date().toISOString(),
   };
 

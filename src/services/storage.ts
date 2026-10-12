@@ -19,6 +19,7 @@ import {
   INITIAL_TIMETABLE,
 } from './mockData.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './schedulingEngine.ts';
+import { enrichSessionsWithComputedStatus } from './sessionService.ts';
 
 export type { TelegramTemplate };
 export { DEFAULT_TELEGRAM_TEMPLATES };
@@ -52,11 +53,13 @@ export class AppState {
   }
 
   static getSchoolSessions(): SchoolSession[] {
-    return getStored<SchoolSession[]>('schoolSessions', INITIAL_SCHOOL_SESSIONS);
+    const sessions = getStored<SchoolSession[]>('schoolSessions', INITIAL_SCHOOL_SESSIONS);
+    return enrichSessionsWithComputedStatus(sessions);
   }
 
   static saveSchoolSessions(sessions: SchoolSession[]): void {
-    setStored('schoolSessions', sessions);
+    const enriched = enrichSessionsWithComputedStatus(sessions);
+    setStored('schoolSessions', enriched);
   }
 
   static getTeachers(): Teacher[] {

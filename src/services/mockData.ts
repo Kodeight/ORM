@@ -14,7 +14,7 @@ export const INITIAL_SCHOOL_SESSIONS: SchoolSession[] = [
     name: 'Session Septembre 2026',
     shortCode: 'SEPT-26',
     startDate: '2026-09-01',
-    endDate: '2026-11-15',
+    endDate: '2026-11-30',
     status: 'ACTIVE',
     totalStudents: 142,
     totalRequests: 28,

@@ -131,25 +131,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside className="hidden lg:flex w-64 flex-col bg-neutral-950 border-r border-neutral-800/90 text-neutral-200 select-none shrink-0 h-screen sticky top-0 z-30">
-      {/* Brand Header — Official Logo directly against sidebar background (no black box, no frame) */}
-      <div className="px-5 py-5 border-b border-neutral-800/80">
-        <div className="flex flex-col gap-2">
-          {/* Logo directly on dark background */}
-          <img
-            src="/logo.png"
-            alt="ODAK AKADEMIE"
-            className="h-10 w-auto max-w-[190px] object-contain object-left select-none"
-          />
-          <div>
-            {/* Wordmark: ODAK AKADEMIE in uppercase with clean typography */}
-            <div className="text-sm font-extrabold tracking-wider text-white uppercase font-sans">
-              ODAK AKADEMIE
-            </div>
-            {/* Secondary subtitle */}
-            <p className="text-[11px] font-medium text-neutral-400 tracking-tight">
-              {t.common.subtagline || 'Gestion des rattrapages'}
-            </p>
+    <aside className="hidden lg:flex w-64 flex-col bg-neutral-950 border-r border-neutral-800/90 text-neutral-200 select-none shrink-0 h-screen sticky top-0 z-30 shadow-[4px_0_24px_-4px_rgba(0,0,0,0.5)]">
+      {/* Brand Header — Official Logo with subtle red light flow behind it */}
+      <div className="relative px-5 py-5 border-b border-neutral-800/80 overflow-hidden flex items-center">
+        {/* Subtle flowing red ambient glow behind the logo */}
+        <div className="odak-logo-ambient-glow" aria-hidden="true" />
+
+        <div className="relative z-10 flex items-center">
+          {/* Logo directly on dark background with gentle glow accent */}
+          <div className="relative inline-block w-fit py-1">
+            <img
+              src="/logo.png"
+              alt="ODAK AKADEMIE"
+              className="h-10 w-auto max-w-[200px] object-contain object-left select-none drop-shadow-[0_2px_10px_rgba(220,38,38,0.35)]"
+            />
           </div>
         </div>
       </div>
@@ -158,7 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {activeSession ? (
         <div className="px-5 py-2.5 bg-neutral-900/60 border-b border-neutral-800/60 flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 truncate">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 shadow-[0_0_6px_rgba(16,185,129,0.6)]" />
             <span className="text-neutral-400 text-[11px] truncate">{t.common.activePeriod}</span>
             <span className="font-bold text-white text-[11px] truncate font-mono">
               {activeSession.shortCode}
@@ -186,16 +181,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     key={item.id}
                     onClick={() => onSelectSection(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all group cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-1 focus-visible:ring-offset-neutral-950 ${
                       isActive
-                        ? 'bg-neutral-800/90 text-white font-semibold shadow-2xs'
-                        : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/70'
+                        ? 'odak-sidebar-active text-white font-semibold'
+                        : 'odak-sidebar-hover text-neutral-400 hover:text-neutral-100 border-l-[2.5px] border-transparent'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 truncate">
                       <Icon
                         className={`w-4 h-4 shrink-0 transition-colors ${
-                          isActive ? 'text-red-400' : 'text-neutral-400 group-hover:text-neutral-200'
+                          isActive
+                            ? 'text-red-400 drop-shadow-[0_0_6px_rgba(239,68,68,0.8)]'
+                            : 'text-neutral-400 group-hover:text-neutral-200'
                         }`}
                       />
                       <span className="truncate">{item.label}</span>

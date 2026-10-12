@@ -19,6 +19,7 @@ import {
   MakeUpRequest,
   MakeUpSlot,
   SchoolSession,
+  SchoolSessionStatus,
   Student,
   Teacher,
   TelegramTemplate,
@@ -28,6 +29,7 @@ import {
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
+import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus } from './services/sessionService';
 import { useLanguage } from './i18n/LanguageContext';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -122,9 +124,11 @@ export default function App() {
   const loadPersistedData = async () => {
     try {
       const data = await ApiClient.getAppData();
-      setSchoolSessions(data.schoolSessions || []);
+      const rawSessions = data.schoolSessions || [];
+      const enrichedSessions = enrichSessionsWithComputedStatus(rawSessions);
+      setSchoolSessions(enrichedSessions);
       setActiveSessionId(
-        data.activeSessionId || (data.schoolSessions && data.schoolSessions[0] ? data.schoolSessions[0].id : '')
+        data.activeSessionId || (enrichedSessions[0] ? enrichedSessions[0].id : '')
       );
       setTeachers(data.teachers || []);
       setStudents(data.students || []);
@@ -229,24 +233,22 @@ export default function App() {
   };
 
   const handleAddSchoolSession = (newSession: SchoolSession) => {
-    const nextSessions = [...schoolSessions, newSession];
+    const enriched = enrichSessionWithComputedStatus(newSession);
+    const nextSessions = [...schoolSessions, enriched];
     setSchoolSessions(nextSessions);
     if (!activeSessionId) {
-      setActiveSessionId(newSession.id);
+      setActiveSessionId(enriched.id);
     }
-    syncToServer({ schoolSessions: nextSessions, activeSessionId: activeSessionId || newSession.id });
-    showToast(`${newSession.name} créée avec succès.`);
+    syncToServer({ schoolSessions: nextSessions, activeSessionId: activeSessionId || enriched.id });
+    showToast(`${enriched.name} créée avec succès.`);
   };
 
   const handleUpdateSessionStatus = (
     id: string,
-    status: 'ACTIVE' | 'UPCOMING' | 'ARCHIVED'
+    status: SchoolSessionStatus
   ) => {
     const nextSessions = schoolSessions.map((s) => {
       if (s.id === id) return { ...s, status };
-      if (status === 'ACTIVE' && s.id !== id && s.status === 'ACTIVE') {
-        return { ...s, status: 'UPCOMING' as const };
-      }
       return s;
     });
     setSchoolSessions(nextSessions);
