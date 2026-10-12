@@ -18,10 +18,13 @@ import {
 import { ImportPreviewRow, MakeUpRequest, SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { parseCSVLine } from '../../services/timetableParser';
+import { getAuthHeaders } from '../../services/apiClient';
+import { AIClient } from '../../services/aiClient';
 
 interface ImportViewProps {
   activeSession: SchoolSession | undefined;
   onImportRequests: (imported: MakeUpRequest[]) => void;
+  onAnalyzeComplete?: (serverRequests: MakeUpRequest[]) => void;
 }
 
 interface ServerSheetsStatus {
@@ -47,6 +50,7 @@ interface ImportSummaryLog {
 export const ImportView: React.FC<ImportViewProps> = ({
   activeSession,
   onImportRequests,
+  onAnalyzeComplete,
 }) => {
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
@@ -74,10 +78,19 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const [serverStatus, setServerStatus] = useState<ServerSheetsStatus | null>(null);
   const [isCheckingServer, setIsCheckingServer] = useState(false);
 
+  // Gemini AI analysis state (optional layer — import works without it)
+  const [aiReady, setAiReady] = useState<boolean | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [aiResult, setAiResult] = useState<string | null>(null);
+  const [lastImportedIds, setLastImportedIds] = useState<string[]>([]);
+
   const fetchServerSheetsStatus = async () => {
     setIsCheckingServer(true);
     try {
-      const res = await fetch('/api/sheets/status');
+      const res = await fetch('/api/sheets/status', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
       if (res.ok) {
         const data = await res.json();
         setServerStatus(data);
@@ -105,6 +118,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
   useEffect(() => {
     fetchServerSheetsStatus();
+    AIClient.getStatus().then(
+      (s) => setAiReady(s.configured),
+      () => setAiReady(false)
+    );
     if (activeSession?.spreadsheetId) {
       setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
     } else {
@@ -138,7 +155,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
     try {
       const res = await fetch('/api/sheets/import-session', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
+        credentials: 'include',
         body: JSON.stringify({
           spreadsheetId: targetSpreadsheetId,
           worksheetName: activeSession?.worksheetName || selectedSheetTab || 'Form Responses 1',
@@ -358,6 +376,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
     onImportRequests(newRequests);
     setHasCommitted(true);
+    setLastImportedIds(newRequests.map((r) => r.id));
+    setAiResult(null);
 
     const logEntry: ImportSummaryLog = {
       timestamp: new Date().toLocaleTimeString(),
@@ -371,6 +391,33 @@ export const ImportView: React.FC<ImportViewProps> = ({
     };
 
     setImportHistory((prev) => [logEntry, ...prev.slice(0, 4)]);
+  };
+
+  // Optional AI analysis of just-imported requests. Import is already
+  // committed — analysis only attaches validated `aiAnalysis` records.
+  const handleAnalyzeImported = async () => {
+    if (isAnalyzing || lastImportedIds.length === 0) return;
+    setIsAnalyzing(true);
+    setAiResult(null);
+    try {
+      const data = await AIClient.analyzeBatch(lastImportedIds.slice(0, 10));
+      const ok = data.results.filter((r) => r.ok).length;
+      const failed = data.results.length - ok;
+      onAnalyzeComplete?.(data.requests);
+      setAiResult(
+        failed === 0
+          ? `${ok} demande(s) analysée(s) par IA avec succès.`
+          : `${ok} analysée(s), ${failed} en échec — demandes d’origine conservées.`
+      );
+    } catch (err: any) {
+      setAiResult(
+        err.message === 'UNAUTHORIZED'
+          ? 'Session expirée. Reconnectez-vous pour lancer l’analyse IA.'
+          : `Analyse IA indisponible (${err.message}). Les demandes importées sont conservées.`
+      );
+    } finally {
+      setIsAnalyzing(false);
+    }
   };
 
   return (
@@ -631,6 +678,34 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   <CheckCircle2 className="w-4 h-4" />
                   <span>{hasCommitted ? 'Importé avec succès' : 'Confirmer l’import dans la session'}</span>
                 </button>
+              </div>
+            )}
+
+            {/* Optional AI analysis — after commit only, never blocks import */}
+            {hasCommitted && lastImportedIds.length > 0 && (
+              <div className="pt-4 border-t border-neutral-100 space-y-2">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <span className="text-xs text-neutral-500">
+                    Analyse IA {aiReady === false ? '(non configurée côté serveur)' : 'optionnelle'} : résumés, infos manquantes, file de contact.
+                  </span>
+                  <button
+                    onClick={handleAnalyzeImported}
+                    disabled={isAnalyzing || aiReady === false}
+                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+                  >
+                    {isAnalyzing ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>{isAnalyzing ? 'Analyse en cours…' : 'Analyser avec IA'}</span>
+                  </button>
+                </div>
+                {aiResult && (
+                  <p className="text-[11px] font-semibold text-neutral-700 bg-neutral-100 border border-neutral-200 rounded-lg px-2.5 py-2">
+                    {aiResult}
+                  </p>
+                )}
               </div>
             )}
           </div>

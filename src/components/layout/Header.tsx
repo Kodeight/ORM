@@ -37,7 +37,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-20 bg-white border-b border-neutral-200/90 px-4 sm:px-6 py-3 flex items-center justify-between gap-4 shadow-2xs">
+    <header className="pwa-header-safe sticky top-0 z-20 bg-white border-b border-neutral-200/90 px-4 sm:px-6 py-3 flex items-center justify-between gap-4 shadow-2xs">
       {/* Left Zone: Title & Mobile Drawer Button */}
       <div className="flex items-center gap-3 min-w-0">
         {onOpenMobileMenu && (

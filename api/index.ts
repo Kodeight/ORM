@@ -19,11 +19,12 @@ import {
   resetRateLimit,
 } from '../src/server/auth.ts';
 import {
-  clearAllData,
-  getAppData,
-  loadDevFixture,
-  saveAppData,
+  clearAllDataAsync,
+  getAppDataAsync,
+  loadDevFixtureAsync,
+  saveAppDataAsync,
 } from '../src/server/dataStore.ts';
+import { createAIRouter } from '../src/server/aiRoutes.ts';
 
 const app = express();
 app.use(express.json());
@@ -174,26 +175,61 @@ app.post('/api/users', requireAuth, async (req, res) => {
   }
 });
 
-// Data Endpoints
-app.get('/api/data', requireAuth, (req, res) => res.json(getAppData()));
-app.put('/api/data', requireAuth, (req, res) => res.json({ success: true, data: saveAppData(req.body) }));
-
-app.post('/api/dev/load-fixture', requireAuth, (req, res) => {
-  const fixture = loadDevFixture();
-  res.json({
-    success: true,
-    message: 'Fixture de développement chargée avec succès.',
-    data: fixture,
-  });
+// Data Endpoints (Neon PostgreSQL first, success only after commit)
+app.get('/api/data', requireAuth, async (req, res) => {
+  try {
+    const data = await getAppDataAsync(`get-${Date.now().toString(36)}`);
+    res.json(data);
+  } catch (err) {
+    console.error('[api/data] GET failed:', err);
+    res.status(500).json({ error: 'DATA_READ_FAILED', message: 'Impossible de charger les données persistées.' });
+  }
+});
+app.put('/api/data', requireAuth, async (req, res) => {
+  try {
+    if (!req.body || typeof req.body !== 'object') {
+      return res.status(400).json({ error: 'INVALID_PAYLOAD', message: 'Corps de requête invalide.' });
+    }
+    const updated = await saveAppDataAsync(req.body, `put-${Date.now().toString(36)}`);
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error('[api/data] PUT failed:', err);
+    const status = err.message === 'REFUSES_SILENT_SESSION_DELETE' ? 409 : 500;
+    res.status(status).json({
+      error: err.message === 'DATABASE_WRITE_FAILED' ? 'DATABASE_WRITE_FAILED' : err.message === 'REFUSES_SILENT_SESSION_DELETE' ? 'SESSION_DELETE_BLOCKED' : 'DATA_WRITE_FAILED',
+      message: err.message === 'REFUSES_SILENT_SESSION_DELETE'
+        ? 'Suppression de session bloquée : des enregistrements dépendants existent.'
+        : 'Échec de l’enregistrement des données. Aucune modification n’a été validée.',
+    });
+  }
 });
 
-app.post('/api/dev/clear-data', requireAuth, (req, res) => {
-  const cleared = clearAllData();
-  res.json({
-    success: true,
-    message: 'Toutes les données ont été réinitialisées à l’état vide.',
-    data: cleared,
-  });
+app.post('/api/dev/load-fixture', requireAuth, async (req, res) => {
+  try {
+    const fixture = await loadDevFixtureAsync();
+    res.json({
+      success: true,
+      message: 'Fixture de développement chargée avec succès.',
+      data: fixture,
+    });
+  } catch (err) {
+    console.error('[api/dev/load-fixture] failed:', err);
+    res.status(500).json({ error: 'FIXTURE_LOAD_FAILED', message: 'Échec du chargement de la fixture.' });
+  }
+});
+
+app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
+  try {
+    const cleared = await clearAllDataAsync();
+    res.json({
+      success: true,
+      message: 'Toutes les données ont été réinitialisées à l’état vide.',
+      data: cleared,
+    });
+  } catch (err) {
+    console.error('[api/dev/clear-data] failed:', err);
+    res.status(500).json({ error: 'CLEAR_DATA_FAILED', message: 'Échec de la réinitialisation.' });
+  }
 });
 
 // Sheets Endpoints
@@ -231,9 +267,25 @@ app.post('/api/sheets/test-spreadsheet', requireAuth, async (req, res) => {
 });
 
 app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
-  const { spreadsheetId, worksheetName } = req.body;
-  const result = await fetchSheetRowsWithColors(spreadsheetId, worksheetName);
-  res.json({ success: true, rows: result.rows });
+  try {
+    const { spreadsheetId, worksheetName } = req.body || {};
+    if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
+      return res.status(400).json({ error: 'MISSING_SPREADSHEET_ID', message: 'ID du tableur Google requis.' });
+    }
+    const sheetName = (typeof worksheetName === 'string' && worksheetName.trim()) || 'Form Responses 1';
+    // Read-only fetch only — this route never mutates sessions or records.
+    const result = await fetchSheetRowsWithColors(spreadsheetId.trim(), sheetName);
+    res.json({ success: true, rows: result.rows });
+  } catch (err: any) {
+    console.error('[api/sheets/import-session] failed:', err?.code || err?.message);
+    res.status(502).json({
+      error: 'SHEETS_FETCH_FAILED',
+      message: err?.message || 'Impossible de récupérer les données du tableur Google.',
+    });
+  }
 });
+
+// Gemini AI intelligence (server-side only, authenticated)
+app.use('/api/ai', createAIRouter(requireAuth));
 
 export default app;

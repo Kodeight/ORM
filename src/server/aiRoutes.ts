@@ -1,0 +1,376 @@
+/**
+ * @file aiRoutes.ts
+ * Server-only Express router for the Gemini intelligence layer.
+ * Mounted by both server.ts (local dev) and api/index.ts (Vercel).
+ *
+ * Thin handlers: business rules live in geminiService, schedulingEngine,
+ * aiAnalysisUtils and dataStore. AI never mutates sessions, slots,
+ * timetables or authoritative request fields — it only attaches a
+ * validated `aiAnalysis` object to a request record.
+ */
+import express from 'express';
+import {
+  AnalysisSourceInput,
+  analyzeRequest,
+  checkAIRateLimit,
+  explainSchedulingOutcome,
+  getGeminiConfigState,
+  getGeminiModel,
+  GeminiError,
+  summarizeWorkload,
+  ValidatedProposalInput,
+} from './geminiService.ts';
+import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { evaluateCandidateSlots, DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
+import {
+  computeIntelligenceCounts,
+  computeRequestSourceHash,
+  needsAnalysis,
+} from '../services/aiAnalysisUtils.ts';
+import { AI_ANALYSIS_SCHEMA_VERSION, MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
+
+if (typeof window !== 'undefined') {
+  throw new Error('FATAL: src/server/aiRoutes.ts is server-only and must never be loaded in browser bundles.');
+}
+
+const MAX_BATCH = 10;
+
+function buildAnalysisInput(req: MakeUpRequest, sessionShortCode: string): AnalysisSourceInput {
+  // Privacy: stable references only. No phone, no telegram, no email.
+  return {
+    requestId: req.id,
+    sessionShortCode,
+    level: req.level,
+    regularGroupId: req.regularGroupId,
+    regularSchedule: req.regularSchedule,
+    regularTeacherName: req.regularTeacherName,
+    missedLessonNumber: req.missedLessonNumber,
+    missedLessonTitle: req.missedLessonTitle,
+    missedDate: req.missedDate,
+    reason: req.reason,
+    submissionDate: req.submissionDate,
+  };
+}
+
+function shortCodeFor(data: { schoolSessions: Array<{ id: string; shortCode: string }> }, sessionId: string): string {
+  return data.schoolSessions.find((s) => s.id === sessionId)?.shortCode || sessionId;
+}
+
+function failedAnalysis(
+  req: MakeUpRequest,
+  model: string,
+  code: string,
+  unavailable: boolean
+): RequestAIAnalysis {
+  const prev = req.aiAnalysis;
+  return {
+    requestId: req.id,
+    schoolSessionId: req.schoolSessionId,
+    status: unavailable ? 'UNAVAILABLE' : 'FAILED',
+    model,
+    schemaVersion: AI_ANALYSIS_SCHEMA_VERSION,
+    analyzedAt: new Date().toISOString(),
+    sourceHash: computeRequestSourceHash(req),
+    summary: '',
+    missingInformation: [],
+    ambiguities: [],
+    suggestedQuestions: [],
+    needsManualContact: false,
+    retryCount: (prev?.retryCount || 0) + 1,
+    errorCode: code,
+  };
+}
+
+/** Rule-based fallback summary from DB counts — used when Gemini is unavailable. */
+export function buildRuleBasedSummary(
+  sessionLabel: string,
+  counts: ReturnType<typeof computeIntelligenceCounts>
+): { summary: string; bullets: string[] } {
+  const parts: string[] = [];
+  if (counts.newCount > 0) parts.push(`${counts.newCount} nouvelle(s) demande(s) à qualifier`);
+  if (counts.needsReviewCount > 0) parts.push(`${counts.needsReviewCount} à vérifier`);
+  if (counts.withProposalsCount > 0) parts.push(`${counts.withProposalsCount} avec proposition validée`);
+  if (counts.awaitingContactCount > 0) parts.push(`${counts.awaitingContactCount} en attente de contact élève`);
+  const summary =
+    counts.total === 0
+      ? `Aucune demande enregistrée pour ${sessionLabel}.`
+      : `${counts.total} demande(s) pour ${sessionLabel} : ${parts.join(', ') || 'aucune action urgente'}.`;
+  const bullets: string[] = [];
+  if (counts.needsReviewCount > 0) bullets.push('Ouvrir la file « À vérifier » et arbitrer les demandes.');
+  if (counts.missingInfoCount > 0) bullets.push('Compléter les informations manquantes ou contacter les élèves.');
+  if (counts.withProposalsCount > 0) bullets.push('Approuver les propositions validées par le moteur.');
+  if (counts.awaitingContactCount > 0) bullets.push('Consulter la file de contact manuel.');
+  return { summary, bullets: bullets.slice(0, 5) };
+}
+
+export function createAIRouter(requireAuth: express.RequestHandler): express.Router {
+  const router = express.Router();
+
+  /** GET /api/ai/status — readiness probe, never leaks the key. */
+  router.get('/status', requireAuth, (_req, res) => {
+    res.json({ ...getGeminiConfigState(), scope: 'request-analysis' });
+  });
+
+  /** POST /api/ai/analyze — analyze one persisted request. */
+  async function runAnalyze(
+    req: express.Request,
+    res: express.Response,
+    force: boolean
+  ) {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`analyze:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: 'AI_RATE_LIMITED', message: 'Trop d’analyses IA. Réessayez dans un instant.' });
+    }
+    const { requestId } = req.body || {};
+    if (!requestId || typeof requestId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Identifiant de demande requis.' });
+    }
+    try {
+      const opId = `ai-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      const target = data.requests.find((r) => r.id === requestId);
+      if (!target) {
+        return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Demande introuvable.' });
+      }
+      if (!data.schoolSessions.some((s) => s.id === target.schoolSessionId)) {
+        return res.status(422).json({ error: 'SESSION_MISMATCH', message: 'Session scolaire de la demande introuvable.' });
+      }
+      // Avoid duplicate work: serve fresh cached analysis unless forced.
+      if (!force && target.aiAnalysis?.status === 'AVAILABLE' && target.aiAnalysis.sourceHash === computeRequestSourceHash(target)) {
+        return res.json({ success: true, cached: true, analysis: target.aiAnalysis, request: target });
+      }
+      const model = getGeminiModel();
+      try {
+        const validated = await analyzeRequest(buildAnalysisInput(target, shortCodeFor(data, target.schoolSessionId)));
+        const analysis: RequestAIAnalysis = {
+          requestId: target.id,
+          schoolSessionId: target.schoolSessionId,
+          status: 'AVAILABLE',
+          model,
+          schemaVersion: AI_ANALYSIS_SCHEMA_VERSION,
+          analyzedAt: new Date().toISOString(),
+          sourceHash: computeRequestSourceHash(target),
+          ...validated,
+          retryCount: target.aiAnalysis?.retryCount || 0,
+        };
+        const updated = await saveAppDataAsync(
+          { requests: data.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: analysis } : r)) },
+          opId
+        );
+        const saved = updated.requests.find((r) => r.id === target.id)!;
+        console.log(`[ai:${opId}] analyzed ${target.id} with ${model}`);
+        return res.json({ success: true, cached: false, analysis, request: saved });
+      } catch (aiErr: any) {
+        const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+        const failure = failedAnalysis(target, model, code, code === 'GEMINI_NOT_CONFIGURED');
+        await saveAppDataAsync(
+          { requests: data.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: failure } : r)) },
+          opId
+        );
+        console.warn(`[ai:${opId}] analysis failed for ${target.id}: ${code}`);
+        return res.status(code === 'GEMINI_NOT_CONFIGURED' ? 503 : 502).json({
+          error: code,
+          message: aiErr instanceof GeminiError ? aiErr.message : 'Analyse IA impossible pour le moment.',
+          analysis: failure,
+        });
+      }
+    } catch (err: any) {
+      console.error('[ai/analyze] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_ANALYZE_FAILED', message: 'Échec de l’analyse IA.' });
+    }
+  }
+
+  router.post('/analyze', requireAuth, (req, res) => runAnalyze(req, res, Boolean(req.body?.force)));
+
+  /** POST /api/ai/analyze-batch — new/changed/stale requests only, capped. */
+  router.post('/analyze-batch', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`batch:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: 'AI_RATE_LIMITED', message: 'Trop d’analyses IA. Réessayez dans un instant.' });
+    }
+    const { requestIds, sessionId, limit } = req.body || {};
+    const cap = Math.min(Math.max(parseInt(limit, 10) || MAX_BATCH, 1), MAX_BATCH);
+    try {
+      const opId = `aib-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      let candidates = data.requests;
+      if (Array.isArray(requestIds) && requestIds.length > 0) {
+        const wanted = new Set(requestIds.filter((x: unknown): x is string => typeof x === 'string'));
+        candidates = candidates.filter((r) => wanted.has(r.id));
+      } else {
+        if (sessionId && typeof sessionId === 'string') {
+          candidates = candidates.filter((r) => r.schoolSessionId === sessionId);
+        }
+        candidates = candidates.filter(needsAnalysis);
+      }
+      candidates = candidates.slice(0, cap);
+      const model = getGeminiModel();
+      const results: Array<{ requestId: string; ok: boolean; cached?: boolean; error?: string }> = [];
+      // Sequential: protects quota, avoids duplicate-call stampedes.
+      for (const target of candidates) {
+        try {
+          if (target.aiAnalysis?.status === 'AVAILABLE' && target.aiAnalysis.sourceHash === computeRequestSourceHash(target)) {
+            results.push({ requestId: target.id, ok: true, cached: true });
+            continue;
+          }
+          const validated = await analyzeRequest(buildAnalysisInput(target, shortCodeFor(data, target.schoolSessionId)));
+          const analysis: RequestAIAnalysis = {
+            requestId: target.id,
+            schoolSessionId: target.schoolSessionId,
+            status: 'AVAILABLE',
+            model,
+            schemaVersion: AI_ANALYSIS_SCHEMA_VERSION,
+            analyzedAt: new Date().toISOString(),
+            sourceHash: computeRequestSourceHash(target),
+            ...validated,
+            retryCount: target.aiAnalysis?.retryCount || 0,
+          };
+          const current = await getAppDataAsync(`${opId}:${target.id}`);
+          await saveAppDataAsync(
+            { requests: current.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: analysis } : r)) },
+            `${opId}:${target.id}`
+          );
+          results.push({ requestId: target.id, ok: true });
+        } catch (aiErr: any) {
+          const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+          try {
+            const current = await getAppDataAsync(`${opId}:${target.id}`);
+            const existing = current.requests.find((r) => r.id === target.id);
+            if (existing) {
+              await saveAppDataAsync(
+                { requests: current.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: failedAnalysis(existing, model, code, code === 'GEMINI_NOT_CONFIGURED') } : r)) },
+                `${opId}:${target.id}`
+              );
+            }
+          } catch { /* request retained untouched */ }
+          results.push({ requestId: target.id, ok: false, error: code });
+          // Stop the batch on config/auth failures — retrying is pointless.
+          if (code === 'GEMINI_NOT_CONFIGURED' || code === 'GEMINI_AUTH_FAILED' || code === 'GEMINI_QUOTA_EXHAUSTED') break;
+        }
+      }
+      const fresh = await getAppDataAsync(`${opId}:done`);
+      console.log(`[ai:${opId}] batch done: ${results.filter((r) => r.ok).length}/${results.length} ok`);
+      return res.json({ success: true, results, requests: fresh.requests });
+    } catch (err: any) {
+      console.error('[ai/analyze-batch] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_BATCH_FAILED', message: 'Échec de l’analyse par lot.' });
+    }
+  });
+
+  /** POST /api/ai/explain-proposal — explains ONLY backend-validated slots. */
+  router.post('/explain-proposal', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`explain:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: 'AI_RATE_LIMITED', message: 'Trop de requêtes IA. Réessayez dans un instant.' });
+    }
+    const { requestId, proposalSlotIds } = req.body || {};
+    if (!requestId || typeof requestId !== 'string' || !Array.isArray(proposalSlotIds) || proposalSlotIds.length === 0) {
+      return res.status(400).json({ error: 'MISSING_FIELDS', message: 'Demande et créneaux proposés requis.' });
+    }
+    try {
+      const data = await getAppDataAsync(`aie-${Date.now().toString(36)}`);
+      const target = data.requests.find((r) => r.id === requestId);
+      if (!target) {
+        return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Demande introuvable.' });
+      }
+      // Authoritative validation FIRST — the engine decides, Gemini only explains.
+      const recs = evaluateCandidateSlots(
+        target,
+        data.slots,
+        data.timetable,
+        data.requests.filter((r) => r.id !== target.id && r.status === 'CONFIRMED'),
+        data.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
+      );
+      const eligible = new Map(recs.filter((r) => r.isEligible).map((r) => [r.slot.id, r]));
+      const invalid = proposalSlotIds.filter((id: unknown) => typeof id !== 'string' || !eligible.has(id as string));
+      if (invalid.length > 0) {
+        return res.status(422).json({
+          error: 'PROPOSAL_REJECTED',
+          message: 'Un ou plusieurs créneaux ont été rejetés par la validation backend.',
+          rejectedSlotIds: invalid,
+        });
+      }
+      const proposals: ValidatedProposalInput[] = (proposalSlotIds as string[]).map((id) => {
+        const rec = eligible.get(id)!;
+        return {
+          slotId: rec.slot.id,
+          dayLabel: rec.slot.dayOfWeek,
+          dateTime: `${rec.slot.date} ${rec.slot.startTime}-${rec.slot.endTime}`,
+          teacherName: rec.slot.teacherName,
+          groupLabel: rec.slot.lessonTitle,
+          level: rec.slot.level,
+          reason: rec.explanation,
+        };
+      });
+      try {
+        const out = await explainSchedulingOutcome(
+          { requestId: target.id, studentLevel: target.level, missedLesson: target.missedLessonTitle },
+          proposals
+        );
+        return res.json({ success: true, validated: true, ...out });
+      } catch (aiErr: any) {
+        const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+        const status = code === 'GEMINI_NOT_CONFIGURED' ? 503 : 502;
+        return res.status(status).json({
+          error: code,
+          message: aiErr instanceof GeminiError ? aiErr.message : 'Explication IA impossible pour le moment.',
+          validated: true,
+          proposals,
+        });
+      }
+    } catch (err: any) {
+      console.error('[ai/explain-proposal] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_EXPLAIN_FAILED', message: 'Échec de l’explication IA.' });
+    }
+  });
+
+  /** POST /api/ai/summarize — workload summary from DB counts; AI words it. */
+  router.post('/summarize', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`sum:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: 'AI_RATE_LIMITED', message: 'Trop de requêtes IA. Réessayez dans un instant.' });
+    }
+    const { sessionId } = req.body || {};
+    if (!sessionId || typeof sessionId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_SESSION_ID', message: 'Session scolaire requise.' });
+    }
+    try {
+      const data = await getAppDataAsync(`ais-${Date.now().toString(36)}`);
+      const session = data.schoolSessions.find((s) => s.id === sessionId);
+      if (!session) {
+        return res.status(404).json({ error: 'SESSION_NOT_FOUND', message: 'Session introuvable.' });
+      }
+      const counts = computeIntelligenceCounts(data.requests, sessionId);
+      // Samples carry IDs/levels/statuses only — no names, no contact details.
+      const samples = data.requests
+        .filter((r) => r.schoolSessionId === sessionId)
+        .filter((r) => r.status === 'NEW' || r.status === 'READY_FOR_REVIEW' || r.status === 'NEEDS_REVIEW' || (r.aiAnalysis?.missingInformation.length || 0) > 0)
+        .slice(0, 8)
+        .map((r) => ({ id: r.id, level: r.level, status: r.status, missingCount: r.aiAnalysis?.missingInformation.length || 0 }));
+      const fallback = buildRuleBasedSummary(`${session.name} (${session.shortCode})`, counts);
+      try {
+        const ai = await summarizeWorkload({
+          sessionLabel: `${session.name} (${session.shortCode})`,
+          counts,
+          samples,
+        });
+        return res.json({ success: true, aiGenerated: true, model: getGeminiModel(), counts, ...ai });
+      } catch (aiErr: any) {
+        const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+        return res.json({ success: true, aiGenerated: false, model: getGeminiModel(), counts, ...fallback, error: code });
+      }
+    } catch (err: any) {
+      console.error('[ai/summarize] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_SUMMARIZE_FAILED', message: 'Échec du résumé IA.' });
+    }
+  });
+
+  /** POST /api/ai/retry — controlled retry for a failed/outdated analysis. */
+  router.post('/retry', requireAuth, (req, res) => runAnalyze(req, res, true));
+
+  return router;
+}

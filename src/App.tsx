@@ -30,6 +30,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus } from './services/sessionService';
+import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { useLanguage } from './i18n/LanguageContext';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -56,6 +57,8 @@ export default function App() {
   const [currentSection, setCurrentSection] = useState<NavSection>('dashboard');
   const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>('ALL');
   const [selectedRequestForDetail, setSelectedRequestForDetail] = useState<MakeUpRequest | null>(null);
+  // Sidebar collapsed state — single source of truth for layout + sidebar
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   // Toast Feedback State
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(
@@ -120,16 +123,21 @@ export default function App() {
     };
   }, []);
 
-  // Load real records from server persistence
+  // Load real records from server persistence (Neon PostgreSQL first).
+  // Never auto-switches the selected session: keeps the current selection
+  // when still valid, else the server's activeSessionId when valid, else first.
   const loadPersistedData = async () => {
     try {
       const data = await ApiClient.getAppData();
       const rawSessions = data.schoolSessions || [];
       const enrichedSessions = enrichSessionsWithComputedStatus(rawSessions);
       setSchoolSessions(enrichedSessions);
-      setActiveSessionId(
-        data.activeSessionId || (enrichedSessions[0] ? enrichedSessions[0].id : '')
-      );
+      setActiveSessionId((prev) => {
+        const ids = new Set(enrichedSessions.map((s) => s.id));
+        if (prev && ids.has(prev)) return prev;
+        if (data.activeSessionId && ids.has(data.activeSessionId)) return data.activeSessionId;
+        return enrichedSessions[0] ? enrichedSessions[0].id : '';
+      });
       setTeachers(data.teachers || []);
       setStudents(data.students || []);
       setTimetable(data.timetable || []);
@@ -145,14 +153,20 @@ export default function App() {
     }
   };
 
-  // Sync state changes to server persistence
-  const syncToServer = async (patch: any) => {
+  // Sync state changes to server persistence.
+  // Returns true only when the server confirms the commit; shows a real
+  // error toast otherwise. Callers must handle `false` (e.g. rollback).
+  const syncToServer = async (patch: any): Promise<boolean> => {
     try {
       await ApiClient.saveAppData(patch);
+      return true;
     } catch (err: any) {
       if (err.message === 'UNAUTHORIZED') {
         setCurrentUser(null);
+      } else {
+        showToast('Échec de l’enregistrement sur le serveur. Modifications non validées.', 'error');
       }
+      return false;
     }
   };
 
@@ -189,8 +203,16 @@ export default function App() {
 
   // Data Mutation Handlers
   const handleSelectActiveSession = (id: string) => {
+    const prev = activeSessionId;
     setActiveSessionId(id);
-    syncToServer({ activeSessionId: id });
+    // Fire-and-verify: reload from server; rollback selection on failure.
+    syncToServer({ activeSessionId: id }).then((ok) => {
+      if (!ok) {
+        setActiveSessionId(prev);
+      } else {
+        loadPersistedData();
+      }
+    });
     const sess = schoolSessions.find((s) => s.id === id);
     if (sess) {
       showToast(`${t.common.activePeriod} ${sess.name}`);
@@ -198,7 +220,9 @@ export default function App() {
   };
 
   const handleUpdateRequest = (updated: MakeUpRequest) => {
-    const nextRequests = requests.map((r) => (r.id === updated.id ? updated : r));
+    // AI analysis refers to source fields — stale it when they changed.
+    const withStaleCheck = markAnalysisStaleIfChanged(updated);
+    const nextRequests = requests.map((r) => (r.id === withStaleCheck.id ? withStaleCheck : r));
     // If request has a confirmed slot, update bookedCount
     let nextSlots = slots;
     if (updated.confirmedSlotId && updated.status === 'APPROVED') {
@@ -234,13 +258,27 @@ export default function App() {
 
   const handleAddSchoolSession = (newSession: SchoolSession) => {
     const enriched = enrichSessionWithComputedStatus(newSession);
+    // Guard against duplicate submissions (double-click / retry)
+    if (schoolSessions.some((s) => s.id === enriched.id)) return;
     const nextSessions = [...schoolSessions, enriched];
+    const nextActive = activeSessionId || enriched.id;
     setSchoolSessions(nextSessions);
     if (!activeSessionId) {
       setActiveSessionId(enriched.id);
     }
-    syncToServer({ schoolSessions: nextSessions, activeSessionId: activeSessionId || enriched.id });
-    showToast(`${enriched.name} créée avec succès.`);
+    // Verify against the authoritative server record; rollback on failure
+    // so a rejected write is never displayed as saved.
+    syncToServer({ schoolSessions: nextSessions, activeSessionId: nextActive }).then(
+      async (ok) => {
+        if (!ok) {
+          setSchoolSessions(schoolSessions);
+          showToast('Échec de la création de la session sur le serveur.', 'error');
+          return;
+        }
+        await loadPersistedData();
+        showToast(`${enriched.name} créée avec succès.`);
+      }
+    );
   };
 
   const handleUpdateSessionStatus = (
@@ -306,12 +344,29 @@ export default function App() {
   };
 
   const handleImportRequests = (newRequests: MakeUpRequest[]) => {
+    // Strict session isolation: only import rows scoped to the active session.
+    const scoped = activeSession
+      ? newRequests.filter((r) => r.schoolSessionId === activeSession.id)
+      : newRequests;
+    // Idempotency: stable source IDs (REQ-<shortCode>-<row>) never duplicate.
     const existingIds = new Set(requests.map((r) => r.id));
-    const nonDuplicates = newRequests.filter((r) => !existingIds.has(r.id));
+    const nonDuplicates = scoped.filter((r) => !existingIds.has(r.id));
+    if (nonDuplicates.length === 0) {
+      showToast('Aucune nouvelle demande : doublons ignorés.', 'info');
+      setCurrentSection('requests');
+      return;
+    }
     const nextRequests = [...nonDuplicates, ...requests];
     setRequests(nextRequests);
-    syncToServer({ requests: nextRequests });
-    showToast(`${nonDuplicates.length} demandes importées avec succès.`);
+    syncToServer({ requests: nextRequests }).then(async (ok) => {
+      if (!ok) {
+        setRequests(requests);
+        showToast('Échec de l’import : données existantes préservées.', 'error');
+        return;
+      }
+      await loadPersistedData();
+      showToast(`${nonDuplicates.length} demandes importées avec succès.`);
+    });
     setCurrentSection('requests');
   };
 
@@ -395,6 +450,8 @@ export default function App() {
         activeSession={activeSession}
         currentUser={currentUser}
         onLogout={handleLogout}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
       />
 
       {/* Main Content Viewport */}
@@ -522,6 +579,11 @@ export default function App() {
                 key="imports"
                 activeSession={activeSession}
                 onImportRequests={handleImportRequests}
+                onAnalyzeComplete={(serverRequests) => {
+                  // Server already persisted analyses — merge into local state only.
+                  const byId = new Map(serverRequests.map((r) => [r.id, r]));
+                  setRequests((prev) => prev.map((r) => byId.get(r.id) || r));
+                }}
               />
             )}
 

@@ -2,6 +2,8 @@ import { runSchedulingInvariantTests } from './src/services/schedulingEngine.tes
 import { runAuthenticationSecurityTests } from './src/server/auth.test.ts';
 import { runTimetableTests } from './src/services/timetableParser.test.ts';
 import { runSessionServiceTests } from './src/services/sessionService.test.ts';
+import { runPersistenceIntegrityTests } from './src/services/persistenceIntegrity.test.ts';
+import { runGeminiTests } from './src/server/geminiService.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -25,8 +27,21 @@ async function main() {
   console.log('\n--- Running ODAK Rattrapage School Session Status Date Logic Tests ---');
   const sessionResults = runSessionServiceTests();
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed;
+  console.log('\n--- Running ODAK Persistence Integrity Regression Tests ---');
+  const integrityResults = runPersistenceIntegrityTests();
+  for (const log of integrityResults.logs) {
+    console.log(log);
+  }
+
+  console.log('\n--- Running ODAK Gemini Intelligence Test Suite (mocked provider) ---');
+  const geminiResults = await runGeminiTests();
+  for (const log of geminiResults.logs) {
+    console.log(log);
+  }
+  console.log(`Gemini live provider test: ${geminiResults.live}`);
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

@@ -208,9 +208,11 @@ export class ApiClient {
   }
 
   /**
-   * Save records back to server persistence
+   * Save records back to server persistence.
+   * Resolves with the authoritative server record ONLY after the DB commit.
+   * Throws on failure — callers must not treat the write as successful.
    */
-  static async saveAppData(data: Partial<AppDataPayload>): Promise<void> {
+  static async saveAppData(data: Partial<AppDataPayload>): Promise<AppDataPayload> {
     const res = await fetch('/api/data', {
       method: 'PUT',
       headers: getAuthHeaders(),
@@ -222,9 +224,11 @@ export class ApiClient {
       throw new Error('UNAUTHORIZED');
     }
 
-    if (!res.ok) {
-      throw new Error('Échec de l’enregistrement des données.');
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      throw new Error(json?.error || 'Échec de l’enregistrement des données.');
     }
+    return (json.data as AppDataPayload) || (json as AppDataPayload);
   }
 
   /**

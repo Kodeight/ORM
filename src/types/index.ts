@@ -207,13 +207,17 @@ export interface MakeUpRequest {
   missedDate: string;
   reason: string;
   submissionDate: string;
-  
+
   // Statuses
   status: RequestStatus;
   priority: 'NORMAL' | 'HIGH' | 'URGENT';
   availabilityStatus: AvailabilityStatus;
   availabilityNotes?: string;
   sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
+
+  // AI analysis (Gemini) — optional intelligence layer, stored separately
+  // from authoritative fields. Never the source of truth.
+  aiAnalysis?: RequestAIAnalysis;
   
   // Matched / Proposed Booking
   proposedSlotId?: string;
@@ -328,4 +332,44 @@ Merci d'arriver 5 minutes avant le début du cours. Bon apprentissage avec ODAK 
 Merci de nous indiquer si tu seras présent ou si tu souhaites un autre créneau.`,
   },
 ];
+
+// ---------------------------------------------------------------------------
+// Gemini AI analysis layer (optional intelligence, never source of truth)
+// ---------------------------------------------------------------------------
+
+export type AIAnalysisStatus =
+  | 'PENDING'
+  | 'ANALYZING'
+  | 'AVAILABLE'
+  | 'UNAVAILABLE'
+  | 'FAILED'
+  | 'STALE';
+
+export const AI_ANALYSIS_SCHEMA_VERSION = 1 as const;
+
+/**
+ * Structured, server-validated Gemini analysis stored alongside (never inside)
+ * the authoritative request fields. Provenance is recorded so the admin can
+ * distinguish source facts from AI interpretation.
+ */
+export interface RequestAIAnalysis {
+  requestId: string;
+  schoolSessionId: string;
+  status: AIAnalysisStatus;
+  /** Model identifier that produced the analysis, e.g. "gemini-2.0-flash". */
+  model: string;
+  schemaVersion: typeof AI_ANALYSIS_SCHEMA_VERSION;
+  analyzedAt: string;
+  /** Hash of the source fields at analysis time; mismatch means STALE. */
+  sourceHash: string;
+  summary: string;
+  missingInformation: string[];
+  ambiguities: string[];
+  suggestedQuestions: string[];
+  needsManualContact: boolean;
+  contactReason?: string;
+  retryCount: number;
+  /** Machine-readable failure code when status is FAILED/UNAVAILABLE. */
+  errorCode?: string;
+}
 

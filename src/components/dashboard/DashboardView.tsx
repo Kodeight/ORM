@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Clock,
   Send,
@@ -12,6 +12,9 @@ import {
   PlusCircle,
   Calendar,
   Inbox,
+  Sparkles,
+  RefreshCw,
+  UserCheck,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -26,6 +29,8 @@ import { ExceptionItem, MakeUpRequest, MakeUpSlot, SchoolSession } from '../../t
 import { NavSection } from '../layout/Sidebar';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { calculateSessionStatus, getSessionStatusLabel } from '../../services/sessionService';
+import { computeIntelligenceCounts } from '../../services/aiAnalysisUtils';
+import { AIClient } from '../../services/aiClient';
 
 interface DashboardViewProps {
   requests: MakeUpRequest[];
@@ -68,6 +73,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ).length;
   const unresolvedExceptionsCount = sessionExceptions.filter((e) => !e.resolved).length;
 
+  // Request intelligence counts — strictly from persisted records.
+  const intel = computeIntelligenceCounts(sessionRequests);
+
+  // AI workload summary (server-computed data, AI only words it)
+  const [aiSummary, setAiSummary] = useState<{ text: string; bullets: string[]; aiGenerated: boolean } | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  const handleGenerateSummary = async () => {
+    if (!activeSession || aiLoading) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await AIClient.summarize(activeSession.id);
+      setAiSummary({ text: res.summary, bullets: res.bullets, aiGenerated: res.aiGenerated });
+    } catch (err: any) {
+      setAiError(err.message === 'UNAUTHORIZED' ? 'Session expirée.' : 'Résumé indisponible pour le moment.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   // Priority queue items: requests needing immediate human attention
   const priorityQueue = sessionRequests
@@ -242,6 +268,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
         </button>
+      </motion.div>
+
+      {/* Request intelligence panel — DB counts + optional AI wording */}
+      <motion.div variants={itemVariants} className="bg-white rounded-xl border border-neutral-200 shadow-2xs p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-neutral-900 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-violet-600" />
+              Synthèse du travail restant
+            </h2>
+            <p className="text-xs text-neutral-500">
+              Compteurs issus des données enregistrées — l’IA ne fait que formuler le résumé.
+            </p>
+          </div>
+          <button
+            onClick={handleGenerateSummary}
+            disabled={aiLoading || !activeSession}
+            title={!activeSession ? 'Sélectionnez une session scolaire' : 'Générer un résumé du travail restant'}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer shrink-0"
+          >
+            {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            <span>{aiLoading ? 'Génération…' : 'Résumer avec IA'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-center">
+          <button onClick={() => onNavigate('requests', 'READY_FOR_REVIEW')} className="p-3 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 transition cursor-pointer">
+            <span className="text-xl font-extrabold text-amber-800 tabular-nums">{intel.needsReviewCount}</span>
+            <span className="text-[11px] text-amber-700 block font-semibold">À vérifier</span>
+          </button>
+          <button onClick={() => onNavigate('requests')} className="p-3 rounded-xl bg-orange-50 border border-orange-200 hover:bg-orange-100 transition cursor-pointer">
+            <span className="text-xl font-extrabold text-orange-800 tabular-nums">{intel.missingInfoCount}</span>
+            <span className="text-[11px] text-orange-700 block font-semibold">Infos manquantes</span>
+          </button>
+          <button onClick={() => onNavigate('requests', 'APPROVED')} className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer">
+            <span className="text-xl font-extrabold text-emerald-800 tabular-nums">{intel.withProposalsCount}</span>
+            <span className="text-[11px] text-emerald-700 block font-semibold">Propositions validées</span>
+          </button>
+          <button onClick={() => onNavigate('requests')} className="p-3 rounded-xl bg-blue-50 border border-blue-200 hover:bg-blue-100 transition cursor-pointer">
+            <span className="text-xl font-extrabold text-blue-800 tabular-nums">{intel.awaitingContactCount}</span>
+            <span className="text-[11px] text-blue-700 block font-semibold">À contacter</span>
+          </button>
+        </div>
+
+        {aiError && (
+          <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">
+            {aiError}
+          </p>
+        )}
+
+        {aiSummary && (
+          <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3.5 space-y-2 text-xs">
+            <p className="font-bold text-violet-800">
+              {aiSummary.aiGenerated ? 'Résumé IA' : 'Résumé local (IA indisponible)'} :
+            </p>
+            <p className="text-neutral-700 leading-relaxed">{aiSummary.text}</p>
+            <ul className="list-disc list-inside text-neutral-700 space-y-0.5">
+              {aiSummary.bullets.map((b, i) => (
+                <li key={i}>{b}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </motion.div>
 
       {/* Main Grid: Action Queue & Distribution Charts */}

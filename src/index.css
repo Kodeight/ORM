@@ -29,52 +29,51 @@
   background: rgba(156, 163, 175, 0.6);
 }
 
-/* ODAK Neon Glow & Ambient Light Flow */
-@keyframes odak-red-flow {
-  0%, 100% {
-    opacity: 0.45;
-    transform: scale(0.96) translate(-2px, -2px);
-    filter: blur(14px);
-  }
-  50% {
-    opacity: 0.75;
-    transform: scale(1.04) translate(3px, 2px);
-    filter: blur(18px);
-  }
+/* ODAK restrained logo backdrop (sidebar header only) */
+.odak-logo-glow-subtle {
+  position: absolute;
+  inset: 6px 18px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 50%, rgba(220, 38, 38, 0.16), transparent 70%);
+  pointer-events: none;
+  z-index: 0;
 }
 
+/* Legacy ambient glow (mobile drawer) — restrained */
 .odak-logo-ambient-glow {
   position: absolute;
   inset: -6px;
   border-radius: 14px;
-  background: radial-gradient(circle at 35% 50%, rgba(220, 38, 38, 0.45), rgba(185, 28, 28, 0.15) 60%, transparent 80%);
+  background: radial-gradient(circle at 35% 50%, rgba(220, 38, 38, 0.22), rgba(185, 28, 28, 0.08) 60%, transparent 80%);
   pointer-events: none;
   z-index: 0;
-  animation: odak-red-flow 6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .odak-logo-ambient-glow {
-    animation: none;
-    opacity: 0.5;
-    transform: none;
-  }
   .odak-sidebar-nav-item,
   .odak-sidebar-active {
     transition: none !important;
   }
 }
 
-/* Sidebar Active & Hover Neon Treatments */
+/* Sidebar Active & Hover — restrained red-tinted background, no side strip */
 .odak-sidebar-active {
-  background: linear-gradient(90deg, rgba(220, 38, 38, 0.18) 0%, rgba(220, 38, 38, 0.08) 60%, rgba(220, 38, 38, 0.02) 100%);
-  border-left: 2.5px solid #ef4444;
-  box-shadow: 0 0 16px -2px rgba(239, 68, 68, 0.28), inset 0 0 12px -4px rgba(239, 68, 68, 0.2);
+  background: rgba(220, 38, 38, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+}
+
+.odak-sidebar-hover {
+  border: 1px solid transparent;
 }
 
 .odak-sidebar-hover:hover:not(.odak-sidebar-active) {
-  background: linear-gradient(90deg, rgba(220, 38, 38, 0.08) 0%, rgba(26, 26, 26, 0.6) 100%);
-  border-left: 2.5px solid rgba(239, 68, 68, 0.4);
-  box-shadow: 0 0 10px -3px rgba(239, 68, 68, 0.15);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.06);
+}
+
+/* iOS PWA standalone: reserve the top safe area for the header only.
+   Harmless on desktop (env() resolves to 0 there). */
+.pwa-header-safe {
+  padding-top: env(safe-area-inset-top);
 }
 

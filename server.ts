@@ -23,10 +23,15 @@ import {
 } from './src/server/auth.ts';
 import {
   clearAllData,
+  clearAllDataAsync,
   getAppData,
+  getAppDataAsync,
   loadDevFixture,
+  loadDevFixtureAsync,
   saveAppData,
+  saveAppDataAsync,
 } from './src/server/dataStore.ts';
+import { createAIRouter } from './src/server/aiRoutes.ts';
 
 dotenv.config();
 
@@ -250,22 +255,57 @@ app.post('/api/users', requireAuth, async (req, res) => {
 
 /**
  * GET /api/data
- * Retrieves persisted school administration records.
+ * Retrieves persisted school administration records (Neon PostgreSQL first).
  * STRICTLY PROTECTED by requireAuth.
  */
-app.get('/api/data', requireAuth, (req, res) => {
-  const data = getAppData();
-  res.json(data);
+app.get('/api/data', requireAuth, async (req, res) => {
+  try {
+    const opId = `get-${Date.now().toString(36)}`;
+    const data = await getAppDataAsync(opId);
+    res.json(data);
+  } catch (err: any) {
+    console.error('[api/data] GET failed:', err);
+    res.status(500).json({
+      error: 'DATA_READ_FAILED',
+      message: 'Impossible de charger les données persistées.',
+    });
+  }
 });
 
 /**
  * PUT /api/data
- * Atomically updates persisted records.
+ * Atomically updates persisted records. Returns success ONLY after the
+ * database transaction commits.
  * STRICTLY PROTECTED by requireAuth.
  */
-app.put('/api/data', requireAuth, (req, res) => {
-  const updated = saveAppData(req.body);
-  res.json({ success: true, data: updated });
+app.put('/api/data', requireAuth, async (req, res) => {
+  try {
+    const opId = `put-${Date.now().toString(36)}`;
+    if (!req.body || typeof req.body !== 'object') {
+      return res.status(400).json({
+        error: 'INVALID_PAYLOAD',
+        message: 'Corps de requête invalide.',
+      });
+    }
+    const updated = await saveAppDataAsync(req.body, opId);
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error('[api/data] PUT failed:', err);
+    const status =
+      err.message === 'REFUSES_SILENT_SESSION_DELETE' ? 409 : 500;
+    res.status(status).json({
+      error:
+        err.message === 'DATABASE_WRITE_FAILED'
+          ? 'DATABASE_WRITE_FAILED'
+          : err.message === 'REFUSES_SILENT_SESSION_DELETE'
+            ? 'SESSION_DELETE_BLOCKED'
+            : 'DATA_WRITE_FAILED',
+      message:
+        err.message === 'REFUSES_SILENT_SESSION_DELETE'
+          ? 'Suppression de session bloquée : des enregistrements dépendants existent.'
+          : 'Échec de l’enregistrement des données. Aucune modification n’a été validée.',
+    });
+  }
 });
 
 /**
@@ -274,13 +314,21 @@ app.put('/api/data', requireAuth, (req, res) => {
  * NEVER loaded automatically in production.
  * STRICTLY PROTECTED by requireAuth.
  */
-app.post('/api/dev/load-fixture', requireAuth, (req, res) => {
-  const fixture = loadDevFixture();
-  res.json({
-    success: true,
-    message: 'Fixture de développement chargée avec succès.',
-    data: fixture,
-  });
+app.post('/api/dev/load-fixture', requireAuth, async (req, res) => {
+  try {
+    const fixture = await loadDevFixtureAsync();
+    res.json({
+      success: true,
+      message: 'Fixture de développement chargée avec succès.',
+      data: fixture,
+    });
+  } catch (err: any) {
+    console.error('[api/dev/load-fixture] failed:', err);
+    res.status(500).json({
+      error: 'FIXTURE_LOAD_FAILED',
+      message: 'Échec du chargement de la fixture.',
+    });
+  }
 });
 
 /**
@@ -288,13 +336,21 @@ app.post('/api/dev/load-fixture', requireAuth, (req, res) => {
  * Resets all records back to clean empty state.
  * STRICTLY PROTECTED by requireAuth.
  */
-app.post('/api/dev/clear-data', requireAuth, (req, res) => {
-  const cleared = clearAllData();
-  res.json({
-    success: true,
-    message: 'Toutes les données ont été réinitialisées à l’état vide.',
-    data: cleared,
-  });
+app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
+  try {
+    const cleared = await clearAllDataAsync();
+    res.json({
+      success: true,
+      message: 'Toutes les données ont été réinitialisées à l’état vide.',
+      data: cleared,
+    });
+  } catch (err: any) {
+    console.error('[api/dev/clear-data] failed:', err);
+    res.status(500).json({
+      error: 'CLEAR_DATA_FAILED',
+      message: 'Échec de la réinitialisation.',
+    });
+  }
 });
 
 // ==========================================
@@ -363,6 +419,11 @@ app.post('/api/sheets/import-session', requireAuth, async (req, res) => {
     });
   }
 });
+
+// ==========================================
+// GEMINI AI INTELLIGENCE (server-side only)
+// ==========================================
+app.use('/api/ai', createAIRouter(requireAuth));
 
 // Mount Vite in development mode or serve dist in production
 async function startServer() {

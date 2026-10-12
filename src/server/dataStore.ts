@@ -89,34 +89,36 @@ export function getCleanEmptyData(): AppDataPayload {
   };
 }
 
-/**
- * Reads persisted data from PostgreSQL or disk or returns clean empty state.
- */
-export function getAppData(): AppDataPayload {
-  let loadedData: AppDataPayload | null = null;
-
+function readDiskData(): AppDataPayload | null {
   try {
     if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, 'utf-8');
       const data = JSON.parse(raw);
       if (data && Array.isArray(data.schoolSessions)) {
-        loadedData = data as AppDataPayload;
+        return data as AppDataPayload;
       }
     }
   } catch (err) {
     console.error('Failed to read .app-data.json, returning empty state:', err);
   }
+  return null;
+}
 
-  if (!loadedData) {
-    loadedData = getCleanEmptyData();
-    // If fixtures or initial sessions are needed when empty, populate INITIAL_SCHOOL_SESSIONS if empty
-    // But wait, let's make sure schoolSessions has sess-sept-2026 if empty or present
+function writeDiskData(merged: AppDataPayload): void {
+  try {
+    const tempFile = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tempFile, JSON.stringify(merged, null, 2), 'utf-8');
+    fs.renameSync(tempFile, DATA_FILE);
+  } catch (err) {
+    console.error('Failed to write .app-data.json:', err);
   }
+}
 
+function applyEnvMigrationAndStatus(data: AppDataPayload): AppDataPayload {
   // Ensure September session has GOOGLE_SHEETS_SPREADSHEET_ID migrated if present in env
   if (process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
     const envSheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID.trim();
-    for (const sess of loadedData.schoolSessions) {
+    for (const sess of data.schoolSessions) {
       if (sess.id === 'sess-sept-2026' && !sess.spreadsheetId) {
         sess.spreadsheetId = envSheetId;
         sess.worksheetName = sess.worksheetName || 'Form Responses 1';
@@ -126,28 +128,68 @@ export function getAppData(): AppDataPayload {
   }
 
   // Ensure school sessions always have dynamic status computed from dates
-  if (Array.isArray(loadedData.schoolSessions)) {
-    loadedData.schoolSessions = enrichSessionsWithComputedStatus(loadedData.schoolSessions);
+  if (Array.isArray(data.schoolSessions)) {
+    data.schoolSessions = enrichSessionsWithComputedStatus(data.schoolSessions);
   }
 
-  return loadedData;
+  return data;
+}
+
+/**
+ * Reads persisted data from disk (synchronous, for local dev / tests).
+ * NOTE: On serverless (Vercel) disk is ephemeral — API routes must use
+ * getAppDataAsync() which reads Neon PostgreSQL first.
+ */
+export function getAppData(): AppDataPayload {
+  const loadedData = readDiskData() || getCleanEmptyData();
+  return applyEnvMigrationAndStatus(loadedData);
+}
+
+/**
+ * Authoritative async read: Neon PostgreSQL first, disk fallback, empty last.
+ * Never returns mock data. Enriches chronological session status.
+ */
+export async function getAppDataAsync(opId = 'read'): Promise<AppDataPayload> {
+  // 1. PostgreSQL (source of truth when DATABASE_URL is set)
+  if (pgPool) {
+    try {
+      const res = await pgPool.query(
+        `SELECT payload FROM app_data WHERE id = 'main' LIMIT 1`
+      );
+      if (res.rows.length > 0 && res.rows[0].payload) {
+        const raw = res.rows[0].payload;
+        const parsed: AppDataPayload =
+          typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && Array.isArray(parsed.schoolSessions)) {
+          console.log(
+            `[dataStore:${opId}] READ ok from PostgreSQL (${parsed.schoolSessions.length} sessions)`
+          );
+          return applyEnvMigrationAndStatus(parsed);
+        }
+      }
+    } catch (err) {
+      console.error(`[dataStore:${opId}] PostgreSQL read failed, falling back to disk:`, err);
+    }
+  }
+
+  // 2. Disk fallback (local dev)
+  const disk = readDiskData();
+  if (disk) {
+    console.log(`[dataStore:${opId}] READ ok from disk (${disk.schoolSessions.length} sessions)`);
+    return applyEnvMigrationAndStatus(disk);
+  }
+
+  // 3. Clean empty state — never mock records
+  console.log(`[dataStore:${opId}] READ empty state (0 records)`);
+  return applyEnvMigrationAndStatus(getCleanEmptyData());
 }
 
 /**
  * Persists application state to PostgreSQL and disk atomically.
+ * (Synchronous legacy wrapper — disk + fire-and-forget PG. Prefer saveAppDataAsync.)
  */
 export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
-  let current: AppDataPayload;
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-      current = JSON.parse(raw);
-    } else {
-      current = getCleanEmptyData();
-    }
-  } catch {
-    current = getCleanEmptyData();
-  }
+  const current = readDiskData() || getCleanEmptyData();
 
   // Normalise school sessions with dynamically calculated status
   const normalizedData = { ...data };
@@ -161,14 +203,7 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
     updatedAt: new Date().toISOString(),
   };
 
-  // Save to disk
-  try {
-    const tempFile = `${DATA_FILE}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(merged, null, 2), 'utf-8');
-    fs.renameSync(tempFile, DATA_FILE);
-  } catch (err) {
-    console.error('Failed to write .app-data.json:', err);
-  }
+  writeDiskData(merged);
 
   // Save to PostgreSQL if connected
   if (pgPool) {
@@ -180,6 +215,90 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
       console.error('Failed to persist app_data to PostgreSQL:', err);
     });
   }
+
+  return merged;
+}
+
+/**
+ * Authoritative async write: reads current state from PostgreSQL, merges the
+ * patch, validates session integrity, commits to PostgreSQL FIRST and only
+ * returns success after the transaction commits. Never resolves success
+ * before the commit. Throws on PG failure when DATABASE_URL is configured.
+ */
+export async function saveAppDataAsync(
+  data: Partial<AppDataPayload>,
+  opId = 'write'
+): Promise<AppDataPayload> {
+  // Validate incoming sessions before touching storage
+  if (data.schoolSessions !== undefined && !Array.isArray(data.schoolSessions)) {
+    throw new Error('INVALID_SESSIONS_PAYLOAD');
+  }
+
+  const current = await getAppDataAsync(`${opId}:base`);
+
+  const normalizedData = { ...data };
+  if (Array.isArray(normalizedData.schoolSessions)) {
+    // Guard: never persist an update that silently drops existing sessions
+    // unless the caller explicitly intends a full replacement AND keeps
+    // every session that still has dependent records.
+    const currentIds = new Set(current.schoolSessions.map((s) => s.id));
+    const nextIds = new Set(normalizedData.schoolSessions.map((s) => s.id));
+    const dropped = [...currentIds].filter((id) => !nextIds.has(id));
+    if (dropped.length > 0) {
+      const stillReferenced = (id: string) =>
+        current.requests.some((r) => r.schoolSessionId === id) ||
+        current.slots.some((s) => s.schoolSessionId === id) ||
+        current.timetable.some((t) => t.schoolSessionId === id) ||
+        current.exceptions.some((e) => e.schoolSessionId === id) ||
+        current.activeSessionId === id;
+      const blocked = dropped.filter(stillReferenced);
+      if (blocked.length > 0) {
+        throw new Error(
+          `REFUSES_SILENT_SESSION_DELETE: ${blocked.join(', ')} still has dependent records`
+        );
+      }
+      console.warn(`[dataStore:${opId}] sessions removed with no dependents: ${dropped.join(', ')}`);
+    }
+    normalizedData.schoolSessions = enrichSessionsWithComputedStatus(
+      normalizedData.schoolSessions
+    );
+  }
+
+  // Preserve activeSessionId integrity: it must reference an existing session
+  const merged: AppDataPayload = {
+    ...current,
+    ...normalizedData,
+    updatedAt: new Date().toISOString(),
+  };
+  if (
+    merged.activeSessionId &&
+    !merged.schoolSessions.some((s) => s.id === merged.activeSessionId)
+  ) {
+    console.warn(
+      `[dataStore:${opId}] activeSessionId ${merged.activeSessionId} has no matching session — keeping value for diagnosis`
+    );
+  }
+
+  // Commit to PostgreSQL FIRST (authoritative). Await it — success is only
+  // returned after the commit resolves.
+  if (pgPool) {
+    try {
+      await pgPool.query(
+        `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
+         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
+        [JSON.stringify(merged), merged.updatedAt]
+      );
+      console.log(
+        `[dataStore:${opId}] WRITE committed to PostgreSQL (${merged.schoolSessions.length} sessions)`
+      );
+    } catch (err) {
+      console.error(`[dataStore:${opId}] PostgreSQL write FAILED:`, err);
+      throw new Error('DATABASE_WRITE_FAILED');
+    }
+  }
+
+  // Mirror to disk for local dev (best effort, never masks PG result)
+  writeDiskData(merged);
 
   return merged;
 }
@@ -211,4 +330,32 @@ export function loadDevFixture(): AppDataPayload {
 export function clearAllData(): AppDataPayload {
   const clean = getCleanEmptyData();
   return saveAppData(clean);
+}
+
+/**
+ * Async fixture loader (awaits PG commit).
+ */
+export async function loadDevFixtureAsync(): Promise<AppDataPayload> {
+  const fixtureData: AppDataPayload = {
+    activeSessionId: 'sess-sept-2026',
+    schoolSessions: INITIAL_SCHOOL_SESSIONS,
+    teachers: INITIAL_TEACHERS,
+    students: INITIAL_STUDENTS,
+    timetable: INITIAL_TIMETABLE,
+    slots: INITIAL_MAKEUP_SLOTS,
+    requests: INITIAL_REQUESTS,
+    exceptions: INITIAL_EXCEPTIONS,
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    telegramTemplates: DEFAULT_TELEGRAM_TEMPLATES,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return saveAppDataAsync(fixtureData, 'load-fixture');
+}
+
+/**
+ * Async safe reset to empty state (awaits PG commit).
+ */
+export async function clearAllDataAsync(): Promise<AppDataPayload> {
+  return saveAppDataAsync(getCleanEmptyData(), 'clear-data');
 }

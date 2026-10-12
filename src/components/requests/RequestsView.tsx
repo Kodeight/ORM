@@ -23,6 +23,8 @@ import {
 import { SlotRecommendationModal } from './SlotRecommendationModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { AIClient } from '../../services/aiClient';
+import { buildContactClipboardText } from '../../services/aiAnalysisUtils';
 
 interface RequestsViewProps {
   requests: MakeUpRequest[];
@@ -50,14 +52,28 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>(initialFilter || 'ALL');
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
+  const [contactFilter, setContactFilter] = useState<'ALL' | 'CONTACT'>('ALL');
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
+
+  // AI analysis state (per selected request — no auto-fetch on render)
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const CONTACT_PENDING = ['NOT_CHECKED', 'CONTACT_ATTEMPTED', 'ALTERNATIVE_REQUESTED'];
 
   // Filter requests by active school session, status, level and search text
   const filteredRequests = requests.filter((req) => {
     // School Session isolation
     if (activeSession && req.schoolSessionId !== activeSession.id) {
       return false;
+    }
+    // Manual contact queue filter
+    if (contactFilter === 'CONTACT') {
+      if (req.status === 'CANCELLED' || req.status === 'COMPLETED') return false;
+      const pending = req.availabilityStatus && CONTACT_PENDING.includes(req.availabilityStatus);
+      if (!pending && req.aiAnalysis?.needsManualContact !== true) return false;
     }
     // Status filter
     if (statusFilter !== 'ALL' && req.status !== statusFilter) {
@@ -181,6 +197,54 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
+  // Action: AI analysis (explicit click only — never on render/refresh)
+  const handleAnalyze = async (req: MakeUpRequest, retry = false) => {
+    if (aiLoading) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = retry
+        ? await AIClient.retryAnalysis(req.id)
+        : await AIClient.analyzeRequest(req.id);
+      if (res.request) {
+        onUpdateRequest(res.request);
+        setSelectedRequest(res.request);
+      }
+    } catch (err: any) {
+      if (err.message === 'UNAUTHORIZED') {
+        setAiError('Session expirée. Reconnectez-vous.');
+      } else if (err.analysis) {
+        // Server retained the request and marked analysis FAILED.
+        onUpdateRequest({ ...req, aiAnalysis: err.analysis });
+        setSelectedRequest({ ...req, aiAnalysis: err.analysis });
+        setAiError(err.serverMessage || 'Analyse IA impossible pour le moment.');
+      } else {
+        setAiError(err.serverMessage || 'Analyse IA indisponible. Demande conservée.');
+      }
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  // Action: copy contact info to clipboard (manual outreach — nothing is sent)
+  const handleCopyContact = async (req: MakeUpRequest) => {
+    const slot = slots.find((s) => s.id === (req.confirmedSlotId || req.proposedSlotId));
+    const proposal = slot ? `${slot.dayOfWeek} ${slot.date} ${slot.startTime}-${slot.endTime} (${slot.teacherName})` : undefined;
+    const text = buildContactClipboardText(req, proposal);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   const getStatusBadge = (status: RequestStatus) => {
     const label = t.statuses[status] || status;
     switch (status) {
@@ -296,6 +360,20 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               <option value="needs_review">À vérifier (Ambigu)</option>
             </select>
           </div>
+
+          {/* Manual contact queue toggle */}
+          <button
+            onClick={() => setContactFilter((f) => (f === 'CONTACT' ? 'ALL' : 'CONTACT'))}
+            title="File de contact manuel : qui contacter et pourquoi"
+            className={`flex items-center gap-1.5 text-xs px-2.5 py-2 rounded-lg border font-bold transition cursor-pointer ${
+              contactFilter === 'CONTACT'
+                ? 'bg-orange-600 text-white border-orange-600'
+                : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:border-orange-400'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>À contacter</span>
+          </button>
         </div>
       </div>
 
@@ -443,9 +521,105 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </div>
             </div>
 
-            {/* Engine Recommendation Trigger */}
-            <div className="p-3.5 rounded-xl bg-gradient-to-br from-neutral-900 to-neutral-800 text-white space-y-2">
+            {/* AI Analysis Card — interpretation, clearly labeled, never authoritative */}
+            <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
+                <span className="text-xs font-bold flex items-center gap-1.5 text-violet-800">
+                  <Sparkles className="w-4 h-4" /> Analyse IA — interprétation à vérifier
+                </span>
+                {selectedRequest.aiAnalysis?.status === 'AVAILABLE' && (
+                  <span className="text-[10px] text-violet-600 font-mono">
+                    {selectedRequest.aiAnalysis.model} · {selectedRequest.aiAnalysis.analyzedAt.slice(0, 10)}
+                  </span>
+                )}
+              </div>
+
+              {selectedRequest.aiAnalysis?.status === 'AVAILABLE' ? (
+                <div className="space-y-2 text-xs text-neutral-700">
+                  <p className="leading-relaxed">{selectedRequest.aiAnalysis.summary}</p>
+                  {selectedRequest.aiAnalysis.missingInformation.length > 0 && (
+                    <div>
+                      <p className="font-bold text-amber-800">Informations manquantes :</p>
+                      <ul className="list-disc list-inside text-amber-900">
+                        {selectedRequest.aiAnalysis.missingInformation.map((m, i) => (
+                          <li key={i}>{m}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {selectedRequest.aiAnalysis.ambiguities.length > 0 && (
+                    <div>
+                      <p className="font-bold text-neutral-800">Points à vérifier :</p>
+                      <ul className="list-disc list-inside">
+                        {selectedRequest.aiAnalysis.ambiguities.map((m, i) => (
+                          <li key={i}>{m}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {selectedRequest.aiAnalysis.suggestedQuestions.length > 0 && (
+                    <div>
+                      <p className="font-bold text-neutral-800">Questions à trancher :</p>
+                      <ul className="list-disc list-inside">
+                        {selectedRequest.aiAnalysis.suggestedQuestions.map((m, i) => (
+                          <li key={i}>{m}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {selectedRequest.aiAnalysis.needsManualContact && (
+                    <p className="font-bold text-orange-800">
+                      Contact manuel recommandé{selectedRequest.aiAnalysis.contactReason ? ` : ${selectedRequest.aiAnalysis.contactReason}` : '.'}
+                    </p>
+                  )}
+                  <button
+                    onClick={() => handleAnalyze(selectedRequest, true)}
+                    disabled={aiLoading}
+                    className="text-[11px] font-bold text-violet-700 hover:text-violet-900 underline disabled:opacity-50 cursor-pointer"
+                  >
+                    {aiLoading ? 'Analyse en cours…' : selectedRequest.aiAnalysis.sourceHash !== undefined && aiError ? 'Réessayer l’analyse' : 'Réanalyser (la source a changé ou sur demande)'}
+                  </button>
+                </div>
+              ) : selectedRequest.aiAnalysis?.status === 'FAILED' || selectedRequest.aiAnalysis?.status === 'UNAVAILABLE' || selectedRequest.aiAnalysis?.status === 'STALE' ? (
+                <div className="space-y-2 text-xs">
+                  <p className="text-neutral-600">
+                    {selectedRequest.aiAnalysis.status === 'STALE'
+                      ? 'La demande a été modifiée depuis la dernière analyse.'
+                      : selectedRequest.aiAnalysis.status === 'UNAVAILABLE'
+                        ? 'Analyse IA non configurée côté serveur.'
+                        : 'La dernière analyse a échoué. La demande d’origine est conservée.'}
+                  </p>
+                  <button
+                    onClick={() => handleAnalyze(selectedRequest, true)}
+                    disabled={aiLoading}
+                    className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
+                  >
+                    {aiLoading ? 'Analyse en cours…' : 'Réessayer l’analyse'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  <p className="text-neutral-600 leading-relaxed">
+                    Aucune analyse pour l’instant. L’analyse résume la demande, détecte les informations manquantes et alimente la file de contact — sans jamais modifier les données source.
+                  </p>
+                  <button
+                    onClick={() => handleAnalyze(selectedRequest)}
+                    disabled={aiLoading}
+                    className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
+                  >
+                    {aiLoading ? 'Analyse en cours…' : 'Analyser cette demande'}
+                  </button>
+                </div>
+              )}
+              {aiError && (
+                <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                  {aiError}
+                </p>
+              )}
+            </div>
+
+            {/* Engine Recommendation Trigger */}
+            <div className="p-3.5 rounded-xl bg-gradient-to-br from-neutral-900 to-neutral-800 text-white space-y-2">              <div className="flex items-center justify-between">
                 <span className="text-xs font-bold flex items-center gap-1.5 text-amber-400">
                   <Sparkles className="w-4 h-4" /> {t.requests.engineBoxTitle}
                 </span>
@@ -508,6 +682,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   className="w-full text-xs p-2 rounded-lg border border-neutral-200 bg-neutral-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-red-500 text-neutral-800"
                 />
               </div>
+
+              {/* Manual outreach: copy only — nothing is ever sent automatically */}
+              <button
+                onClick={() => handleCopyContact(selectedRequest)}
+                title="Copier les informations pour contacter l’élève via votre canal habituel. Aucun message n’est envoyé automatiquement."
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-neutral-300 hover:border-neutral-500 bg-white text-neutral-700 font-bold text-xs transition cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copied ? 'Copié !' : 'Copier les infos de contact'}</span>
+              </button>
             </div>
 
             {/* Audit Log Trail */}

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { getAuthHeaders } from '../../services/apiClient';
 import {
   calculateSessionStatus,
   getSessionStatusLabel,
@@ -52,6 +53,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
   const [worksheetNameInput, setWorksheetNameInput] = useState('');
   const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
     success: boolean;
     message: string;
@@ -59,7 +62,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !shortCode.trim()) return;
+    if (!name.trim() || !shortCode.trim() || isCreating) return;
+    setIsCreating(true);
+    setCreateError(null);
 
     const start = startDate || getTodayInAlgiers();
     const end = endDate || '2027-06-30';
@@ -68,8 +73,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     const newId = `sess-${shortCode.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString().slice(-4)}`;
     const newSession: SchoolSession = {
       id: newId,
-      name,
-      shortCode: shortCode.toUpperCase(),
+      name: name.trim(),
+      shortCode: shortCode.toUpperCase().trim(),
       startDate: start,
       endDate: end,
       status: computedStatus,
@@ -79,10 +84,16 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       connectionStatus: 'NOT_CONFIGURED',
     };
 
-    onAddSession(newSession);
-    setIsAddModalOpen(false);
-    setName('');
-    setShortCode('');
+    try {
+      onAddSession(newSession);
+      setIsAddModalOpen(false);
+      setName('');
+      setShortCode('');
+      setStartDate('');
+      setEndDate('');
+    } finally {
+      setIsCreating(false);
+    }
   };
 
   const handleOpenSheetsModal = (sess: SchoolSession) => {
@@ -100,7 +111,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     try {
       const res = await fetch('/api/sheets/test-spreadsheet', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ spreadsheetId: spreadsheetIdInput }),
       });
       const data = await res.json();
@@ -332,17 +344,24 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer"
+                  disabled={isCreating}
+                  className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
                 >
                   {t.common.cancel}
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer"
+                  disabled={isCreating}
+                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
                 >
-                  {t.common.save}
+                  {isCreating ? 'Enregistrement…' : t.common.save}
                 </button>
               </div>
+              {createError && (
+                <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">
+                  {createError}
+                </p>
+              )}
             </form>
           </div>
         </div>
