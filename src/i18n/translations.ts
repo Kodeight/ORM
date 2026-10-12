@@ -285,6 +285,9 @@ export const translations = {
       classesCount: '{count} cours',
       emptyDay: 'Aucun cours programmé ce jour.',
       studentsCount: '{curr}/{max} élèves',
+      importReplaceBtn: 'Remplacer et enregistrer',
+      importMergeBtn: 'Fusionner et enregistrer',
+      importInitialNote: "Aucun planning {level} pour cette session — import initial.",
     },
     slots: {
       title: 'Créneaux de Rattrapage Dédiés',
@@ -710,6 +713,9 @@ export const translations = {
       classesCount: '{count} classes',
       emptyDay: 'No classes scheduled on this day.',
       studentsCount: '{curr}/{max} students',
+      importReplaceBtn: 'Replace and save',
+      importMergeBtn: 'Merge and save',
+      importInitialNote: 'No {level} planning for this session yet — initial import.',
     },
     slots: {
       title: 'Dedicated Make-up Slots',

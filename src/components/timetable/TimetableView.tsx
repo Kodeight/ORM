@@ -24,6 +24,7 @@ import {
   parseTimetableCSV,
   generateExampleJSON,
   generateExampleCSV,
+  countLevelSessionLessons,
 } from '../../services/timetableParser';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
@@ -154,6 +155,13 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     reader.readAsText(file, 'utf-8');
   };
 
+  // Existing planning for the selected level + session drives the
+  // Enregistrer vs Remplacer/Fusionner choice. Replace is only offered
+  // when there is something to replace.
+  const existingLevelCount = countLevelSessionLessons(timetable, importTargetSessionId, importTargetLevel);
+  const hasExistingPlanning = existingLevelCount > 0;
+  const effectiveMode: 'REPLACE' | 'MERGE' = hasExistingPlanning ? importMode : 'REPLACE';
+
   // Confirm and persist import
   const handleConfirmImport = () => {
     if (!validationResult || !validationResult.valid || !onSaveTimetable) return;
@@ -164,7 +172,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
     let updated: TimetableSlot[] = [];
 
-    if (importMode === 'REPLACE') {
+    if (effectiveMode === 'REPLACE') {
       // Remove existing lessons for this session and this level
       updated = timetable.filter(
         (slot) => !(slot.schoolSessionId === targetSession && (slot.level || '').toUpperCase().startsWith(targetLevel))
@@ -405,6 +413,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               if (selectedLevel !== 'ALL' && SUPPORTED_LEVELS.includes(selectedLevel as SupportedLevel)) {
                 setImportTargetLevel(selectedLevel as SupportedLevel);
               }
+              resetFileState();
               setIsImportModalOpen(true);
             }}
             className="px-4 py-2 bg-neutral-900 text-white hover:bg-neutral-800 text-xs font-semibold rounded-xl inline-flex items-center gap-2"
@@ -604,9 +613,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 </div>
               </div>
 
-              {/* Import Mode Radio */}
+              {/* Import Mode Radio — replace only when planning exists */}
               <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200/80">
                 <span className="block text-xs font-semibold text-neutral-800 mb-2">Mode d'intégration :</span>
+                {hasExistingPlanning ? (
                 <div className="space-y-2 text-xs">
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
@@ -619,7 +629,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     />
                     <div>
                       <span className="font-semibold text-neutral-900">
-                        Remplacer l'emploi du temps existant pour {importTargetLevel}
+                        Remplacer l'emploi du temps existant pour {importTargetLevel} ({existingLevelCount} séances)
                       </span>
                       <p className="text-neutral-500 text-[11px]">
                         Supprime les anciennes séances de ce niveau pour cette session et les remplace intégralement.
@@ -645,6 +655,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     </div>
                   </label>
                 </div>
+                ) : (
+                  <p className="text-xs text-neutral-600">
+                    {t.timetable.importInitialNote.replace('{level}', importTargetLevel)}
+                  </p>
+                )}
               </div>
 
               {/* File Dropzone */}
@@ -816,7 +831,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
-                  {importMode === 'REPLACE' ? 'Remplacer et enregistrer' : 'Fusionner et enregistrer'}
+                  {!hasExistingPlanning
+                    ? t.common.save
+                    : effectiveMode === 'REPLACE'
+                      ? t.timetable.importReplaceBtn
+                      : t.timetable.importMergeBtn}
                 </span>
               </button>
             </div>

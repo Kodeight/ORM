@@ -307,6 +307,12 @@ export interface CanonicalLesson {
   date: string;
   /** Original date text as written in the file (for error messages). */
   rawDate: string;
+  /**
+   * True when the written date is calendrically impossible (e.g. 31.09)
+   * and JS Date rolled it into the next month. Flagged for human review
+   * instead of silently storing the rolled-over date as fact.
+   */
+  dateRollover?: boolean;
   teacher: string;
   lesson: string;
   category?: string;
@@ -346,6 +352,36 @@ export function normalizePlanningDate(raw: unknown, fallbackYear: number): strin
   }
 
   return '';
+}
+
+/**
+ * Detects calendrically impossible dates (e.g. "31.09", "30.02") that JS
+ * Date silently rolls into the next month. Returns true when the written
+ * components do not round-trip through the calendar.
+ */
+export function detectDateRollover(raw: unknown, fallbackYear: number): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const iso = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    y = parseInt(iso[1], 10);
+    m = parseInt(iso[2], 10);
+    d = parseInt(iso[3], 10);
+  } else {
+    const dmy = trimmed.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$/);
+    if (!dmy) return false;
+    d = parseInt(dmy[1], 10);
+    m = parseInt(dmy[2], 10);
+    y = dmy[3] ? parseInt(dmy[3], 10) : fallbackYear;
+  }
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  return (
+    probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d
+  );
 }
 
 function inferPlanningYear(data: any, expectedSessionId: string): number {
@@ -510,6 +546,7 @@ export function normalizePlanningGroups(
         .map((l: any) => ({
           date: normalizePlanningDate(l.date, fallbackYear),
           rawDate: typeof l.date === 'string' ? l.date.trim() : '',
+          dateRollover: detectDateRollover(l.date, fallbackYear),
           teacher: typeof l.teacher === 'string' ? l.teacher.trim() : '',
           lesson: typeof l.lesson === 'string' ? l.lesson.trim() : '',
           category: typeof l.category === 'string' ? l.category.trim() : undefined,
@@ -588,6 +625,22 @@ export function normalizePlanningGroups(
   }
 
   return raws.map(({ scheduleRef: _ref, ...canonical }) => canonical);
+}
+
+/**
+ * Counts persisted lessons for one level in one school session.
+ * Drives the Enregistrer vs Remplacer/Fusionner choice: replace is only
+ * offered when planning for the same level and session already exists.
+ */
+export function countLevelSessionLessons(
+  timetable: Array<{ schoolSessionId: string; level?: string }>,
+  sessionId: string,
+  level: string
+): number {
+  const prefix = (level || '').toUpperCase();
+  return timetable.filter(
+    (s) => s.schoolSessionId === sessionId && (s.level || '').toUpperCase().startsWith(prefix)
+  ).length;
 }
 
 /**
@@ -799,6 +852,17 @@ export function parseTimetableJSON(
       } else if (!teacherName) {
         status = 'NEEDS_REVIEW';
         reviewWarning = 'Enseignant non désigné.';
+      }
+
+      if (lesson.dateRollover) {
+        status = 'NEEDS_REVIEW';
+        const rolloverMsg = `Date calendaire inexistante "${lesson.rawDate}" — vérifiez la date source.`;
+        reviewWarning = reviewWarning ? `${reviewWarning} ${rolloverMsg}` : rolloverMsg;
+        warnings.push({
+          path: `${lessonPath}.date`,
+          field: 'date',
+          message: `${rolloverMsg} (Groupe ${rawGroupName}, "${lessonTitle || 'sans intitulé'}").`,
+        });
       }
 
       // Extract optional lesson number

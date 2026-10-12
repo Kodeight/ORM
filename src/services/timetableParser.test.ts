@@ -14,6 +14,8 @@ import {
   generateExampleCSV,
   normalizePlanningDate,
   normalizePlanningGroups,
+  detectDateRollover,
+  countLevelSessionLessons,
 } from './timetableParser.ts';
 
 export function runTimetableTests(): { passed: number; failed: number; logs: string[] } {
@@ -208,6 +210,30 @@ export function runTimetableTests(): { passed: number; failed: number; logs: str
   assert(
     remaining.length === 2 && (normalizePlanningGroups as unknown) !== null,
     'Planning replace: only the selected level in the selected session is replaced'
+  );
+
+  // Enregistrer vs Remplacer: existence check per level + session.
+  assert(countLevelSessionLessons(existing, 'sess-a', 'A1') === 1, 'Planning button: existing level+session detected');
+  assert(countLevelSessionLessons(existing, 'sess-a', 'B1') === 0, 'Planning button: missing level reports zero');
+  assert(countLevelSessionLessons(existing, 'sess-b', 'A2') === 0, 'Planning button: other session reports zero');
+  assert(countLevelSessionLessons([], 'sess-a', 'A1') === 0, 'Planning button: empty timetable reports zero');
+
+  // Impossible calendar dates are flagged, not silently rolled over.
+  assert(detectDateRollover('31.09', 2026) === true, 'Planning dates: 31.09 detected as rollover');
+  assert(detectDateRollover('30.02.2026', 2026) === true, 'Planning dates: 30.02 detected as rollover');
+  assert(detectDateRollover('07.09', 2026) === false, 'Planning dates: valid short date is not rollover');
+  assert(detectDateRollover('2026-09-07', 2026) === false, 'Planning dates: valid ISO is not rollover');
+  const rollDoc = JSON.stringify({
+    level: 'A2',
+    groups: [
+      { name: 'A2Z', schedule: { 'before_2026-10-24': '20:00', 'from_2026-10-24': '21:00' }, sessions: [{ date: '31.09', teacher: 'Dr X', lesson: 'Lektion 06' }] },
+    ],
+  });
+  const rollRes = parseTimetableJSON(rollDoc, 'sess-sept-2026', 'A2', 'roll.json');
+  const rollLesson = rollRes.parsedLessons[0];
+  assert(
+    rollRes.valid && rollLesson?.status === 'NEEDS_REVIEW' && (rollLesson?.reviewWarning || '').includes('31.09'),
+    'Planning dates: impossible date kept as NEEDS_REVIEW with explicit warning'
   );
 
   return { passed, failed, logs };
