@@ -166,6 +166,38 @@ export function enrichSessionWithComputedStatus(
 }
 
 /**
+ * Applies a Google Sheets configuration patch to ONE school session.
+ * Pure helper enforcing the label/identifier separation contract:
+ * - ORM display fields (name, shortCode, dates) are NEVER touched.
+ * - Only spreadsheetId / worksheetName / connectionStatus change.
+ * - Every other session keeps its own configuration (strict isolation).
+ */
+export function applySessionSheetsUpdate(
+  sessions: SchoolSession[],
+  sessionId: string,
+  patch: {
+    spreadsheetId: string;
+    worksheetName: string;
+    connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR';
+  }
+): SchoolSession[] {
+  return sessions.map((s) => {
+    if (s.id !== sessionId) return s;
+    return {
+      ...s,
+      spreadsheetId: patch.spreadsheetId,
+      worksheetName: patch.worksheetName,
+      connectionStatus: patch.connectionStatus,
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncResult:
+        patch.connectionStatus === 'CONNECTED'
+          ? 'Connexion validée avec succès'
+          : 'Échec de connexion',
+    };
+  });
+}
+
+/**
  * Returns an array of sessions with each session's status dynamically computed.
  */
 export function enrichSessionsWithComputedStatus(

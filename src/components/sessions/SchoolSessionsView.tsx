@@ -56,6 +56,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isLoadingTabs, setIsLoadingTabs] = useState(false);
   const [discoveredTabs, setDiscoveredTabs] = useState<string[] | null>(null);
+  // Worksheet verified against real tab inventory (picked or tested-found).
+  // A hand-typed name that was never verified shows a warning, never a block.
+  const [verifiedTab, setVerifiedTab] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
     success: boolean;
     message: string;
@@ -105,6 +108,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     setWorksheetNameInput(sess.worksheetName || 'Form Responses 1');
     setTestResult(null);
     setDiscoveredTabs(null);
+    setVerifiedTab(null);
   };
 
   // Worksheet discovery: real tab inventory from the typed spreadsheet ID.
@@ -147,6 +151,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       });
       const data = await res.json();
       if (data.connected) {
+        if (data.worksheetChecked && data.worksheetFound === true) {
+          setVerifiedTab(data.worksheetChecked);
+        }
         setTestResult({
           success: !data.worksheetChecked || data.worksheetFound !== false,
           message: data.message,
@@ -452,7 +459,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   <input
                     type="text"
                     value={worksheetNameInput}
-                    onChange={(e) => setWorksheetNameInput(e.target.value)}
+                    onChange={(e) => {
+                      setWorksheetNameInput(e.target.value);
+                      setVerifiedTab(null);
+                    }}
                     placeholder="Ex: Form Responses 1 ou Réponses au formulaire 1"
                     className="flex-1 min-w-0 p-2.5 border border-neutral-300 rounded-lg text-xs"
                   />
@@ -480,7 +490,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                           <button
                             key={tab}
                             type="button"
-                            onClick={() => setWorksheetNameInput(tab)}
+                            onClick={() => {
+                              setWorksheetNameInput(tab);
+                              setVerifiedTab(tab);
+                            }}
                             title={`Utiliser l’onglet "${tab}"`}
                             className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
                               worksheetNameInput.trim() === tab
@@ -494,6 +507,11 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                       </div>
                     )}
                   </div>
+                )}
+                {worksheetNameInput.trim() && verifiedTab !== worksheetNameInput.trim() && (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                    Onglet non vérifié : chargez les onglets du tableur ou testez la connexion avant d’enregistrer.
+                  </p>
                 )}
               </div>
 
@@ -521,7 +539,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                           <button
                             key={s}
                             type="button"
-                            onClick={() => setWorksheetNameInput(s)}
+                            onClick={() => {
+                              setWorksheetNameInput(s);
+                              setVerifiedTab(s);
+                            }}
                             className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100 transition cursor-pointer"
                           >
                             Utiliser « {s} »

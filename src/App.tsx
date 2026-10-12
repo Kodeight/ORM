@@ -30,7 +30,7 @@ import {
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
-import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus } from './services/sessionService';
+import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { Logo } from './components/layout/Logo';
@@ -344,18 +344,11 @@ export default function App() {
     worksheetName: string,
     connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR'
   ) => {
-    const nextSessions = schoolSessions.map((s) => {
-      if (s.id === sessionId) {
-        return {
-          ...s,
-          spreadsheetId,
-          worksheetName,
-          connectionStatus,
-          lastSyncedAt: new Date().toISOString(),
-          lastSyncResult: connectionStatus === 'CONNECTED' ? 'Connexion validée avec succès' : 'Échec de connexion',
-        };
-      }
-      return s;
+    // Label/worksheet separation enforced by the shared pure helper.
+    const nextSessions = applySessionSheetsUpdate(schoolSessions, sessionId, {
+      spreadsheetId,
+      worksheetName,
+      connectionStatus,
     });
     setSchoolSessions(nextSessions);
     syncToServer({ schoolSessions: nextSessions });

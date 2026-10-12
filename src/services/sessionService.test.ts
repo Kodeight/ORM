@@ -5,6 +5,7 @@ import {
   getSessionStatusLabel,
   enrichSessionWithComputedStatus,
   enrichSessionsWithComputedStatus,
+  applySessionSheetsUpdate,
 } from './sessionService';
 import { SchoolSession } from '../types';
 
@@ -113,6 +114,57 @@ export function runSessionServiceTests(): { passed: number; failed: number } {
   assert(
     enrichedMultiple[0].status === 'ACTIVE' && enrichedMultiple[1].status === 'ACTIVE',
     'Decoupling Invariant: Both concurrent sessions in progress correctly calculate ACTIVE status independently'
+  );
+
+  // Label/worksheet separation: renaming labels never touches Sheets config.
+  const cfgSessions: SchoolSession[] = [
+    {
+      id: 'sess-a', name: 'Demandes Sept26', shortCode: 'SEPT-26',
+      startDate: '2026-09-01', endDate: '2026-11-30', status: 'ACTIVE',
+      totalStudents: 0, totalRequests: 0,
+      spreadsheetId: 'sheet-AAA', worksheetName: 'Réponses au formulaire 1',
+    },
+    {
+      id: 'sess-b', name: 'Session principale', shortCode: 'JAN-27',
+      startDate: '2027-01-01', endDate: '2027-03-31', status: 'UPCOMING',
+      totalStudents: 0, totalRequests: 0,
+      spreadsheetId: 'sheet-BBB', worksheetName: 'Form Responses 1',
+    },
+  ];
+  const updated = applySessionSheetsUpdate(cfgSessions, 'sess-a', {
+    spreadsheetId: 'sheet-AAA',
+    worksheetName: 'Demandes Sept26',
+    connectionStatus: 'CONNECTED',
+  });
+  const a = updated.find((s) => s.id === 'sess-a')!;
+  const b = updated.find((s) => s.id === 'sess-b')!;
+  assert(
+    a.worksheetName === 'Demandes Sept26' && a.spreadsheetId === 'sheet-AAA',
+    'Sheets config: worksheet selection persists independently of the ORM label'
+  );
+  // Renaming the ORM label (name/shortCode/dates) never alters sheets config.
+  const renamed = cfgSessions.map((s) =>
+    s.id === 'sess-a' ? { ...s, name: 'Rattrapages automne', shortCode: 'AUTO-26' } : s
+  );
+  const afterRename = applySessionSheetsUpdate(renamed, 'sess-a', {
+    spreadsheetId: 'sheet-AAA',
+    worksheetName: 'Réponses au formulaire 1',
+    connectionStatus: 'CONNECTED',
+  });
+  const ar = afterRename.find((s) => s.id === 'sess-a')!;
+  assert(
+    ar.name === 'Rattrapages automne' && ar.worksheetName === 'Réponses au formulaire 1',
+    'Sheets config: label rename and worksheet selection vary independently'
+  );
+  assert(
+    b.spreadsheetId === 'sheet-BBB' && b.worksheetName === 'Form Responses 1' && b.name === 'Session principale',
+    'Sheets config: other sessions keep independent configuration (isolation)'
+  );
+  assert(
+    applySessionSheetsUpdate(cfgSessions, 'sess-ghost', {
+      spreadsheetId: 'x', worksheetName: 'y', connectionStatus: 'CONNECTED',
+    }).every((s, i) => s === cfgSessions[i]),
+    'Sheets config: unknown session ID changes nothing'
   );
 
   return { passed, failed };

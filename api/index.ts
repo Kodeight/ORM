@@ -61,6 +61,8 @@ app.get('/api/auth/status', async (req, res) => {
       setupRequired: !status.configured,
       adminEmail: status.adminEmail || '',
       adminName: status.adminName || 'ODAK Pedago',
+      // Deployment revision marker (proves which build serves the API).
+      revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
       message: status.configured
         ? 'Système authentifié prêt.'
         : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',

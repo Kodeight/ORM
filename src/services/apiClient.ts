@@ -14,6 +14,7 @@ export interface AuthStatusResponse {
   adminEmail: string;
   adminName: string;
   message: string;
+  revision?: string;
 }
 
 export interface LoginResponse {

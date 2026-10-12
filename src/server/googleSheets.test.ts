@@ -157,5 +157,23 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
     'Import receipt: empty tab yields empty headers, never throws'
   );
 
+  // TEST 9: Worksheet-title battery (spaces, accents, apostrophes, punctuation).
+  const battery: Array<[string, string]> = [
+    ['Demandes Sept26', "'Demandes Sept26'!A:Z"],
+    ['Demandes de septembre', "'Demandes de septembre'!A:Z"],
+    ['Rattrapages automne', "'Rattrapages automne'!A:Z"],
+    ['Session principale', "'Session principale'!A:Z"],
+    ['Réponses au formulaire 1', "'Réponses au formulaire 1'!A:Z"],
+    ["L'onglet d'essai", "'L''onglet d''essai'!A:Z"],
+    ['Notes (2026) [final]', "'Notes (2026) [final]'!A:Z"],
+    ['A/B. C-D_E', "'A/B. C-D_E'!A:Z"],
+    ['Feuil1', 'Feuil1!A:Z'],
+  ];
+  let batteryOk = true;
+  for (const [input, expected] of battery) {
+    if (buildWorksheetRange(input) !== expected) batteryOk = false;
+  }
+  assert(batteryOk, 'Ranges: arbitrary labels/titles build valid quoted A1 ranges');
+
   return { passed, failed, logs };
 }
