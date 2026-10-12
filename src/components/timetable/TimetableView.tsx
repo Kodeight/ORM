@@ -147,6 +147,17 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     () => weekDays.reduce((n, iso) => n + (lessonsByDay.get(iso)?.length || 0), 0),
     [weekDays, lessonsByDay]
   );
+  // Cross-session hint: same level exists elsewhere (imported under another
+  // session or before session switch). Display-only — never leaks data across.
+  const otherSessionLevelCount = useMemo(() => {
+    if (selectedLevel === 'ALL' || filteredSlots.length > 0) return 0;
+    return timetable.filter(
+      (slot) =>
+        slot.schoolSessionId !== activeSession?.id &&
+        (slot.level || '').toUpperCase().startsWith(selectedLevel)
+    ).length;
+  }, [timetable, activeSession?.id, selectedLevel, filteredSlots.length]);
+
   const todayISO = getTodayInAlgiers();
   const effectiveMobileDay = isISODate(mobileDay) && weekDays.includes(mobileDay)
     ? mobileDay
@@ -448,6 +459,13 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               ? `Aucune leçon enregistrée pour le niveau ${selectedLevel} dans cette session.`
               : 'Aucun emploi du temps n\'a encore été importé pour cette session.'}
           </p>
+          {otherSessionLevelCount > 0 && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 max-w-sm mx-auto mb-5">
+              {otherSessionLevelCount} séance{otherSessionLevelCount > 1 ? 's' : ''} {selectedLevel} existe
+              {otherSessionLevelCount > 1 ? 'nt' : ''} dans une autre session — vérifiez la session active
+              ou réimportez le planning dans cette session.
+            </p>
+          )}
           <button
             onClick={() => {
               if (selectedLevel !== 'ALL' && SUPPORTED_LEVELS.includes(selectedLevel as SupportedLevel)) {
