@@ -29,21 +29,16 @@
   background: rgba(156, 163, 175, 0.6);
 }
 
-/* Shared ODAK logo system — one contained glow definition for every logo.
-   Percent-based halo scales with each logo's rendered size. closest-side
-   falloff + overflow hidden guarantee the fade ends inside the wrap,
-   before any neighboring section. Layered to respect utility padding. */
+/* Shared ODAK logo: centered artwork only. No glow, shadow, or decoration. */
 @layer components {
   .odak-logo-wrap {
-    --odak-glow-red: 220, 38, 38;
-    --odak-glow-amber: 245, 158, 11;
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
-    border-radius: 16px;
-    padding: 10px 14px;
+    border-radius: 14px;
+    padding: 6px;
   }
 
   .odak-logo {
@@ -53,32 +48,7 @@
     object-position: center;
     user-select: none;
   }
-
-  /* Faded halo: small intense core, long fade. The strong color stays
-     confined near the logo; the fade is larger than the core and always
-     ends transparent inside its own box. */
-  .odak-logo-glow {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: 100%;
-    height: 100%;
-    border-radius: 9999px;
-    background: radial-gradient(
-      closest-side,
-      rgba(var(--odak-glow-red), 0.38),
-      rgba(var(--odak-glow-red), 0.16) 26%,
-      rgba(var(--odak-glow-amber), 0.07) 55%,
-      transparent 88%
-    );
-    pointer-events: none;
-    z-index: 0;
-  }
 }
-
-/* Removed legacy ambient/logo glows: the shared .odak-logo system above is
-   the single glow definition. No other glow styles may remain. */
 
 @media (prefers-reduced-motion: reduce) {
   .odak-sidebar,

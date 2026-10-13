@@ -143,14 +143,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         collapsed ? 'w-[68px]' : 'w-64'
       }`}
     >
-      {/* Brand Header — existing favicon asset, no glow or shadow */}
+      {/* Brand Header — ODAK logo, no glow or shadow */}
       <div className="px-3 py-4 border-b border-neutral-800/80 flex flex-col items-center gap-1">
         <Logo
-          src="/favicon.png"
-          alt="ODAK"
-          glow={false}
           className={`object-center transition-all duration-200 ${
-            collapsed ? 'h-8 w-8' : 'h-11 w-11'
+            collapsed ? 'h-8 w-auto max-w-[48px]' : 'h-10 w-auto max-w-[200px]'
           }`}
         />
       </div>

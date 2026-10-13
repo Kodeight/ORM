@@ -458,7 +458,7 @@ export default function App() {
   if (isVerifyingSession) {
     return (
       <div className="min-h-screen bg-neutral-950 flex flex-col justify-center items-center p-6 text-white select-none">
-        <Logo className="h-14 w-14" wrapClassName="mb-4" />
+        <Logo className="h-14 w-auto" wrapClassName="mb-4" />
         <div className="w-6 h-6 border-2 border-neutral-700 border-t-red-600 rounded-full animate-spin mb-3" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...

@@ -177,11 +177,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         <div className="flex flex-col items-center text-center mb-6">
           <div className="relative mb-3">
             <Logo
-              src="/favicon.png"
-              alt="ODAK Rattrapage Manager"
-              className="h-14 w-14 sm:h-16 sm:w-16"
+              className="h-14 w-auto sm:h-16"
               wrapClassName="rounded-2xl"
-              glow={false}
             />
           </div>
           <p className="text-xs text-neutral-400 font-medium">

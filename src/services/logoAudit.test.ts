@@ -1,8 +1,7 @@
 /**
  * @file logoAudit.test.ts
- * Structural audit: every logo rendered in the app must go through the
- * shared Logo component (single glow definition), and no legacy glow
- * classes may remain referenced.
+ * Structural audit: every logo renders through the shared Logo component
+ * (plain artwork, no glow/shadow), using the ODAK logo asset.
  */
 import fs from 'fs';
 import path from 'path';
@@ -67,16 +66,15 @@ export function runLogoAuditTests(): LogoAuditSummary {
 
   const css = readRel('index.css');
   check(
-    'Single glow definition (no legacy glow classes)',
-    !css.includes('.odak-logo-glow-subtle') && !css.includes('.odak-logo-ambient-glow'),
-    'legacy class still defined'
+    'No glow, shadow, or decorative logo styles remain',
+    !css.includes('.odak-logo-glow') &&
+      !css.includes('.odak-logo-glow-subtle') &&
+      !css.includes('.odak-logo-ambient-glow') &&
+      !css.includes('--odak-glow-red') &&
+      !css.includes('--odak-glow-amber'),
+    'glow styling still defined'
   );
-  check('Shared glow class defined once', (css.match(/\.odak-logo-glow\s*\{/g) || []).length === 1);
-  check(
-    'Glow fades inside its own box',
-    css.includes('closest-side') && /transparent\s+([789]\d)%/.test(css)
-  );
-  check('Glow tokens centralized', css.includes('--odak-glow-red') && css.includes('--odak-glow-amber'));
+  check('Shared logo wrap class defined once', (css.match(/\.odak-logo-wrap\s*\{/g) || []).length === 1);
 
   const placements: Array<{ file: string; min: number }> = [
     { file: 'components/layout/Sidebar.tsx', min: 1 },
@@ -92,11 +90,11 @@ export function runLogoAuditTests(): LogoAuditSummary {
   }
   check('Logo placements covered (sidebar, more, login, loader)', placementsOk);
 
-  // Sidebar uses the existing favicon asset with no decorative effect.
+  // All brand marks use the ODAK logo asset with no decorative effect.
   const sidebarSrc = readRel('components/layout/Sidebar.tsx');
   check(
-    'Sidebar uses the existing favicon without glow',
-    sidebarSrc.includes('src="/favicon.png"') && sidebarSrc.includes('glow={false}')
+    'Sidebar uses the logo asset without glow props',
+    !sidebarSrc.includes('glow=') && sidebarSrc.includes('<Logo')
   );
 
   return { passed, failed, logs };
