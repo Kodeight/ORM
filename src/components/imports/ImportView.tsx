@@ -20,6 +20,7 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { parseCSVLine } from '../../services/timetableParser';
 import { getAuthHeaders } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
+import { mapSheetRowsToPreview } from '../../services/sheetsPreview';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ImportViewProps {
@@ -239,7 +240,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
         return;
       }
 
-      // If row 1 is header, data starts from index 1 (row 2)
+      // If row 1 is header, data starts from index 1 (row 2).
+      // Physical row numbers pass through untouched (see sheetsPreview).
       const dataRows = apiRows.slice(1);
       if (dataRows.length === 0) {
         setIsSimulatingSync(false);
@@ -247,50 +249,15 @@ export const ImportView: React.FC<ImportViewProps> = ({
         return;
       }
 
-      const previewRows = dataRows.map((item) => {
-        const cols = item.values || [];
-        const rowNumber = item.rowNumber;
-        const horodateur = cols[0] ? cols[0].trim() : '';
-        const studentName = cols[1] ? cols[1].trim() : 'Inconnu';
-        const level = cols[3] ? cols[3].trim() : 'A1.2';
-        const missedDateLesson = cols[5] ? cols[5].trim() : '';
-        const phone = cols[6] ? cols[6].trim() : cols[2] ? cols[2].trim() : '';
-        const isTreated = Boolean(item.isTreated);
-        const sourceStatus = item.sourceStatus || 'untreated';
-
-        const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
-        const validationErrors: string[] = [];
-        if (!studentName || studentName === 'Inconnu') validationErrors.push('Nom de l\'élève manquant');
-        if (!level) validationErrors.push('Niveau non renseigné');
-
-        let importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED' = 'NEW';
-        if (!isValid) {
-          importCategory = 'REJECTED';
-        } else if (isTreated) {
-          importCategory = 'EXISTING';
-        }
-
-        return {
-          rowNumber,
-          studentName,
-          level,
-          missedDate: missedDateLesson.slice(0, 10) || new Date().toISOString().split('T')[0],
-          missedLesson: missedDateLesson || 'Cours raté',
-          phone: phone || '—',
-          schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
-          isValid,
-          validationErrors,
-          isTreated,
-          sourceStatus,
-          horodateur,
-          importCategory: importCategory as 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED',
-        };
-      });
-
-      const newCount = previewRows.filter((r) => r.importCategory === 'NEW').length;
-      const existingCount = previewRows.filter((r) => r.importCategory === 'EXISTING').length;
-      const updatedCount = previewRows.filter((r) => r.importCategory === 'UPDATED').length;
-      const flaggedExceptions = previewRows.filter((r) => r.importCategory === 'REJECTED').length;
+      const report = mapSheetRowsToPreview(
+        apiRows,
+        activeSession ? activeSession.shortCode : 'SEPT-26'
+      );
+      const { rows: previewRows } = report;
+      const newCount = report.newCount;
+      const existingCount = report.existingCount;
+      const updatedCount = report.updatedCount;
+      const flaggedExceptions = report.flaggedExceptions;
 
       setImportReport({
         totalRead: previewRows.length,
