@@ -24,6 +24,7 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { LiquidGlass } from 'quick-liquid/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { ExceptionItem, MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../../types';
 import { NavSection } from '../layout/Sidebar';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -96,6 +97,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const { t } = useLanguage();
   const d = t.dashboard;
+  const reduceMotion = useReducedMotion();
 
   // Dashboard-local filters (session comes exclusively from the global header selector).
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
@@ -433,9 +435,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             onClick={() => onNavigate('requests', card.target)}
             className={`odak-glass rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/50 active:scale-[0.99] active:translate-y-0 ${card.cardClass}`}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-neutral-300">{card.title}</span>
-              <span className={`w-2 h-2 rounded-full ${card.dot}`} />
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-neutral-300 min-w-0">{card.title}</span>
+              <span className={`w-2 h-2 rounded-full shrink-0 ${card.dot}`} aria-hidden="true" />
             </div>
             <div>
               <span className={`text-2xl font-bold tabular-nums tracking-tight ${card.valueClass}`}>{card.value}</span>
@@ -692,7 +694,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <p className="text-xs text-neutral-400 py-2">{d.levelEmpty}</p>
             ) : (
               <div className="space-y-2.5">
-                {stats.byLevel.map((entry) => {
+                {stats.byLevel.map((entry, idx) => {
                   const pct = Math.round((entry.count / Math.max(1, stats.total)) * 100);
                   return (
                     <div key={entry.level} className="space-y-1">
@@ -701,9 +703,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <span className="text-neutral-400 tabular-nums font-mono text-[11px]">{entry.count} ({pct}%)</span>
                       </div>
                       <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                        <div
-                          className="h-full bg-red-600 rounded-full transition-all duration-300"
-                          style={{ width: `${pct}%` }}
+                        <motion.div
+                          className="h-full bg-red-600 rounded-full"
+                          initial={reduceMotion ? { width: `${pct}%` } : { width: '0%' }}
+                          whileInView={{ width: `${pct}%` }}
+                          viewport={{ once: true, margin: '-40px' }}
+                          transition={{ duration: 0.5, delay: reduceMotion ? 0 : idx * 0.08, ease: 'easeOut' }}
                         />
                       </div>
                     </div>

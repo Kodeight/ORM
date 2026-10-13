@@ -11,6 +11,7 @@ import {
   distinctTeachers,
   explainNeedsReview,
   filterPlanningLessons,
+  findLikelyDuplicate,
   isAwaitingTreatment,
   isChangedLesson,
   lessonIdentityKey,
@@ -20,6 +21,7 @@ import {
   replacePlanningLessons,
   resolveTeachers,
   validateLessonPatch,
+  validateManualRequest,
 } from './planningManage.ts';
 import type { TimetableSlot } from '../types/index.ts';
 import type { ExceptionItem, MakeUpRequest } from '../types/index.ts';
@@ -448,6 +450,57 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Fresh rows import while conflicts flag separately',
     mixed.freshCount === 1 && mixed.conflictCount === 1 && mixed.nextRequests.length === 4
+  );
+
+  // --- Manual request validation: reject, never fabricate ---
+  const validManual = {
+    studentName: 'Amina Benali',
+    level: 'A1.2',
+    missedLessonTitle: 'Lektion 3',
+    missedDate: '2026-10-05',
+    schoolSessionId: 'sess-sept-2026',
+  };
+  check(
+    'Valid manual input passes',
+    validateManualRequest(validManual, ['sess-sept-2026']).length === 0
+  );
+  check(
+    'Missing name rejected',
+    validateManualRequest({ ...validManual, studentName: '  ' }, ['sess-sept-2026']).includes('name')
+  );
+  check(
+    'Unknown level rejected, never coerced',
+    validateManualRequest({ ...validManual, level: 'C3' }, ['sess-sept-2026']).includes('level')
+  );
+  check(
+    'Missing lesson rejected',
+    validateManualRequest({ ...validManual, missedLessonTitle: '' }, ['sess-sept-2026']).includes('lesson')
+  );
+  check(
+    'Impossible date rejected (no rollover invention)',
+    validateManualRequest({ ...validManual, missedDate: '2026-02-30' }, ['sess-sept-2026']).includes('date')
+  );
+  check(
+    'Unknown session rejected',
+    validateManualRequest(validManual, ['sess-autre']).includes('session')
+  );
+
+  // --- Likely-duplicate guard ---
+  const dupPool = [
+    req({ id: 'REQ-A', studentName: 'Amina Benali', level: 'A1.2', missedDate: '2026-10-05', schoolSessionId: 'sess-sept-2026' }),
+    req({ id: 'REQ-B', studentName: 'Bilal X', level: 'B1.1', missedDate: '2026-10-05', schoolSessionId: 'sess-sept-2026' }),
+  ];
+  check(
+    'Same student+level+date+session flags duplicate (case-insensitive)',
+    findLikelyDuplicate(dupPool, { ...validManual, studentName: '  amina benali ' })?.id === 'REQ-A'
+  );
+  check(
+    'Different student is not a duplicate',
+    findLikelyDuplicate(dupPool, { ...validManual, studentName: 'Chloé Y' }) === undefined
+  );
+  check(
+    'Different session is not a duplicate',
+    findLikelyDuplicate(dupPool, { ...validManual, schoolSessionId: 'sess-autre' }) === undefined
   );
 
   return { passed, failed, logs };

@@ -89,6 +89,19 @@ export function runContactAuditTests(): ContactAuditSummary {
     hits.wording.join(', ')
   );
 
+  // AI provider identifiers must never render in components.
+  const leaked = files.filter((f) => {
+    const rel = path.relative(SRC, f).replace(/\\/g, '/');
+    if (!rel.endsWith('.tsx')) return false;
+    const text = fs.readFileSync(f, 'utf-8');
+    return /aiAnalysis\.model|gemini-[\w.]+|Gemini API|GEMINI_API_KEY/.test(text);
+  });
+  check(
+    'No AI provider/model identifiers render in components',
+    leaked.length === 0,
+    leaked.map((f) => path.relative(SRC, f).replace(/\\/g, '/')).join(', ')
+  );
+
   const invented = files.filter((f) => {
     const rel = path.relative(SRC, f).replace(/\\/g, '/');
     if (isFixtureFile(rel)) return false;

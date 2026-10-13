@@ -35,6 +35,8 @@ interface ImportViewProps {
     worksheetName: string,
     connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR'
   ) => void;
+  /** Known request IDs for honest duplicate preview before commit. */
+  existingRequestIds?: string[];
 }
 
 interface ServerSheetsStatus {
@@ -65,6 +67,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   onImportRequests,
   onAnalyzeComplete,
   onUpdateSessionSheets,
+  existingRequestIds = [],
 }) => {
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
@@ -339,6 +342,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
         return;
       }
 
+      const knownIds = new Set(existingRequestIds);
+      const shortCode = activeSession?.shortCode || 'SESS';
       const rowsData = lines.slice(1).map((line, idx) => {
         const cols = parseCSVLine(line);
         const rowNumber = idx + 2;
@@ -350,6 +355,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
         const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
         const validationErrors = isValid ? [] : ['Données incomplètes (nom ou niveau manquant)'];
+        // Stable ID identical to the commit path: known IDs preview as
+        // duplicates honestly instead of inflating the "new" count.
+        const stableId = `REQ-${activeSession?.shortCode || 'SESS'}-${rowNumber.toString().padStart(4, '0')}`;
+        const isDuplicate = isValid && knownIds.has(stableId);
 
         return {
           rowNumber,
@@ -358,23 +367,24 @@ export const ImportView: React.FC<ImportViewProps> = ({
           missedDate: missed.slice(0, 10) || new Date().toISOString().split('T')[0],
           missedLesson: missed || 'Séance ratée',
           phone: phone || '—',
-          schoolSession: activeSession ? activeSession.shortCode : 'SEPT-26',
+          schoolSession: shortCode,
           isValid,
           validationErrors,
           isTreated: false,
           sourceStatus: 'untreated' as const,
           horodateur,
-          importCategory: isValid ? ('NEW' as const) : ('REJECTED' as const),
+          importCategory: !isValid ? ('REJECTED' as const) : isDuplicate ? ('EXISTING' as const) : ('NEW' as const),
         };
       });
 
-      const newCount = rowsData.filter((r) => r.isValid).length;
-      const flaggedExceptions = rowsData.length - newCount;
+      const newCount = rowsData.filter((r) => r.importCategory === 'NEW').length;
+      const existingCount = rowsData.filter((r) => r.importCategory === 'EXISTING').length;
+      const flaggedExceptions = rowsData.filter((r) => r.importCategory === 'REJECTED').length;
 
       setImportReport({
         totalRead: rowsData.length,
         newCount,
-        existingCount: 0,
+        existingCount,
         updatedCount: 0,
         flaggedExceptions,
         sourceSheetTitle: null,
@@ -420,10 +430,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
         regularSchedule: '',
         regularTeacherId: '',
         regularTeacherName: '',
-        missedLessonNumber: 5,
+        missedLessonNumber: 0,
         missedLessonTitle: r.missedLesson,
         missedDate: r.missedDate,
-        reason: 'Google Sheets Import (Read-only)',
+        // The sheet pipeline maps no absence-reason column. The reason stays
+        // empty (shown as "Motif non indiqué") — never a technical label.
+        reason: '',
         submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || new Date().toISOString().split('T')[0],
         // Full original Horodateur, preserved verbatim and separate from
         // the normalized submission date used by the scheduling engine.

@@ -1021,9 +1021,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </div>
               <button
                 onClick={() => setIsImportModalOpen(false)}
+                aria-label="Fermer"
                 className="text-neutral-400 hover:text-white p-1 rounded-lg"
               >
-                ✕
+                <X className="w-5 h-5" />
               </button>
             </div>
 

@@ -763,3 +763,80 @@ export function reconcileImport(
     conflictCount: updatedById.size,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Manual request creation (authorized internal records — never Google Forms)
+// ---------------------------------------------------------------------------
+
+export interface ManualRequestInput {
+  studentName: string;
+  studentPhone?: string;
+  level: string;
+  missedLessonTitle: string;
+  missedDate: string; // YYYY-MM-DD
+  reason?: string;
+  groupId?: string;
+  schoolSessionId: string;
+}
+
+export type ManualRequestError =
+  | 'name'
+  | 'level'
+  | 'lesson'
+  | 'date'
+  | 'session';
+
+function isRealCalendarDate(iso: string): boolean {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12, 0, 0));
+  return (
+    dt.getUTCFullYear() === +m[1] &&
+    dt.getUTCMonth() + 1 === +m[2] &&
+    dt.getUTCDate() === +m[3]
+  );
+}
+
+/**
+ * Validates an authorized manual request before persistence. Returns a list
+ * of failing fields (empty = valid). Never fabricates defaults: invalid
+ * input is rejected, not corrected.
+ */
+export function validateManualRequest(
+  input: ManualRequestInput,
+  validSessionIds: string[]
+): ManualRequestError[] {
+  const errors: ManualRequestError[] = [];
+  if (!input.studentName || !input.studentName.trim()) errors.push('name');
+  if (!/^(A1|A2|B1|B2)\.[12]$/.test((input.level || '').trim().toUpperCase())) {
+    errors.push('level');
+  }
+  if (!input.missedLessonTitle || !input.missedLessonTitle.trim()) errors.push('lesson');
+  if (!isRealCalendarDate((input.missedDate || '').trim())) errors.push('date');
+  if (!input.schoolSessionId || !validSessionIds.includes(input.schoolSessionId)) {
+    errors.push('session');
+  }
+  return errors;
+}
+
+/**
+ * Likely-duplicate guard: same normalized student + level + missed date in
+ * the same session. The caller decides (warn + explicit confirm), this
+ * function never blocks or creates anything.
+ */
+export function findLikelyDuplicate(
+  requests: MakeUpRequest[],
+  candidate: Pick<ManualRequestInput, 'studentName' | 'level' | 'missedDate' | 'schoolSessionId'>
+): MakeUpRequest | undefined {
+  const normName = (candidate.studentName || '').trim().toLowerCase();
+  const normLevel = (candidate.level || '').trim().toUpperCase();
+  const normDate = (candidate.missedDate || '').trim();
+  if (!normName || !normLevel || !normDate || !candidate.schoolSessionId) return undefined;
+  return requests.find(
+    (r) =>
+      r.schoolSessionId === candidate.schoolSessionId &&
+      (r.studentName || '').trim().toLowerCase() === normName &&
+      (r.level || '').trim().toUpperCase() === normLevel &&
+      (r.missedDate || '').slice(0, 10) === normDate
+  );
+}

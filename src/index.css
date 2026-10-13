@@ -13,7 +13,7 @@
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(520px 240px at 12% 0%, rgba(220, 38, 38, 0.14), transparent 70%),
+    radial-gradient(560px 240px at 0% 0%, rgba(220, 38, 38, 0.14), transparent 70%),
     radial-gradient(480px 220px at 88% 32%, rgba(245, 158, 11, 0.07), transparent 70%);
 }
 .odak-stage > *:not(.odak-stage-glow) {
@@ -112,10 +112,23 @@
   }
 }
 
-/* Sidebar Active & Hover — restrained red-tinted background, no side strip */
+/* Sidebar Active & Hover — dark frosted glass with restrained red accent.
+   Border radius comes from the element's own rounded class: never set here. */
 .odak-sidebar-active {
-  background: rgba(220, 38, 38, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.25);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04)),
+    rgba(220, 38, 38, 0.14);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  backdrop-filter: blur(12px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 2px solid rgba(239, 68, 68, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .odak-sidebar-active {
+    background: rgba(220, 38, 38, 0.18);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .odak-sidebar-hover {

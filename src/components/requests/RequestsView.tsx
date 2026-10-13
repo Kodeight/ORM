@@ -8,6 +8,7 @@ import {
   MessageSquare,
   History,
   UserCheck,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   AvailabilityStatus,
@@ -19,6 +20,7 @@ import {
   ZoomLinkStatus,
 } from '../../types';
 import { SlotRecommendationModal } from './SlotRecommendationModal';
+import { CreateRequestModal } from './CreateRequestModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
@@ -33,6 +35,9 @@ interface RequestsViewProps {
   activeSession: SchoolSession | undefined;
   schedulingConfig: SchedulingRuleConfig;
   onUpdateRequest: (updated: MakeUpRequest) => void;
+  onCreateRequest: (created: MakeUpRequest) => void;
+  onNavigateToImports?: () => void;
+  validSessionIds: string[];
   initialFilter?: string;
 }
 
@@ -43,6 +48,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   activeSession,
   schedulingConfig,
   onUpdateRequest,
+  onCreateRequest,
+  onNavigateToImports,
+  validSessionIds,
   initialFilter,
 }) => {
   const { t } = useLanguage();
@@ -60,6 +68,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
 
   // AI analysis state (per selected request — no auto-fetch on render)
   const [aiLoading, setAiLoading] = useState(false);
@@ -362,16 +371,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const getSourceStatusBadge = (sourceStatus?: string) => {
     switch (sourceStatus) {
       case 'planned_other_day':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-200" title="Planifié pour un autre jour (Jaune)">Planifié autre jour</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-200" title={t.requests.sourceOther}>Programmée un autre jour</span>;
       case 'planned_today':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-200" title="Planifié pour aujourd'hui (Vert)">Planifié aujourd'hui</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-200" title={t.requests.sourceToday}>Programmée le même jour</span>;
       case 'rejected':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/15 text-red-200" title="Refusé (Rouge)">Refusé</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/15 text-red-200" title={t.requests.sourceRejected}>Refusée</span>;
       case 'needs_review':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-200" title="Formatage ambigu ou mixte">À vérifier</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-200" title={t.requests.sourceReview}>À vérifier</span>;
       case 'untreated':
       default:
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 text-neutral-400" title="Non traité / Non coloré">Non traité</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 text-neutral-400" title={t.requests.sourceUntreated}>Non traitée</span>;
     }
   };
 
@@ -391,16 +400,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           />
         </div>
 
-        {/* Filters */}
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+        {/* Filters — 2-col grid on phones, balanced row on larger screens */}
+        <div className="grid grid-cols-2 gap-2 min-w-0 sm:flex sm:flex-wrap sm:items-center">
           {/* Status Filter */}
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium hidden sm:inline">{t.common.status}:</span>
+          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
+            <span className="text-neutral-400 text-[11px] font-medium truncate">{t.common.status} :</span>
             <select
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -413,13 +422,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
 
           {/* Level Filter */}
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium hidden sm:inline">{t.common.level}:</span>
+          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
+            <span className="text-neutral-400 text-[11px] font-medium truncate">{t.common.level} :</span>
             <select
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1.1">A1.1</option>
@@ -432,33 +441,33 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
 
           {/* Source Status Filter */}
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium hidden sm:inline">Source Sheet:</span>
+          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
+            <span className="text-neutral-400 text-[11px] font-medium truncate">Source :</span>
             <select
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
-              <option value="ALL">Tous statuts source</option>
-              <option value="planned_today">Planifié aujourd'hui (Vert)</option>
-              <option value="planned_other_day">Planifié autre jour (Jaune)</option>
-              <option value="rejected">Refusé (Rouge)</option>
-              <option value="untreated">Non traité (Défaut)</option>
-              <option value="needs_review">À vérifier (Ambigu)</option>
+              <option value="ALL">{t.requests.sourceAll}</option>
+              <option value="planned_today">{t.requests.sourceToday}</option>
+              <option value="planned_other_day">{t.requests.sourceOther}</option>
+              <option value="rejected">{t.requests.sourceRejected}</option>
+              <option value="untreated">{t.requests.sourceUntreated}</option>
+              <option value="needs_review">{t.requests.sourceReview}</option>
             </select>
           </div>
 
           {/* Treatment Category Filter (shared business interpretation) */}
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium hidden sm:inline">Traitement :</span>
+          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
+            <span className="text-neutral-400 text-[11px] font-medium truncate">{t.requests.treatmentLabel}</span>
             <select
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
-              <option value="ALL">Tous traitements</option>
+              <option value="ALL">{t.requests.treatmentAll}</option>
               {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
                 <option key={cat} value={cat}>
                   {TREATMENT_CATEGORY_LABELS[cat]}
@@ -466,6 +475,26 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               ))}
             </select>
           </div>
+        </div>
+
+        {/* Create actions */}
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+          <button
+            onClick={() => setIsCreateOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{t.requests.newRequestBtn}</span>
+          </button>
+          {onNavigateToImports && (
+            <button
+              onClick={onNavigateToImports}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-95 border border-white/10 text-neutral-100 text-xs font-bold transition cursor-pointer min-h-[40px]"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-red-400" />
+              <span>{t.requests.bulkCreateBtn}</span>
+            </button>
+          )}
         </div>
       </PageSection>
 
@@ -480,7 +509,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             <span>{t.requests.sortBySubmission}</span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto hidden md:block">
             <table className="w-full text-left text-xs">
               <thead className="bg-white/5 border-b border-white/10 text-neutral-400 font-semibold uppercase text-[10px] tracking-wider">
                 <tr>
@@ -560,6 +589,51 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </tbody>
             </table>
           </div>
+
+          {/* Mobile request cards — no horizontal scrolling */}
+          <div className="md:hidden divide-y divide-white/10">
+            {filteredRequests.map((req) => {
+              const isSelected = selectedRequest?.id === req.id;
+              return (
+                <div
+                  key={req.id}
+                  className={`p-4 space-y-2.5 ${isSelected ? 'bg-red-500/10' : ''}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-white text-sm truncate">{req.studentName}</p>
+                      <p className="text-[11px] text-neutral-400">{req.studentPhone}</p>
+                    </div>
+                    <span className="font-bold text-white px-1.5 py-0.5 rounded bg-white/10 text-[11px] shrink-0">
+                      {req.level}
+                    </span>
+                  </div>
+                  <p className="text-xs text-neutral-300 leading-snug">
+                    {req.missedLessonTitle}
+                    <span className="text-neutral-400"> · {req.missedDate}</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {getStatusBadge(req.status)}
+                    {getSourceStatusBadge(req.sourceStatus)}
+                    <span className="text-[11px] text-neutral-400">
+                      {t.availability[req.availabilityStatus] || req.availabilityStatus}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setSelectedRequest(req)}
+                    className="w-full py-2 rounded-lg border border-white/10 bg-white/5 text-neutral-100 hover:bg-white/10 text-xs font-bold transition cursor-pointer min-h-[40px]"
+                  >
+                    {t.common.details}
+                  </button>
+                </div>
+              );
+            })}
+            {filteredRequests.length === 0 && (
+              <p className="py-12 text-center text-neutral-400 text-xs">
+                {t.requests.emptyRequests}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Right Side: Detailed Request Inspector Drawer */}
@@ -586,19 +660,21 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </button>
             </div>
 
-            {/* Context Card */}
+            {/* Context Card — submitted values only, never derived facts */}
             <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
               <div className="flex justify-between gap-3">
-                <span className="text-neutral-400">{t.requests.regularGroup}</span>
-                <span className="font-semibold text-neutral-100 text-right">{selectedRequest.regularGroupId ? `${selectedRequest.regularGroupId} (${selectedRequest.level})` : `${selectedRequest.level} · groupe non vérifié`}</span>
+                <span className="text-neutral-400">{t.requests.submittedGroup}</span>
+                <span className="font-semibold text-neutral-100 text-right">{selectedRequest.regularGroupId ? `${selectedRequest.regularGroupId} (${selectedRequest.level})` : `${selectedRequest.level} · ${t.requests.groupMissing}`}</span>
               </div>
-              <div className="flex justify-between gap-3">
-                <span className="text-neutral-400">{t.requests.regularSchedule}</span>
-                <span className="font-semibold text-neutral-100 text-right">{selectedRequest.regularSchedule || 'Horaire non vérifié'}</span>
-              </div>
+              {selectedRequest.regularSchedule && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-neutral-400">{t.requests.regularSchedule}</span>
+                  <span className="font-semibold text-neutral-100 text-right">{selectedRequest.regularSchedule}</span>
+                </div>
+              )}
               <div className="flex justify-between gap-3">
                 <span className="text-neutral-400">{t.requests.absenceReason}</span>
-                <span className="italic text-neutral-300">{selectedRequest.reason}</span>
+                <span className="italic text-neutral-300 text-right">{selectedRequest.reason || t.requests.reasonMissing}</span>
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-neutral-400">Soumis le</span>
@@ -614,15 +690,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               )}
             </div>
 
-            {/* AI Analysis Card — interpretation, clearly labeled, never authoritative */}
+            {/* AI Analysis Card — advisory interpretation, never authoritative */}
             <div className="rounded-xl border border-violet-500/30 bg-violet-500/15 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold flex items-center gap-1.5 text-violet-200">
-                  <Sparkles className="w-4 h-4" /> Analyse IA — interprétation à vérifier
+                  <Sparkles className="w-4 h-4" /> {t.requests.aiTitle}
                 </span>
                 {selectedRequest.aiAnalysis?.status === 'AVAILABLE' && (
-                  <span className="text-[10px] text-violet-600 font-mono">
-                    {selectedRequest.aiAnalysis.model} · {selectedRequest.aiAnalysis.analyzedAt.slice(0, 10)}
+                  <span className="text-[10px] text-neutral-400 font-mono shrink-0">
+                    {t.requests.aiAnalyzedOn.replace('{date}', selectedRequest.aiAnalysis.analyzedAt.slice(0, 10))}
                   </span>
                 )}
               </div>
@@ -885,6 +961,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           schedulingConfig={schedulingConfig}
           onClose={() => setIsRecommendationModalOpen(false)}
           onApproveSlot={handleApproveSlot}
+        />
+      )}
+
+      {/* Manual Create Modal Component */}
+      {isCreateOpen && (
+        <CreateRequestModal
+          requests={requests}
+          activeSession={activeSession}
+          validSessionIds={validSessionIds}
+          onClose={() => setIsCreateOpen(false)}
+          onCreate={onCreateRequest}
         />
       )}
     </PageContainer>
