@@ -1,0 +1,58 @@
+import { runGoogleSheetsSecurityTests } from './src/server/googleSheets.test.ts';
+import { runSheetsRoutesTests } from './src/server/sheetsRoutes.test.ts';
+import { runSheetsFormatTests } from './src/services/sheetsFormat.test.ts';
+import { runSheetsPreviewTests } from './src/services/sheetsPreview.test.ts';
+import { runDashboardStatsTests } from './src/services/dashboardStats.test.ts';
+import { runSessionServiceTests } from './src/services/sessionService.test.ts';
+import { runPersistenceIntegrityTests } from './src/services/persistenceIntegrity.test.ts';
+
+async function main() {
+  console.log('--- Running Complete ORM Test Suite ---');
+  let totalPassed = 0;
+  let totalFailed = 0;
+
+  const fRes = runSheetsFormatTests();
+  console.log(`sheetsFormat: ${fRes.passed} passed, ${fRes.failed} failed`);
+  totalPassed += fRes.passed;
+  totalFailed += fRes.failed;
+
+  const pRes = runSheetsPreviewTests();
+  console.log(`sheetsPreview: ${pRes.passed} passed, ${pRes.failed} failed`);
+  totalPassed += pRes.passed;
+  totalFailed += pRes.failed;
+
+  const dRes = runDashboardStatsTests();
+  console.log(`dashboardStats: ${dRes.passed} passed, ${dRes.failed} failed`);
+  totalPassed += dRes.passed;
+  totalFailed += dRes.failed;
+
+  const sessRes = runSessionServiceTests();
+  console.log(`sessionService: ${sessRes.passed} passed, ${sessRes.failed} failed`);
+  totalPassed += sessRes.passed;
+  totalFailed += sessRes.failed;
+
+  const piRes = runPersistenceIntegrityTests();
+  console.log(`persistenceIntegrity: ${piRes.passed} passed, ${piRes.failed} failed`);
+  totalPassed += piRes.passed;
+  totalFailed += piRes.failed;
+
+  const gsRes = await runGoogleSheetsSecurityTests();
+  console.log(`googleSheetsSecurity: ${gsRes.passed} passed, ${gsRes.failed} failed`);
+  totalPassed += gsRes.passed;
+  totalFailed += gsRes.failed;
+
+  const srRes = await runSheetsRoutesTests();
+  console.log(`sheetsRoutes: ${srRes.passed} passed, ${srRes.failed} failed`);
+  totalPassed += srRes.passed;
+  totalFailed += srRes.failed;
+
+  console.log(`\n========================================`);
+  console.log(`TOTAL SUITE RESULTS: ${totalPassed} passed, ${totalFailed} failed`);
+  console.log(`========================================`);
+  if (totalFailed > 0) process.exit(1);
+}
+
+main().catch(err => {
+  console.error('Test suite failed:', err);
+  process.exit(1);
+});

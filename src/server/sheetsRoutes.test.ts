@@ -168,8 +168,8 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
   {
     let calls = 0;
     await expectSheetsError(
-      'Sample spreadsheet ID rejected before Google call',
-      { spreadsheetId: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms', worksheetName: 'Class Data' },
+      'Placeholder spreadsheet ID rejected before Google call',
+      { spreadsheetId: 'your_google_spreadsheet_id', worksheetName: 'Class Data' },
       {
         fetchRows: async () => {
           calls += 1;
@@ -181,6 +181,37 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     );
     check('Placeholder performs zero Google calls', calls === 0, `calls=${calls}`);
   }
+
+  // 8. Session fallback: resolves spreadsheetId from session when omitted in request.
+  {
+    let calls = 0;
+    const out = await runSheetsImport(
+      { worksheetName: 'Réponses au formulaire 1', schoolSessionId: 'sess-a' },
+      {
+        fetchRows: async (id, name) => {
+          calls += 1;
+          if (id !== '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c') throw new Error('wrong id');
+          return OK_ROWS;
+        },
+        findSession: async () => ({ id: 'sess-a', spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c' }),
+      }
+    );
+    check(
+      'Omitted spreadsheetId resolves from session record',
+      calls === 1 && out.rows.length === 2 && out.requestId.startsWith('shr-')
+    );
+  }
+
+  // 9. Completely empty spreadsheet ID returns MISSING_SPREADSHEET_ID (not placeholder error).
+  await expectSheetsError(
+    'Empty spreadsheet ID returns MISSING_SPREADSHEET_ID',
+    { spreadsheetId: '', worksheetName: 'Réponses au formulaire 1' },
+    {
+      fetchRows: async () => OK_ROWS,
+    },
+    'MISSING_SPREADSHEET_ID',
+    'validation'
+  );
 
   return { passed, failed, logs };
 }

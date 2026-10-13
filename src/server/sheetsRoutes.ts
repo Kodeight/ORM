@@ -85,32 +85,52 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
     }
   });
 
-  /**
-   * POST /api/sheets/worksheets { spreadsheetId }
-   * Read-only worksheet inventory for selectors. Never imports data.
-   */
-  router.post('/worksheets', requireAuth, async (req, res) => {
+  const handleWorksheets = async (req: any, res: any) => {
     try {
-      const { spreadsheetId } = req.body || {};
-      res.json({ success: true, ...(await listWorksheets(spreadsheetId)) });
+      const payload = { ...(req.query || {}), ...(req.body || {}) };
+      const { spreadsheetId, schoolSessionId } = payload;
+      let resolvedId = spreadsheetId ? extractSpreadsheetId(spreadsheetId) : '';
+      if (!resolvedId && typeof schoolSessionId === 'string' && schoolSessionId) {
+        const data = await getAppDataAsync('worksheets-lookup').catch(() => null);
+        const session = data?.schoolSessions?.find((s) => s.id === schoolSessionId);
+        if (session?.spreadsheetId) {
+          resolvedId = extractSpreadsheetId(session.spreadsheetId);
+        }
+      }
+      if (!resolvedId && process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
+        resolvedId = extractSpreadsheetId(process.env.GOOGLE_SHEETS_SPREADSHEET_ID);
+      }
+      if (!resolvedId) {
+        return res.status(400).json({
+          error: 'MISSING_SPREADSHEET_ID',
+          message: 'ID du tableur Google requis pour lister les onglets.',
+          worksheets: [],
+        });
+      }
+      const realId = assertRealSpreadsheetId(resolvedId);
+      res.json({ success: true, ...(await listWorksheets(realId)) });
     } catch (err: any) {
-      const classified = classifySheetsError(err);
+      const classified = err instanceof SheetsError ? err : classifySheetsError(err);
       res.status(classified.httpStatus).json({
         error: classified.code,
         message: classified.message,
         worksheets: [],
       });
     }
-  });
+  };
+
+  router.post('/worksheets', requireAuth, handleWorksheets);
+  router.get('/worksheets', requireAuth, handleWorksheets);
 
   /**
-   * POST /api/sheets/import-session { spreadsheetId, worksheetName, schoolSessionId? }
+   * POST / GET /api/sheets/import-session { spreadsheetId, worksheetName, schoolSessionId? }
    * Read-only row fetch. Classified statuses — never a blanket 502/500.
    * Failures carry a requestId matching server logs. Never mutates records.
    */
-  router.post('/import-session', requireAuth, async (req, res) => {
+  const handleImportSession = async (req: any, res: any) => {
     try {
-      const out = await runSheetsImport(req.body || {}, {
+      const payload = { ...(req.query || {}), ...(req.body || {}) };
+      const out = await runSheetsImport(payload, {
         fetchRows: fetchSheetRowsWithColors,
         findSession: async (id: string) => {
           const data = await getAppDataAsync('shr-session');
@@ -134,7 +154,10 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         stage: classified.stage || null,
       });
     }
-  });
+  };
+
+  router.post('/import-session', requireAuth, handleImportSession);
+  router.get('/import-session', requireAuth, handleImportSession);
 
   return router;
 }
@@ -178,38 +201,52 @@ export async function runSheetsImport(
   const requestId = `shr-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`;
   const { spreadsheetId, worksheetName, schoolSessionId } = input;
 
-  if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
+  let resolvedId = typeof spreadsheetId === 'string' && spreadsheetId.trim() ? extractSpreadsheetId(spreadsheetId) : '';
+  let sessionRecord: { id: string; spreadsheetId?: string; worksheetName?: string } | null = null;
+  let sessionNote = '';
+
+  if (typeof schoolSessionId === 'string' && schoolSessionId && deps.findSession) {
+    sessionRecord = await deps.findSession(schoolSessionId).catch(() => null);
+    if (!sessionRecord) {
+      throw failImport('SESSION_NOT_FOUND', 'Session scolaire introuvable pour cet import.', 404, requestId, 'validation');
+    }
+    if (!resolvedId && sessionRecord.spreadsheetId) {
+      resolvedId = extractSpreadsheetId(sessionRecord.spreadsheetId);
+    }
+  }
+
+  if (!resolvedId && process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
+    resolvedId = extractSpreadsheetId(process.env.GOOGLE_SHEETS_SPREADSHEET_ID);
+  }
+
+  if (!resolvedId) {
     throw failImport('MISSING_SPREADSHEET_ID', 'ID du tableur Google requis.', 400, requestId, 'validation');
   }
+
   // Reject placeholder/example IDs before any Google call (zero network).
   let sheetId: string;
   try {
-    sheetId = assertRealSpreadsheetId(spreadsheetId);
+    sheetId = assertRealSpreadsheetId(resolvedId);
   } catch (err: any) {
     const classified = err instanceof SheetsError ? err : classifySheetsError(err);
     classified.requestId = requestId;
     classified.stage = 'validation';
     throw classified;
   }
-  if (!worksheetName || typeof worksheetName !== 'string' || !worksheetName.trim()) {
+
+  const rawWorksheet = typeof worksheetName === 'string' && worksheetName.trim()
+    ? worksheetName.trim()
+    : (sessionRecord?.worksheetName ? sessionRecord.worksheetName.trim() : '');
+
+  if (!rawWorksheet) {
     throw failImport('MISSING_WORKSHEET', 'Nom de l’onglet requis.', 400, requestId, 'validation');
   }
-  const sheetName = worksheetName.trim();
+  const sheetName = rawWorksheet;
 
-  // Session cross-check is diagnostic only: the request carries explicit,
-  // validated spreadsheetId + worksheetName (the UI shows exactly what will
-  // be used and offers to save it to the session). A saved config that
-  // differs is reported in logs and UI — never a silent substitution, and
-  // no longer a blocking error now that intent is explicit.
-  let sessionNote = '';
-  if (typeof schoolSessionId === 'string' && schoolSessionId && deps.findSession) {
-    const session = await deps.findSession(schoolSessionId).catch(() => null);
-    if (!session) {
-      throw failImport('SESSION_NOT_FOUND', 'Session scolaire introuvable pour cet import.', 404, requestId, 'validation');
-    }
-    const savedId = extractSpreadsheetId(session.spreadsheetId || '');
+  if (sessionRecord && sessionRecord.spreadsheetId) {
+    const savedId = extractSpreadsheetId(sessionRecord.spreadsheetId);
     if (savedId && savedId !== sheetId) {
-      sessionNote = ` (differs from saved session config)`;
+      sessionNote = ' (differs from saved session config)';
     }
   }
 

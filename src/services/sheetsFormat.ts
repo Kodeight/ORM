@@ -12,37 +12,64 @@ export const GOOGLE_SAMPLE_SPREADSHEET_ID =
 
 /**
  * Extracts a bare spreadsheet ID from raw admin input. Accepts a pasted
- * full Google Sheets URL (`.../d/<id>/...`) as well as a bare ID, so a URL
- * pasted into an ID field is resolved instead of misclassified.
+/**
+ * Extracts a bare spreadsheet ID from raw admin input. Accepts a pasted
+ * full Google Sheets URL (`.../d/<id>/...`), Drive open URLs (`open?id=<id>`),
+ * query parameters, fragments, surrounding quotes/brackets, or a bare ID.
  */
 export function extractSpreadsheetId(input: unknown): string {
   if (typeof input !== 'string') return '';
   const trimmed = input.trim();
   if (!trimmed) return '';
-  const fromUrl = trimmed.match(/\/d\/([a-zA-Z0-9-_]{10,})/);
-  if (fromUrl) return fromUrl[1];
-  return trimmed;
+  // Strip surrounding quotes, backticks, or angle brackets
+  const cleaned = trimmed.replace(/^["'`<\[]+|["'`>\]]+$/g, '').trim();
+  if (!cleaned) return '';
+
+  // 1. Google Sheets standard URL pattern: /spreadsheets/d/<ID>(/edit|/view|#|\?|$)
+  const sheetMatch = cleaned.match(/\/spreadsheets(?:\/u\/\d+)?\/d\/([a-zA-Z0-9-_]{15,})/);
+  if (sheetMatch) return sheetMatch[1];
+
+  // 2. Generic /d/<ID> pattern
+  const dMatch = cleaned.match(/\/d\/([a-zA-Z0-9-_]{15,})/);
+  if (dMatch) return dMatch[1];
+
+  // 3. Google Drive open?id=<ID> pattern
+  const driveMatch = cleaned.match(/[?&]id=([a-zA-Z0-9-_]{15,})/);
+  if (driveMatch) return driveMatch[1];
+
+  // 4. Bare ID with trailing /edit or query/fragment
+  const bareCleaned = cleaned.split(/[\/?#]/)[0].trim();
+  return bareCleaned;
 }
 
 /**
- * Detects placeholder/example spreadsheet IDs that can never hold school
- * data (Google sample doc, template values, obvious non-IDs).
+ * Detects placeholder/template spreadsheet IDs (e.g. from documentation or configs)
+ * without incorrectly rejecting real Google Spreadsheet IDs.
  */
 export function isPlaceholderSpreadsheetId(id: unknown): boolean {
   if (typeof id !== 'string') return true;
   const trimmed = id.trim();
   if (!trimmed) return true;
-  if (trimmed === GOOGLE_SAMPLE_SPREADSHEET_ID) return true;
+
   const lower = trimmed.toLowerCase();
+  // Literal template strings
   if (
+    lower === 'your_google_spreadsheet_id' ||
     lower.includes('your_google_spreadsheet_id') ||
-    lower.includes('example') ||
-    lower.includes('placeholder') ||
-    lower.includes('changeme') ||
-    lower.includes('xxx')
+    lower.includes('your_spreadsheet_id') ||
+    lower.includes('placeholder_id') ||
+    lower === 'placeholder' ||
+    lower === 'changeme' ||
+    lower.includes('change_me') ||
+    lower.includes('replace_me') ||
+    lower.includes('paste_here') ||
+    lower.includes('todo') ||
+    (lower.startsWith('<') && lower.endsWith('>'))
   ) {
     return true;
   }
+
+  // Obvious non-IDs: too short or contains invalid characters like whitespace or slashes
   if (trimmed.length < 15 || /[\s/]/.test(trimmed)) return true;
   return false;
 }

@@ -26,7 +26,7 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
     }
   }
 
-  const header = { rowNumber: 1, values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'X', 'Séance', 'Phone'], isTreated: false } as const;
+  const header = { rowNumber: 1, values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'X', 'Séance', 'Phone'], isTreated: false };
 
   // Distant physical rows keep their numbers; header is consumed, not shown.
   const far = mapSheetRowsToPreview(

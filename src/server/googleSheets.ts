@@ -217,14 +217,25 @@ export async function probeSpreadsheet(
     };
   }
 
-  const spreadsheetId = (targetSpreadsheetId || process.env.GOOGLE_SHEETS_SPREADSHEET_ID)?.trim();
+  const rawId = (targetSpreadsheetId || process.env.GOOGLE_SHEETS_SPREADSHEET_ID)?.trim();
+  if (!rawId) {
+    return {
+      ...base,
+      configured: true,
+      connected: false,
+      status: 'NOT_CONFIGURED',
+      message: 'Aucun ID de tableur Google renseigné ou configuré.',
+    };
+  }
+  const spreadsheetId = extractSpreadsheetId(rawId);
   if (!spreadsheetId) {
     return {
       ...base,
       configured: true,
       connected: false,
       status: 'NOT_CONFIGURED',
-      message: 'No Google Spreadsheet ID provided or configured.',
+      message: 'ID du tableur Google invalide ou vide.',
+      errorCode: 'MISSING_SPREADSHEET_ID',
     };
   }
   if (isPlaceholderSpreadsheetId(spreadsheetId)) {
@@ -233,7 +244,7 @@ export async function probeSpreadsheet(
       configured: true,
       connected: false,
       status: 'NOT_CONFIGURED',
-      message: 'L’ID configuré est un ID d’exemple Google (« Example Spreadsheet »), pas le tableur de la session. Configurez le véritable ID dans la session scolaire.',
+      message: 'L’ID configuré est un espace réservé ou exemple non valide. Configurez le véritable ID dans la session scolaire.',
       errorCode: 'SHEETS_PLACEHOLDER_ID',
     };
   }
@@ -319,10 +330,17 @@ export { extractSpreadsheetId, isPlaceholderSpreadsheetId, GOOGLE_SAMPLE_SPREADS
 export function assertRealSpreadsheetId(id: unknown): string {
   // Resolve pasted URLs first: a full link is valid input, not a placeholder.
   const trimmed = extractSpreadsheetId(id);
+  if (!trimmed) {
+    throw new SheetsError(
+      'MISSING_SPREADSHEET_ID',
+      'ID du tableur Google requis.',
+      400
+    );
+  }
   if (isPlaceholderSpreadsheetId(trimmed)) {
     throw new SheetsError(
       'SHEETS_PLACEHOLDER_ID',
-      'L’ID configuré est un ID d’exemple ou d’espace réservé, pas le tableur de la session. Configurez le véritable ID du tableur Google de la session.',
+      'L’ID configuré est un espace réservé ou exemple non valide. Configurez le véritable ID du tableur Google de la session.',
       400
     );
   }
@@ -509,13 +527,62 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
   }>;
 }> {
   const sheets = getSheetsClient();
-  // Quoted A1 range: worksheet names with spaces (e.g. "Demandes Sept26")
-  // are rejected unquoted by the Google API ("Unable to parse range").
-  const range = buildWorksheetRange(sheetName);
+  const id = assertRealSpreadsheetId(spreadsheetId);
+
+  // Discover actual tabs from spreadsheet metadata to resolve real worksheet title
+  let targetTab = sheetName.trim();
+  try {
+    const metaRes = await sheets.spreadsheets.get({
+      spreadsheetId: id,
+      fields: 'properties.title,sheets.properties.title',
+    });
+    const { worksheets } = extractWorksheetTitles(metaRes.data);
+    if (worksheets.length > 0) {
+      if (worksheets.includes(targetTab)) {
+        // Exact match
+      } else {
+        const ciMatch = worksheets.find((w) => w.toLowerCase() === targetTab.toLowerCase());
+        if (ciMatch) {
+          targetTab = ciMatch;
+        } else if (worksheets.length === 1) {
+          targetTab = worksheets[0];
+        } else {
+          // Check for Form Responses tab or suggestions
+          const formTab = worksheets.find((w) => /r[ée]ponses|responses|form/i.test(w));
+          if (formTab && (/sept|demande|session/i.test(targetTab) || targetTab === 'Form Responses 1')) {
+            targetTab = formTab;
+          } else {
+            const match = matchWorksheet(worksheets, targetTab);
+            if (match.found) {
+              // matched
+            } else if (match.suggestions.length > 0) {
+              targetTab = match.suggestions[0];
+            } else if (formTab) {
+              targetTab = formTab;
+            } else {
+              throw new SheetsError(
+                'SHEETS_WORKSHEET_NOT_FOUND',
+                `L’onglet "${targetTab}" est introuvable. Onglets disponibles : ${worksheets.map((w) => `"${w}"`).join(', ')}.`,
+                404
+              );
+            }
+          }
+        }
+      }
+    }
+  } catch (metaErr: any) {
+    if (metaErr instanceof SheetsError) throw metaErr;
+    const classified = classifySheetsError(metaErr);
+    if (classified.code === 'SHEETS_ACCESS_DENIED' || classified.code === 'SHEETS_NOT_FOUND') {
+      throw classified;
+    }
+  }
+
+  const range = buildWorksheetRange(targetTab);
 
   try {
     const response = await sheets.spreadsheets.get({
-      spreadsheetId,
+      spreadsheetId: id,
       includeGridData: true,
       ranges: [range],
     });
@@ -525,7 +592,7 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
     // Echo the actually-read tab title so the UI can prove which worksheet
     // was retrieved (vs. which was merely configured).
     const sheetTitle =
-      response.data.sheets?.[0]?.properties?.title ?? sheetName;
+      response.data.sheets?.[0]?.properties?.title ?? targetTab;
 
     const parsedRows: Array<{
       rowNumber: number;
@@ -610,7 +677,7 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
     console.error('Failed to fetch grid data with colors, falling back to values.get:', classified.code);
     try {
       const valuesRes = await sheets.spreadsheets.values.get({
-        spreadsheetId,
+        spreadsheetId: id,
         range,
       });
       const rawValues = valuesRes.data.values || [];

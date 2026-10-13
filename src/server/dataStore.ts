@@ -29,7 +29,7 @@ import {
   INITIAL_TIMETABLE,
 } from '../services/mockData.ts';
 import { enrichSessionsWithComputedStatus } from '../services/sessionService.ts';
-import { isPlaceholderSpreadsheetId } from './googleSheets.ts';
+import { isPlaceholderSpreadsheetId, extractSpreadsheetId } from './googleSheets.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
 
 const DATA_FILE = path.resolve(process.cwd(), '.app-data.json');
@@ -121,10 +121,14 @@ function applyEnvMigrationAndStatus(data: AppDataPayload): AppDataPayload {
   // seed session configuration (they produce fake "Example Spreadsheet"
   // connections and doomed imports).
   if (process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
-    const envSheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID.trim();
-    if (!isPlaceholderSpreadsheetId(envSheetId)) {
+    const envSheetId = extractSpreadsheetId(process.env.GOOGLE_SHEETS_SPREADSHEET_ID);
+    if (envSheetId && !isPlaceholderSpreadsheetId(envSheetId)) {
       for (const sess of data.schoolSessions) {
-        if (sess.id === 'sess-sept-2026' && !sess.spreadsheetId) {
+        const isSeptSession =
+          sess.id === 'sess-sept-2026' ||
+          sess.shortCode === 'SEPT-26' ||
+          (sess.name && sess.name.toLowerCase().includes('sept'));
+        if (isSeptSession && (!sess.spreadsheetId || isPlaceholderSpreadsheetId(sess.spreadsheetId))) {
           sess.spreadsheetId = envSheetId;
           sess.worksheetName = sess.worksheetName || 'Form Responses 1';
           sess.connectionStatus = 'CONNECTED';

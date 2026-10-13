@@ -179,10 +179,10 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
   }
   assert(batteryOk, 'Ranges: arbitrary labels/titles build valid quoted A1 ranges');
 
-  // TEST 10: Placeholder/example spreadsheet IDs never reach Google.
+  // TEST 10: Placeholder template spreadsheet IDs never reach Google.
   assert(
-    isPlaceholderSpreadsheetId(GOOGLE_SAMPLE_SPREADSHEET_ID) === true,
-    'Placeholders: Google sample spreadsheet ID detected'
+    isPlaceholderSpreadsheetId('your_google_spreadsheet_id') === true,
+    'Placeholders: your_google_spreadsheet_id template detected'
   );
   assert(
     isPlaceholderSpreadsheetId('your_google_spreadsheet_id_here') === true &&
@@ -196,18 +196,18 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
     'Placeholders: realistic 44-char IDs pass through'
   );
   try {
-    assertRealSpreadsheetId(GOOGLE_SAMPLE_SPREADSHEET_ID);
+    assertRealSpreadsheetId('your_google_spreadsheet_id');
     assert(false, 'Placeholders: sample ID throws');
   } catch (err: any) {
     assert(
       err instanceof SheetsError && err.code === 'SHEETS_PLACEHOLDER_ID' && err.httpStatus === 400,
-      'Placeholders: sample ID throws actionable 400 before any Google call'
+      'Placeholders: placeholder template throws actionable 400 before any Google call'
     );
   }
 
   // TEST 11: Placeholder env ID counts as unconfigured (no fake connection).
   const savedEnv = process.env.GOOGLE_SHEETS_SPREADSHEET_ID;
-  process.env.GOOGLE_SHEETS_SPREADSHEET_ID = GOOGLE_SAMPLE_SPREADSHEET_ID;
+  process.env.GOOGLE_SHEETS_SPREADSHEET_ID = 'your_google_spreadsheet_id';
   const placeholderState = getSheetsConfigurationState();
   assert(
     placeholderState.hasSpreadsheetId === false && placeholderState.isFullyConfigured === false,

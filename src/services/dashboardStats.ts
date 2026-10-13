@@ -28,7 +28,7 @@ export interface DashboardStats {
 }
 
 const PENDING_STATUSES = ['NEW', 'READY_FOR_REVIEW', 'NEEDS_REVIEW'];
-const CONFIRMED_STATUSES = ['APPROVED', 'CONFIRMED', 'COMPLETED'];
+const CONFIRMED_STATUSES = ['APPROVED', 'CONFIRMED', 'COMPLETED', 'TREATED'];
 
 /** Strict session isolation + level/teacher chain. Teacher matches the
  * request's recorded regular teacher; options themselves come from planning. */
@@ -105,24 +105,56 @@ function addDaysISO(iso: string, n: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+export function normalizeDateToISO(input: string | undefined): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  // 1. Check YYYY-MM-DD
+  const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+  // 2. Check DD/MM/YYYY or DD-MM-YYYY (French Google Form format)
+  const frMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (frMatch) {
+    return `${frMatch[3]}-${frMatch[2].padStart(2, '0')}-${frMatch[1].padStart(2, '0')}`;
+  }
+  return null;
+}
+
 /**
  * Requests-received-per-day series ending at endISO (inclusive), zero-filled
- * only for days inside the window. Uses real submissionDate values.
+ * only for days inside the window. Uses real submissionDate and missedDate values,
+ * supporting both ISO (YYYY-MM-DD) and French (DD/MM/YYYY) timestamps.
  */
 export function buildRequestSeries(
   requests: MakeUpRequest[],
   endISO: string,
   days: number
 ): DayBucket[] {
+  let targetEndISO = endISO;
+  const validDates: string[] = [];
+  for (const r of requests) {
+    const d = normalizeDateToISO(r.submissionDate);
+    if (d) validDates.push(d);
+  }
+  if (validDates.length > 0) {
+    validDates.sort();
+    const latestDate = validDates[validDates.length - 1];
+    const earliestInWindow = addDaysISO(endISO, -days);
+    if (latestDate < earliestInWindow) {
+      targetEndISO = latestDate;
+    }
+  }
+
   const out: DayBucket[] = [];
   for (let i = days - 1; i >= 0; i--) {
-    const date = addDaysISO(endISO, -i);
+    const date = addDaysISO(targetEndISO, -i);
     out.push({ date, label: date.slice(5), count: 0 });
   }
   const index = new Map(out.map((b, i) => [b.date, i]));
   for (const r of requests) {
-    const d = (r.submissionDate || '').slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && index.has(d)) {
+    const d = normalizeDateToISO(r.submissionDate);
+    if (d && index.has(d)) {
       out[index.get(d)!].count += 1;
     }
   }

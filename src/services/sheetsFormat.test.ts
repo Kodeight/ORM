@@ -63,8 +63,35 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     })()
   );
 
+  // Regression: Google Drive open?id= URL extraction
+  check(
+    'Google Drive open?id= URL extracts bare ID',
+    extractSpreadsheetId(`https://drive.google.com/open?id=${REAL_ID}`) === REAL_ID
+  );
+  check(
+    'URL with query and hash fragments extracts bare ID',
+    extractSpreadsheetId(`https://docs.google.com/spreadsheets/d/${REAL_ID}/edit?gid=12345#gid=12345`) === REAL_ID
+  );
+  check(
+    'Quoted and bracketed ID extracts cleanly',
+    extractSpreadsheetId(`  "${REAL_ID}"  `) === REAL_ID &&
+      extractSpreadsheetId(`  <${REAL_ID}>  `) === REAL_ID
+  );
+
+  // Regression: Real IDs containing "example" or "xxx" are NOT rejected
+  const idWithExample = '1aB2c3d4example5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0';
+  const idWithXxx = '1aB2c3d4xxx5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0';
+  check(
+    'Real 44-char ID containing "example" is not rejected as a placeholder',
+    isPlaceholderSpreadsheetId(idWithExample) === false
+  );
+  check(
+    'Real 44-char ID containing "xxx" is not rejected as a placeholder',
+    isPlaceholderSpreadsheetId(idWithXxx) === false
+  );
+
   // Server re-exports behave identically (single source of truth).
-  const samples = [REAL_URL, REAL_ID, 'short', '', GOOGLE_SAMPLE_SPREADSHEET_ID];
+  const samples = [REAL_URL, REAL_ID, 'short', '', GOOGLE_SAMPLE_SPREADSHEET_ID, idWithExample, idWithXxx];
   check(
     'Server extract matches client extract on all inputs',
     samples.every((s) => serverExtract(s) === extractSpreadsheetId(s))

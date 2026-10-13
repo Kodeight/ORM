@@ -49,6 +49,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const [shortCode, setShortCode] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [isCreating, setIsCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   // Per-session Google Sheets config modal state
   const [editingSession, setEditingSession] = useState<SchoolSession | null>(null);
@@ -451,7 +453,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   type="text"
                   value={spreadsheetIdInput}
                   onChange={(e) => setSpreadsheetIdInput(e.target.value)}
-                  placeholder="Ex: 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+                  placeholder="1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4... ou URL complète Google Sheets"
                   className="w-full p-2.5 font-mono border border-neutral-300 rounded-lg text-xs"
                 />
                 <p className="text-[11px] text-neutral-400 mt-1">

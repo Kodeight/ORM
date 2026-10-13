@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   Clock,
-  Send,
   AlertTriangle,
   ChevronRight,
   TrendingUp,
@@ -11,9 +10,10 @@ import {
   Inbox,
   Sparkles,
   RefreshCw,
-  CalendarDays,
-  LayoutGrid,
   RotateCcw,
+  Users,
+  CalendarDays,
+  Filter,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -56,21 +56,16 @@ interface DashboardViewProps {
   onRetryLoad?: () => void;
 }
 
-function initialsOf(name: string): string {
-  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'OP';
-  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
-}
-
-const STATUS_META: Record<string, { label: string; dot: string }> = {
-  NEW: { label: 'Nouvelles', dot: 'bg-blue-400' },
-  READY_FOR_REVIEW: { label: 'À vérifier', dot: 'bg-amber-400' },
-  NEEDS_REVIEW: { label: 'Revue requise', dot: 'bg-rose-400' },
-  AWAITING_STUDENT: { label: 'En attente élève', dot: 'bg-orange-400' },
-  APPROVED: { label: 'Approuvées', dot: 'bg-violet-400' },
-  CONFIRMED: { label: 'Confirmées', dot: 'bg-emerald-400' },
-  COMPLETED: { label: 'Terminées', dot: 'bg-neutral-400' },
-  CANCELLED: { label: 'Annulées', dot: 'bg-red-400' },
+const STATUS_META: Record<string, { label: string; dot: string; text: string }> = {
+  NEW: { label: 'Nouvelle', dot: 'bg-red-500', text: 'text-red-400' },
+  READY_FOR_REVIEW: { label: 'À vérifier', dot: 'bg-amber-400', text: 'text-amber-400' },
+  NEEDS_REVIEW: { label: 'Revue requise', dot: 'bg-amber-500', text: 'text-amber-300' },
+  AWAITING_STUDENT: { label: 'Attente élève', dot: 'bg-neutral-400', text: 'text-neutral-300' },
+  APPROVED: { label: 'Approuvée', dot: 'bg-emerald-400', text: 'text-emerald-400' },
+  CONFIRMED: { label: 'Confirmée', dot: 'bg-emerald-500', text: 'text-emerald-400' },
+  TREATED: { label: 'Traitée', dot: 'bg-emerald-500', text: 'text-emerald-400' },
+  COMPLETED: { label: 'Terminée', dot: 'bg-neutral-500', text: 'text-neutral-400' },
+  CANCELLED: { label: 'Annulée', dot: 'bg-neutral-600', text: 'text-neutral-500' },
 };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -79,19 +74,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   slots,
   timetable = [],
   activeSession,
-  schoolSessions = [],
   currentUser = null,
   dataError = null,
   onNavigate,
   onOpenRequest,
-  onSelectSession,
   onRetryLoad,
 }) => {
   const { t } = useLanguage();
 
-  // Dashboard-local filters (session comes from the global selection).
+  // Dashboard-local filters (session comes exclusively from the global header selector).
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [teacherFilter, setTeacherFilter] = useState<string>('ALL');
+  const [chartDays, setChartDays] = useState<number>(21);
 
   const sessionId = activeSession?.id;
   const teacherOptions = useMemo(
@@ -118,8 +112,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const todayISO = getTodayInAlgiers();
   const series = useMemo(
-    () => buildRequestSeries(filteredRequests, todayISO, 21),
-    [filteredRequests, todayISO]
+    () => buildRequestSeries(filteredRequests, todayISO, chartDays),
+    [filteredRequests, todayISO, chartDays]
   );
   const seriesTotal = series.reduce((n, b) => n + b.count, 0);
   const maxBucket = Math.max(1, ...series.map((b) => b.count));
@@ -130,7 +124,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [filteredRequests]
   );
 
-  // AI workload summary (server-computed data, AI only words it)
+  // AI workload summary (server-computed data)
   const [aiSummary, setAiSummary] = useState<{ text: string; bullets: string[]; aiGenerated: boolean } | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -149,88 +143,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  // Priority queue items: requests needing immediate human attention
-  const priorityQueue = filteredRequests
-    .filter((r) => r.status === 'READY_FOR_REVIEW' || r.status === 'NEW' || r.priority === 'HIGH')
-    .slice(0, 5);
+  const priorityQueue = useMemo(() => {
+    return filteredRequests
+      .filter((r) => r.status === 'READY_FOR_REVIEW' || r.status === 'NEW' || r.status === 'NEEDS_REVIEW' || r.status === 'AWAITING_STUDENT')
+      .slice(0, 6);
+  }, [filteredRequests]);
 
-  const sessionSlots = useMemo(
-    () => slots.filter((s) => !sessionId || s.schoolSessionId === sessionId),
-    [slots, sessionId]
-  );
+  const sessionSlots = useMemo(() => {
+    return sessionId ? slots.filter((s) => s.schoolSessionId === sessionId && s.isActive !== false) : slots;
+  }, [slots, sessionId]);
 
   const resetFilters = () => {
     setLevelFilter('ALL');
     setTeacherFilter('ALL');
   };
 
-  // Uniform stat-card system: one red icon treatment, no per-card rainbow.
-  const statCards: Array<{
-    key: string;
-    label: string;
-    value: number;
-    sub: string;
-    icon: React.ReactNode;
-    onClick: () => void;
-  }> = [
-    {
-      key: 'total',
-      label: 'Demandes totales',
-      value: stats.total,
-      sub: 'Session sélectionnée',
-      icon: <LayoutGrid className="w-4 h-4" />,
-      onClick: () => onNavigate('requests'),
-    },
-    {
-      key: 'pending',
-      label: 'À traiter',
-      value: stats.pending,
-      sub: 'Nouvelles + à vérifier',
-      icon: <Clock className="w-4 h-4" />,
-      onClick: () => onNavigate('requests', 'READY_FOR_REVIEW'),
-    },
-    {
-      key: 'awaiting',
-      label: 'En attente élève',
-      value: stats.awaitingStudent,
-      sub: 'Réponse attendue',
-      icon: <Send className="w-4 h-4" />,
-      onClick: () => onNavigate('requests', 'AWAITING_STUDENT'),
-    },
-    {
-      key: 'confirmed',
-      label: 'Confirmées',
-      value: stats.confirmed,
-      sub: 'Approuvées et closes',
-      icon: <CheckCircle2 className="w-4 h-4" />,
-      onClick: () => onNavigate('requests', 'APPROVED'),
-    },
-    {
-      key: 'exceptions',
-      label: 'Exceptions',
-      value: stats.exceptions,
-      sub: 'Non résolues',
-      icon: <AlertTriangle className="w-4 h-4" />,
-      onClick: () => onNavigate('exceptions'),
-    },
-    {
-      key: 'slots',
-      label: 'Créneaux actifs',
-      value: stats.activeSlots,
-      sub: 'Session sélectionnée',
-      icon: <CalendarDays className="w-4 h-4" />,
-      onClick: () => onNavigate('slots'),
-    },
-  ];
+  const hasActiveFilters = levelFilter !== 'ALL' || teacherFilter !== 'ALL';
 
   return (
-    <PageContainer className="max-w-7xl mx-auto rounded-2xl bg-[#131315] border border-white/10 text-neutral-200 p-4 sm:p-5 space-y-4">
-      {/* Load failure banner: failed API must never look like empty data */}
+    <PageContainer className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
+      {/* Load error banner with retry */}
       {dataError && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3">
-          <p className="text-xs font-semibold text-red-200">
-            Échec du chargement des données : {dataError}. Les chiffres ci-dessous peuvent être incomplets.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-red-950/60 border border-red-800/80 px-4 py-3 text-red-200">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <p className="text-xs font-semibold">
+              Erreur de chargement des données : {dataError}. Les indicateurs peuvent être incomplets.
+            </p>
+          </div>
           {onRetryLoad && (
             <button
               onClick={onRetryLoad}
@@ -243,430 +183,545 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* Compact welcome header */}
-      <PageSection className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-lg font-bold tracking-tight text-white truncate">
-            Bienvenue, {(currentUser?.name || 'ODAK Pedago').split(' ')[0]}
+      {/* 1. COMPACT WELCOME HEADER — Reference B style (No duplicate session selector, no OP avatar) */}
+      <PageSection className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2 border-b border-neutral-800/80">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-white">
+            Bienvenue, {(currentUser?.name || 'Administrateur').split(' ')[0]}
           </h1>
-          <div className="flex flex-wrap items-center gap-2 mt-1">
-            <span className="text-xs text-neutral-400 truncate">
-              {activeSession ? `${activeSession.name}` : 'Aucune session sélectionnée'}
-            </span>
+          <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-neutral-400">
+            <span>Tableau de bord de gestion des cours de rattrapage</span>
+            <span aria-hidden="true" className="text-neutral-600">·</span>
+            {activeSession ? (
+              <span className="text-neutral-300">
+                Session active : <strong className="text-white font-medium">{activeSession.name}</strong> ({activeSession.shortCode})
+              </span>
+            ) : (
+              <span className="text-amber-400">Aucune session sélectionnée</span>
+            )}
             {activeSession && (
               <>
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/25 text-[10px] font-bold whitespace-nowrap font-mono">
-                  {activeSession.shortCode}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 text-[10px] font-bold whitespace-nowrap">
+                <span aria-hidden="true" className="text-neutral-600">·</span>
+                <span className="text-emerald-400 font-medium">
                   {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
                 </span>
               </>
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {schoolSessions.length > 0 && onSelectSession && (
-            <select
-              value={sessionId || ''}
-              onChange={(e) => onSelectSession(e.target.value)}
-              aria-label="Session scolaire"
-              className="bg-white/5 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-2 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[180px] cursor-pointer"
+
+        {/* Global overview counter */}
+        <div className="flex items-center gap-3 text-xs text-neutral-400 shrink-0">
+          <span className="flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-neutral-500" />
+            <strong className="text-white font-semibold">{filteredRequests.length}</strong> demande{filteredRequests.length > 1 ? 's' : ''} filtrée{filteredRequests.length > 1 ? 's' : ''}
+          </span>
+          <span className="text-neutral-700">|</span>
+          <span className="flex items-center gap-1.5">
+            <CalendarDays className="w-3.5 h-3.5 text-neutral-500" />
+            <strong className="text-white font-semibold">{sessionSlots.length}</strong> créneau{sessionSlots.length > 1 ? 'x' : ''}
+          </span>
+        </div>
+      </PageSection>
+
+      {/* 2. RESTRAINED FILTER BAR (Level tabs & teacher dropdown derived from planning) */}
+      <PageSection className="flex flex-wrap items-center justify-between gap-3 bg-neutral-900/60 border border-neutral-800/80 p-2.5 rounded-xl">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-neutral-400 flex items-center gap-1.5 pl-1.5 mr-1">
+            <Filter className="w-3.5 h-3.5 text-neutral-500" />
+            Niveau :
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setLevelFilter('ALL')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                levelFilter === 'ALL'
+                  ? 'bg-neutral-800 text-white font-semibold shadow-xs'
+                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50'
+              }`}
             >
-              {schoolSessions.map((s) => (
-                <option key={s.id} value={s.id} className="text-neutral-900">
-                  {s.shortCode} — {s.name}
+              Tous
+            </button>
+            {SUPPORTED_DASHBOARD_LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                onClick={() => setLevelFilter(lvl)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  levelFilter === lvl
+                    ? 'bg-red-600 text-white font-semibold shadow-xs'
+                    : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50'
+                }`}
+              >
+                {lvl}
+              </button>
+            ))}
+          </div>
+
+          <div className="h-4 w-px bg-neutral-800 mx-1 hidden sm:block" />
+
+          {/* Teacher selector from planning */}
+          <div className="flex items-center gap-1.5">
+            <select
+              value={teacherFilter}
+              onChange={(e) => setTeacherFilter(e.target.value)}
+              aria-label="Filtrer par enseignant"
+              className="bg-neutral-950 text-neutral-200 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[200px] cursor-pointer"
+            >
+              <option value="ALL">
+                Tous enseignants{teacherOptions.length > 0 ? ` (${teacherOptions.length})` : ''}
+              </option>
+              {teacherOptions.map((name) => (
+                <option key={name} value={name}>
+                  {name}
                 </option>
               ))}
             </select>
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              onClick={resetFilters}
+              className="px-2.5 py-1.5 text-xs font-semibold text-neutral-400 hover:text-white transition cursor-pointer flex items-center gap-1"
+            >
+              <span>Réinitialiser</span>
+            </button>
           )}
-          <div
-            className="w-9 h-9 rounded-full bg-red-600/20 border border-red-500/30 flex items-center justify-center text-xs font-bold text-red-300 shrink-0"
-            title={currentUser?.email || ''}
-          >
-            {initialsOf(currentUser?.name || 'ODAK Pedago')}
-          </div>
+        </div>
+
+        <div className="text-[11px] text-neutral-500 pr-1">
+          {requests.length === 0 ? (
+            <span className="text-amber-400">Aucune donnée importée</span>
+          ) : (
+            <span>Périmètre : {filteredRequests.length} sur {requests.length} demandes</span>
+          )}
         </div>
       </PageSection>
 
-      {/* Filter row: level + teacher (from planning), reset */}
-      <PageSection className="flex flex-wrap items-center gap-2">
-        <select
-          value={levelFilter}
-          onChange={(e) => setLevelFilter(e.target.value)}
-          aria-label="Filtrer par niveau"
-          className="bg-white/5 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 cursor-pointer"
-        >
-          <option value="ALL" className="text-neutral-900">Tous niveaux</option>
-          {SUPPORTED_DASHBOARD_LEVELS.map((lvl) => (
-            <option key={lvl} value={lvl} className="text-neutral-900">
-              Niveau {lvl}
-            </option>
-          ))}
-        </select>
-        <select
-          value={teacherFilter}
-          onChange={(e) => setTeacherFilter(e.target.value)}
-          aria-label="Filtrer par enseignant"
-          className="bg-white/5 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[190px] cursor-pointer"
-        >
-          <option value="ALL" className="text-neutral-900">
-            Tous enseignants{teacherOptions.length > 0 ? ` (${teacherOptions.length})` : ''}
-          </option>
-          {teacherOptions.map((name) => (
-            <option key={name} value={name} className="text-neutral-900">
-              {name}
-            </option>
-          ))}
-        </select>
-        {(levelFilter !== 'ALL' || teacherFilter !== 'ALL') && (
-          <button
-            onClick={resetFilters}
-            className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
-          >
-            Réinitialiser
-          </button>
-        )}
-        <span className="text-[11px] text-neutral-500 ml-auto tabular-nums">
-          {filteredRequests.length} demande{filteredRequests.length > 1 ? 's' : ''} dans le périmètre
-        </span>
-      </PageSection>
-
-      {/* Uniform statistic cards (one red icon system, real records only) */}
+      {/* 3. STATISTICS CARDS — Carefully aligned, compact, Reference B balance */}
       <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        {statCards.map((card) => (
-          <button
-            key={card.key}
-            onClick={card.onClick}
-            className="bg-white/[0.04] border border-white/10 hover:border-red-500/40 rounded-xl p-3.5 text-left transition cursor-pointer flex flex-col justify-between gap-2 min-h-[100px]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-neutral-400 leading-tight">{card.label}</span>
-              <span className="w-7 h-7 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center shrink-0">
-                {card.icon}
-              </span>
-            </div>
-            <div>
-              <span className="text-2xl font-extrabold text-white tabular-nums">{card.value}</span>
-              <span className="text-[10px] text-neutral-500 block mt-0.5">{card.sub}</span>
-            </div>
-          </button>
-        ))}
+        {/* Total Requests */}
+        <button
+          onClick={() => onNavigate('requests', 'ALL')}
+          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-700 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Total Demandes</span>
+            <span className="w-2 h-2 rounded-full bg-neutral-600 group-hover:bg-red-500 transition-colors" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.total}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Demandes enregistrées</span>
+          </div>
+        </button>
+
+        {/* En attente de traitement */}
+        <button
+          onClick={() => onNavigate('requests', 'READY_FOR_REVIEW')}
+          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-amber-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">À traiter</span>
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-amber-300 tabular-nums tracking-tight">{stats.pending}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">En attente d’attribution</span>
+          </div>
+        </button>
+
+        {/* En attente élève */}
+        <button
+          onClick={() => onNavigate('requests', 'AWAITING_STUDENT')}
+          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-600 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Attente élève</span>
+            <span className="w-2 h-2 rounded-full bg-neutral-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.awaitingStudent}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Contact initié</span>
+          </div>
+        </button>
+
+        {/* Traitées / Confirmées */}
+        <button
+          onClick={() => onNavigate('requests', 'CONFIRMED')}
+          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-emerald-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Confirmées</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-emerald-400 tabular-nums tracking-tight">{stats.confirmed}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Placées ou traitées</span>
+          </div>
+        </button>
+
+        {/* Exceptions */}
+        <button
+          onClick={() => onNavigate('exceptions')}
+          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-red-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Exceptions</span>
+            <span className="w-2 h-2 rounded-full bg-red-500" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-red-400 tabular-nums tracking-tight">{stats.exceptions}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Cas non résolus</span>
+          </div>
+        </button>
+
+        {/* Créneaux actifs */}
+        <button
+          onClick={() => onNavigate('slots')}
+          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-600 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Créneaux actifs</span>
+            <span className="w-2 h-2 rounded-full bg-neutral-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.activeSlots}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Séances ouvertes</span>
+          </div>
+        </button>
       </PageSection>
 
-      {/* Operations grid: queue + slots */}
-      <PageSection className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 bg-white/[0.03] border border-white/10 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-white">{t.dashboard.actionQueueTitle}</h2>
-              <p className="text-[11px] text-neutral-500">{t.dashboard.actionQueueSub}</p>
-            </div>
-            <button
-              onClick={() => onNavigate('requests')}
-              className="text-xs font-semibold text-red-400 hover:text-red-300 flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <span>{t.dashboard.viewAll}</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="divide-y divide-white/5">
-            {priorityQueue.map((req) => (
-              <div
-                key={req.id}
-                onClick={() => onOpenRequest(req)}
-                className="p-3.5 hover:bg-white/[0.04] transition flex items-center justify-between gap-3 cursor-pointer"
+      {/* 4. MAIN OPERATIONAL PANELS & PROMINENT ANALYTICS CHART (Reference B Balanced Columns) */}
+      <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left Column: Wider Operational Queue (7 cols on desktop) */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* Priority Action Queue */}
+          <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-neutral-800/80 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-red-500" />
+                  File d’actions prioritaires
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">Demandes nécessitant une attribution ou un suivi</p>
+              </div>
+              <button
+                onClick={() => onNavigate('requests')}
+                className="text-xs font-semibold text-red-400 hover:text-red-300 flex items-center gap-1 cursor-pointer transition"
               >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-semibold text-white truncate">{req.studentName}</span>
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-neutral-300 font-mono shrink-0">
-                      {req.level}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-neutral-500 truncate">
-                    {req.missedLessonTitle} · {req.missedDate}
-                  </p>
-                </div>
-                <ChevronRight className="w-4 h-4 text-neutral-600 shrink-0" />
-              </div>
-            ))}
-            {priorityQueue.length === 0 && (
-              <div className="p-8 text-center space-y-2">
-                <Inbox className="w-8 h-8 text-neutral-700 mx-auto" />
-                <p className="text-xs font-semibold text-neutral-300">File d’actions prioritaires vide</p>
-                <p className="text-[11px] text-neutral-500 max-w-sm mx-auto">
-                  {filteredRequests.length > 0
-                    ? 'Toutes les demandes du périmètre ont été traitées ou sont en attente d’élève.'
-                    : 'Aucune demande enregistrée pour ce périmètre. Les demandes importées apparaîtront ici.'}
-                </p>
-                {filteredRequests.length === 0 && !dataError && (
-                  <div className="pt-2">
-                    <button
-                      onClick={() => onNavigate('imports')}
-                      className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>Importer des demandes</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+                <span>Voir tout</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
-        <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4">
-          <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-3">
-            <h3 className="text-sm font-bold text-white">Créneaux de rattrapage</h3>
-            <button
-              onClick={() => onNavigate('slots')}
-              className="text-[11px] font-semibold text-red-400 hover:text-red-300 flex items-center gap-0.5 cursor-pointer"
-            >
-              <span>Gérer</span>
-              <ChevronRight className="w-3 h-3" />
-            </button>
-          </div>
-          <div className="space-y-2.5">
-            {sessionSlots.length === 0 ? (
-              <div className="py-6 text-center text-xs text-neutral-500">
-                <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
-                Aucun créneau ouvert pour cette session
-              </div>
-            ) : (
-              sessionSlots.slice(0, 4).map((slot) => {
-                const available = (slot.maxCapacity ?? 3) - (slot.bookedCount ?? 0);
-                const isFull = available <= 0;
+            <div className="divide-y divide-neutral-800/60">
+              {priorityQueue.map((req) => {
+                const meta = STATUS_META[req.status] || { label: req.status, dot: 'bg-neutral-500', text: 'text-neutral-300' };
                 return (
                   <div
-                    key={slot.id}
-                    onClick={() => onNavigate('slots')}
-                    className="p-3 rounded-lg border border-white/10 hover:border-white/20 hover:bg-white/[0.04] transition cursor-pointer text-xs space-y-1.5"
+                    key={req.id}
+                    onClick={() => onOpenRequest(req)}
+                    className="p-4 hover:bg-neutral-800/40 transition flex items-center justify-between gap-4 cursor-pointer group"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white font-mono text-[11px] truncate">
-                        {slot.level} · {slot.lessonTitle || slot.lessonId}
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                          isFull
-                            ? 'bg-red-500/15 text-red-300'
-                            : available <= 1
-                            ? 'bg-amber-500/15 text-amber-300'
-                            : 'bg-emerald-500/15 text-emerald-300'
-                        }`}
-                      >
-                        {isFull ? 'Complet' : `${available} place(s)`}
-                      </span>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xs font-semibold text-white group-hover:text-red-400 transition-colors truncate">
+                          {req.studentName}
+                        </span>
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-300 font-mono shrink-0">
+                          {req.level}
+                        </span>
+                        <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${meta.text}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
+                          {meta.label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-neutral-400 truncate">
+                        {req.missedLessonTitle || 'Cours à rattraper'} · Date ratée : {req.missedDate}
+                      </p>
                     </div>
-                    <p className="text-neutral-400 truncate text-[11px] font-medium tabular-nums">
-                      {slot.dayOfWeek} {slot.date} · {slot.startTime} - {slot.endTime}
-                    </p>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] font-medium text-neutral-500 hidden sm:inline">
+                        {req.regularTeacherName}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-neutral-600 group-hover:text-neutral-300 transition-colors" />
+                    </div>
                   </div>
                 );
-              })
+              })}
+
+              {priorityQueue.length === 0 && (
+                <div className="p-8 text-center space-y-3">
+                  <Inbox className="w-8 h-8 text-neutral-700 mx-auto" />
+                  <div>
+                    <p className="text-xs font-bold text-neutral-300">File d’actions prioritaires vide</p>
+                    <p className="text-xs text-neutral-500 max-w-sm mx-auto mt-1">
+                      {filteredRequests.length > 0
+                        ? 'Toutes les demandes filtrées ont été traitées ou confirmées.'
+                        : 'Aucune demande enregistrée dans ce périmètre.'}
+                    </p>
+                  </div>
+                  {filteredRequests.length === 0 && !dataError && (
+                    <div className="pt-2">
+                      <button
+                        onClick={() => onNavigate('imports')}
+                        className="px-3.5 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-lg cursor-pointer inline-flex items-center gap-2 transition"
+                      >
+                        <FileSpreadsheet className="w-4 h-4" />
+                        <span>Importer depuis Google Sheets</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Quick operational actions & Scheduling rules */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Quick Actions Panel */}
+            <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-4 space-y-3">
+              <h3 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">Accès rapide</h3>
+              <div className="space-y-2">
+                <button
+                  onClick={() => onNavigate('imports')}
+                  className="w-full text-left p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800/60 border border-neutral-800 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-red-500" />
+                    Synchronisation Google Sheets
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                </button>
+                <button
+                  onClick={() => onNavigate('timetable')}
+                  className="w-full text-left p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800/60 border border-neutral-800 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <CalendarDays className="w-3.5 h-3.5 text-neutral-400" />
+                    Planning & Calendrier
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                </button>
+                <button
+                  onClick={() => onNavigate('exceptions')}
+                  className="w-full text-left p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800/60 border border-neutral-800 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                    Gestion des exceptions
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                </button>
+              </div>
+            </div>
+
+            {/* Invariants Summary */}
+            <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center gap-1.5 font-bold text-xs text-neutral-300">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <span>Règles d'attribution ORM</span>
+              </div>
+              <ul className="text-[11px] text-neutral-400 space-y-1.5 leading-relaxed">
+                <li className="flex items-start gap-1.5">
+                  <span className="text-red-500 font-bold">•</span>
+                  <span>Isolation stricte par session scolaire ({activeSession?.shortCode || 'SEPT-26'}).</span>
+                </li>
+                <li className="flex items-start gap-1.5">
+                  <span className="text-red-500 font-bold">•</span>
+                  <span>Attribution selon le niveau exact (A1, A2, B1, B2).</span>
+                </li>
+                <li className="flex items-start gap-1.5">
+                  <span className="text-red-500 font-bold">•</span>
+                  <span>Capacité maximale respectée par créneau.</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Supporting Info + Prominent Bottom-Right Analytics Chart (5 cols on desktop) */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* Level Distribution Card */}
+          <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-5 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">
+                Répartition par niveau
+              </h3>
+              <span className="text-xs text-neutral-500 tabular-nums">
+                {stats.total} total
+              </span>
+            </div>
+            {stats.byLevel.length === 0 ? (
+              <p className="text-xs text-neutral-500 py-2">Aucune donnée disponible.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {stats.byLevel.map((entry) => {
+                  const pct = Math.round((entry.count / Math.max(1, stats.total)) * 100);
+                  return (
+                    <div key={entry.level} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-neutral-200">Niveau {entry.level}</span>
+                        <span className="text-neutral-400 tabular-nums font-mono text-[11px]">{entry.count} ({pct}%)</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+                        <div
+                          className="h-full bg-red-600 rounded-full transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* PROMINENT ANALYTICS CHART — BOTTOM-RIGHT DESKTOP POSITION (Reference B style) */}
+          <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-red-500" />
+                  Activité des demandes
+                </h3>
+                <p className="text-xs text-neutral-400 mt-0.5">Volume chronologique réel</p>
+              </div>
+
+              {/* Time window selector tabs */}
+              <div className="flex items-center gap-1 bg-neutral-950 p-1 rounded-lg border border-neutral-800 self-start sm:self-auto">
+                {[7, 14, 21, 30].map((days) => (
+                  <button
+                    key={days}
+                    onClick={() => setChartDays(days)}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded transition cursor-pointer ${
+                      chartDays === days
+                        ? 'bg-neutral-800 text-white'
+                        : 'text-neutral-400 hover:text-white'
+                    }`}
+                  >
+                    {days}J
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-baseline gap-4 text-xs text-neutral-400 pb-1">
+              <span>Demandes reçues : <strong className="text-white font-bold">{seriesTotal}</strong></span>
+              <span>Pic journalier : <strong className="text-white font-bold">{maxBucket}</strong></span>
+            </div>
+
+            {seriesTotal === 0 ? (
+              <div className="h-48 border border-dashed border-neutral-800 rounded-xl flex flex-col items-center justify-center p-4 text-center">
+                <TrendingUp className="w-6 h-6 text-neutral-700 mb-2" />
+                <p className="text-xs font-semibold text-neutral-400">Aucune demande sur les {chartDays} derniers jours</p>
+                <p className="text-[11px] text-neutral-600 max-w-xs mt-1">
+                  Les demandes enregistrées avec date de soumission s’afficheront ici.
+                </p>
+              </div>
+            ) : (
+              <div className="h-52 w-full pt-2">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={series} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="odakChartArea" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#DC2626" stopOpacity={0.4} />
+                        <stop offset="100%" stopColor="#DC2626" stopOpacity={0.0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#71717a' }} tickLine={false} axisLine={false} interval={Math.floor(chartDays / 6)} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#71717a' }} tickLine={false} axisLine={false} domain={[0, maxBucket + 1]} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#09090b',
+                        border: '1px solid #27272a',
+                        borderRadius: '10px',
+                        color: '#ffffff',
+                        fontSize: '12px',
+                        boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
+                      }}
+                      labelFormatter={(label, payload) => {
+                        const point = payload?.[0]?.payload;
+                        return point?.date || String(label ?? '');
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="count"
+                      name="Demandes"
+                      stroke="#EF4444"
+                      strokeWidth={2}
+                      fill="url(#odakChartArea)"
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
             )}
           </div>
         </div>
       </PageSection>
 
-      {/* AI summary panel (dark, optional layer) */}
-      <PageSection className="bg-white/[0.03] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
+      {/* 5. OPTIONAL AI WORKLOAD SYNTHESIS */}
+      <PageSection className="bg-neutral-900/60 border border-neutral-800/80 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-red-400" />
-              Synthèse du travail restant
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-red-500" />
+              Synthèse intelligente de charge de travail
             </h2>
-            <p className="text-[11px] text-neutral-500">
-              Compteurs issus des données enregistrées — l’IA ne fait que formuler le résumé.
+            <p className="text-xs text-neutral-400 mt-0.5">
+              Analyse automatique basée sur les demandes réelles de la session
             </p>
           </div>
           <button
             onClick={handleGenerateSummary}
             disabled={aiLoading || !activeSession}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer shrink-0"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 text-white font-semibold text-xs transition cursor-pointer shrink-0"
           >
             {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            <span>{aiLoading ? 'Génération…' : 'Résumer avec IA'}</span>
+            <span>{aiLoading ? 'Génération…' : 'Générer le rapport'}</span>
           </button>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-center">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
           {[
             { label: 'À vérifier', value: intel.needsReviewCount, onClick: () => onNavigate('requests', 'READY_FOR_REVIEW') },
-            { label: 'Infos manquantes', value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
+            { label: 'Infos incomplètes', value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
             { label: 'Propositions validées', value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
             { label: 'À contacter', value: intel.awaitingContactCount, onClick: () => onNavigate('requests') },
           ].map((item) => (
             <button
               key={item.label}
               onClick={item.onClick}
-              className="p-3 rounded-xl bg-white/[0.04] border border-white/10 hover:border-red-500/40 transition cursor-pointer"
+              className="p-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 transition cursor-pointer"
             >
-              <span className="text-xl font-extrabold text-white tabular-nums">{item.value}</span>
-              <span className="text-[11px] text-neutral-400 block font-semibold">{item.label}</span>
+              <span className="text-xl font-bold text-white tabular-nums">{item.value}</span>
+              <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
             </button>
           ))}
         </div>
 
         {aiError && (
-          <p className="text-[11px] font-semibold text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-2.5 py-2">
+          <p className="text-xs text-red-300 bg-red-950/50 border border-red-800/80 rounded-lg px-3 py-2">
             {aiError}
           </p>
         )}
 
         {aiSummary && (
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2 text-xs">
-            <p className="font-bold text-neutral-200">
-              {aiSummary.aiGenerated ? 'Résumé IA' : 'Résumé local (IA indisponible)'} :
+          <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4 space-y-2 text-xs">
+            <p className="font-semibold text-neutral-200">
+              {aiSummary.aiGenerated ? 'Synthèse générée' : 'Synthèse locale'} :
             </p>
             <p className="text-neutral-400 leading-relaxed">{aiSummary.text}</p>
-            <ul className="list-disc list-inside text-neutral-400 space-y-0.5">
-              {aiSummary.bullets.map((b, i) => (
-                <li key={i}>{b}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </PageSection>
-
-      {/* Analytics grid: distribution + prominent bottom-right time chart */}
-      <PageSection className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-4">
-          <h3 className="text-sm font-bold text-white">Répartition par statut</h3>
-          {stats.total === 0 ? (
-            <p className="text-[11px] text-neutral-500">Aucune demande dans ce périmètre.</p>
-          ) : (
-            <div className="space-y-2">
-              {Object.entries(stats.byStatus)
-                .sort((a, b) => b[1] - a[1])
-                .map(([status, count]) => {
-                  const meta = STATUS_META[status] || { label: status, dot: 'bg-neutral-500' };
-                  return (
-                    <div key={status} className="flex items-center gap-2 text-[11px]">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dot}`} />
-                      <span className="text-neutral-300 truncate flex-1">{meta.label}</span>
-                      <div className="w-20 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
-                        <div
-                          className="h-full rounded-full bg-red-500"
-                          style={{ width: `${Math.round((count / Math.max(1, stats.total)) * 100)}%` }}
-                        />
-                      </div>
-                      <span className="font-bold text-white tabular-nums w-6 text-right">{count}</span>
-                    </div>
-                  );
-                })}
-            </div>
-          )}
-          <div className="pt-3 border-t border-white/10">
-            <h4 className="text-[11px] font-bold text-neutral-500 uppercase tracking-wide mb-2">Par niveau</h4>
-            {stats.byLevel.length === 0 ? (
-              <p className="text-[11px] text-neutral-500">Aucune donnée.</p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {stats.byLevel.map((entry) => (
-                  <button
-                    key={entry.level}
-                    onClick={() => {
-                      setLevelFilter(entry.level);
-                    }}
-                    className="px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-[11px] font-bold text-neutral-200 hover:border-red-500/40 tabular-nums transition cursor-pointer"
-                  >
-                    {entry.level} · {entry.count}
-                  </button>
+            {aiSummary.bullets && aiSummary.bullets.length > 0 && (
+              <ul className="list-disc list-inside text-neutral-400 space-y-1 pt-1">
+                {aiSummary.bullets.map((b, i) => (
+                  <li key={i}>{b}</li>
                 ))}
-              </div>
+              </ul>
             )}
           </div>
-        </div>
-
-        <div className="lg:col-span-2 bg-white/[0.03] border border-white/10 rounded-xl p-4 sm:p-5">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-                <TrendingUp className="w-4 h-4 text-red-400" />
-                Demandes reçues par jour
-              </h3>
-              <p className="text-[11px] text-neutral-500">21 derniers jours · session et filtres appliqués</p>
-            </div>
-            <span className="text-[11px] font-bold text-neutral-300 tabular-nums">
-              Total période : {seriesTotal}
-            </span>
-          </div>
-          {seriesTotal === 0 ? (
-            <div className="h-56 border border-dashed border-white/10 rounded-lg flex flex-col items-center justify-center p-4 text-center">
-              <TrendingUp className="w-6 h-6 text-neutral-700 mb-1" />
-              <p className="text-xs font-semibold text-neutral-400">Aucune demande sur la période</p>
-              <p className="text-[11px] text-neutral-600 max-w-xs mt-0.5">
-                Les demandes importées apparaîtront ici jour par jour.
-              </p>
-            </div>
-          ) : (
-            <div className="h-56 sm:h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={series} margin={{ top: 10, right: 10, left: -18, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="odakRequestsArea" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#EF4444" stopOpacity={0.45} />
-                      <stop offset="100%" stopColor="#EF4444" stopOpacity={0.04} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#8a8a93' }} tickLine={false} axisLine={false} interval={2} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#8a8a93' }} tickLine={false} axisLine={false} domain={[0, maxBucket]} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#1c1822',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      borderRadius: '8px',
-                      color: '#ffffff',
-                      fontSize: '12px',
-                    }}
-                    labelFormatter={(label: string, payload: any[]) => {
-                      const point = payload?.[0]?.payload;
-                      return point?.date || label;
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="count"
-                    name="Demandes"
-                    stroke="#EF4444"
-                    strokeWidth={2}
-                    fill="url(#odakRequestsArea)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-      </PageSection>
-
-      {/* Scheduling invariants reference */}
-      <PageSection className="bg-white/[0.02] rounded-xl border border-white/10 p-4 text-xs space-y-2">
-        <div className="flex items-center gap-1.5 font-bold text-neutral-200">
-          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>{t.dashboard.rulesTitle}</span>
-        </div>
-        <ul className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-neutral-500 text-[11px] leading-relaxed">
-          <li className="flex items-start gap-1.5">
-            <span className="text-red-500 font-bold">•</span>
-            <span><strong className="text-neutral-300">{t.dashboard.rule1Title}</strong> {t.dashboard.rule1Desc}</span>
-          </li>
-          <li className="flex items-start gap-1.5">
-            <span className="text-red-500 font-bold">•</span>
-            <span><strong className="text-neutral-300">{t.dashboard.rule2Title}</strong> {t.dashboard.rule2Desc}</span>
-          </li>
-          <li className="flex items-start gap-1.5">
-            <span className="text-red-500 font-bold">•</span>
-            <span><strong className="text-neutral-300">{t.dashboard.rule3Title}</strong> {t.dashboard.rule3Desc}</span>
-          </li>
-          <li className="flex items-start gap-1.5">
-            <span className="text-red-500 font-bold">•</span>
-            <span><strong className="text-neutral-300">{t.dashboard.rule4Title}</strong> {t.dashboard.rule4Desc}</span>
-          </li>
-        </ul>
+        )}
       </PageSection>
     </PageContainer>
   );

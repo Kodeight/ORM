@@ -22,6 +22,7 @@ import { getAuthHeaders } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
 import { mapSheetRowsToPreview } from '../../services/sheetsPreview';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
+import { normalizeDateToISO } from '../../services/dashboardStats';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ImportViewProps {
@@ -146,10 +147,19 @@ export const ImportView: React.FC<ImportViewProps> = ({
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ spreadsheetId }),
+        body: JSON.stringify({ spreadsheetId, schoolSessionId: activeSession?.id }),
       });
       const data = await res.json().catch(() => null);
-      setDiscoveredTabs(res.ok && data && Array.isArray(data.worksheets) ? data.worksheets : []);
+      if (res.ok && data && Array.isArray(data.worksheets)) {
+        setDiscoveredTabs(data.worksheets);
+        // If current selected tab is not in discovered tabs, select the best matching tab
+        if (data.worksheets.length > 0 && !data.worksheets.includes(selectedSheetTab)) {
+          const formTab = data.worksheets.find((w: string) => /r[ée]ponses|responses|form/i.test(w));
+          setSelectedSheetTab(formTab || data.worksheets[0]);
+        }
+      } else {
+        setDiscoveredTabs([]);
+      }
     } catch {
       setDiscoveredTabs([]);
     } finally {
@@ -258,6 +268,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
       // Authoritative read receipt: which tab was actually retrieved.
       const sourceTitle: string | null =
         data.source && typeof data.source.sheetTitle === 'string' ? data.source.sheetTitle : null;
+      if (sourceTitle && sourceTitle !== selectedSheetTab) {
+        setSelectedSheetTab(sourceTitle);
+      }
       const headerValues: string[] = apiRows.length > 0 ? [...(apiRows[0].values || [])] : [];
 
       if (apiRows.length === 0) {
@@ -409,7 +422,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         missedLessonTitle: r.missedLesson,
         missedDate: r.missedDate,
         reason: 'Google Sheets Import (Read-only)',
-        submissionDate: r.horodateur ? r.horodateur.slice(0, 10) : new Date().toISOString().split('T')[0],
+        submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || new Date().toISOString().split('T')[0],
         status: mappedStatus,
         priority: 'NORMAL',
         availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
