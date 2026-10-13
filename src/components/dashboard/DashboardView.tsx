@@ -13,6 +13,7 @@ import {
   RefreshCw,
   CalendarDays,
   LayoutGrid,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -47,9 +48,12 @@ interface DashboardViewProps {
   activeSession: SchoolSession | undefined;
   schoolSessions?: SchoolSession[];
   currentUser?: AuthenticatedUser | null;
+  /** Non-auth load failure: dashboard must show an error, never fake zeros. */
+  dataError?: string | null;
   onNavigate: (section: NavSection, filter?: string) => void;
   onOpenRequest: (request: MakeUpRequest) => void;
   onSelectSession?: (sessionId: string) => void;
+  onRetryLoad?: () => void;
 }
 
 function initialsOf(name: string): string {
@@ -77,9 +81,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   activeSession,
   schoolSessions = [],
   currentUser = null,
+  dataError = null,
   onNavigate,
   onOpenRequest,
   onSelectSession,
+  onRetryLoad,
 }) => {
   const { t } = useLanguage();
 
@@ -158,13 +164,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setTeacherFilter('ALL');
   };
 
+  // Uniform stat-card system: one red icon treatment, no per-card rainbow.
   const statCards: Array<{
     key: string;
     label: string;
     value: number;
     sub: string;
     icon: React.ReactNode;
-    accent: string;
     onClick: () => void;
   }> = [
     {
@@ -173,7 +179,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       value: stats.total,
       sub: 'Session sélectionnée',
       icon: <LayoutGrid className="w-4 h-4" />,
-      accent: 'text-red-400 bg-red-500/10 border-red-500/20',
       onClick: () => onNavigate('requests'),
     },
     {
@@ -182,7 +187,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       value: stats.pending,
       sub: 'Nouvelles + à vérifier',
       icon: <Clock className="w-4 h-4" />,
-      accent: 'text-amber-300 bg-amber-500/10 border-amber-500/20',
       onClick: () => onNavigate('requests', 'READY_FOR_REVIEW'),
     },
     {
@@ -191,7 +195,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       value: stats.awaitingStudent,
       sub: 'Réponse attendue',
       icon: <Send className="w-4 h-4" />,
-      accent: 'text-orange-300 bg-orange-500/10 border-orange-500/20',
       onClick: () => onNavigate('requests', 'AWAITING_STUDENT'),
     },
     {
@@ -200,7 +203,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       value: stats.confirmed,
       sub: 'Approuvées et closes',
       icon: <CheckCircle2 className="w-4 h-4" />,
-      accent: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/20',
       onClick: () => onNavigate('requests', 'APPROVED'),
     },
     {
@@ -209,7 +211,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       value: stats.exceptions,
       sub: 'Non résolues',
       icon: <AlertTriangle className="w-4 h-4" />,
-      accent: 'text-red-300 bg-red-500/10 border-red-500/20',
       onClick: () => onNavigate('exceptions'),
     },
     {
@@ -218,27 +219,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       value: stats.activeSlots,
       sub: 'Session sélectionnée',
       icon: <CalendarDays className="w-4 h-4" />,
-      accent: 'text-neutral-200 bg-white/5 border-white/10',
       onClick: () => onNavigate('slots'),
     },
   ];
 
   return (
-    <PageContainer className="max-w-7xl mx-auto rounded-2xl bg-[#16121b] border border-white/10 text-neutral-200 p-4 sm:p-6 space-y-5">
-      {/* Welcome header */}
+    <PageContainer className="max-w-7xl mx-auto rounded-2xl bg-[#131315] border border-white/10 text-neutral-200 p-4 sm:p-5 space-y-4">
+      {/* Load failure banner: failed API must never look like empty data */}
+      {dataError && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3">
+          <p className="text-xs font-semibold text-red-200">
+            Échec du chargement des données : {dataError}. Les chiffres ci-dessous peuvent être incomplets.
+          </p>
+          {onRetryLoad && (
+            <button
+              onClick={onRetryLoad}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Réessayer</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Compact welcome header */}
       <PageSection className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white truncate">
+          <h1 className="text-lg font-bold tracking-tight text-white truncate">
             Bienvenue, {(currentUser?.name || 'ODAK Pedago').split(' ')[0]}
           </h1>
-          <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-neutral-400">
-            <span className="truncate">
-              {activeSession ? `${activeSession.name} (${activeSession.shortCode})` : 'Aucune session sélectionnée'}
+          <div className="flex flex-wrap items-center gap-2 mt-1">
+            <span className="text-xs text-neutral-400 truncate">
+              {activeSession ? `${activeSession.name}` : 'Aucune session sélectionnée'}
             </span>
             {activeSession && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 text-[10px] font-bold whitespace-nowrap">
-                {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
-              </span>
+              <>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/25 text-[10px] font-bold whitespace-nowrap font-mono">
+                  {activeSession.shortCode}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 text-[10px] font-bold whitespace-nowrap">
+                  {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
+                </span>
+              </>
             )}
           </div>
         </div>
@@ -263,13 +286,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             {initialsOf(currentUser?.name || 'ODAK Pedago')}
           </div>
-          <button
-            onClick={() => onNavigate('requests')}
-            className="text-xs font-semibold bg-red-600 hover:bg-red-500 text-white px-3.5 py-2 rounded-lg transition cursor-pointer flex items-center gap-1.5"
-          >
-            <span>{t.dashboard.viewRequests}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
         </div>
       </PageSection>
 
@@ -277,9 +293,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <PageSection className="flex flex-wrap items-center gap-2">
         <select
           value={levelFilter}
-          onChange={(e) => {
-            setLevelFilter(e.target.value);
-          }}
+          onChange={(e) => setLevelFilter(e.target.value)}
           aria-label="Filtrer par niveau"
           className="bg-white/5 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 cursor-pointer"
         >
@@ -318,17 +332,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </span>
       </PageSection>
 
-      {/* Statistic cards (real records only, no trends) */}
+      {/* Uniform statistic cards (one red icon system, real records only) */}
       <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {statCards.map((card) => (
           <button
             key={card.key}
             onClick={card.onClick}
-            className="bg-white/[0.04] border border-white/10 hover:border-red-500/40 rounded-xl p-3.5 text-left transition cursor-pointer flex flex-col justify-between gap-2 min-h-[104px]"
+            className="bg-white/[0.04] border border-white/10 hover:border-red-500/40 rounded-xl p-3.5 text-left transition cursor-pointer flex flex-col justify-between gap-2 min-h-[100px]"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-neutral-400 leading-tight">{card.label}</span>
-              <span className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${card.accent}`}>
+              <span className="w-7 h-7 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center shrink-0">
                 {card.icon}
               </span>
             </div>
@@ -386,7 +400,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ? 'Toutes les demandes du périmètre ont été traitées ou sont en attente d’élève.'
                     : 'Aucune demande enregistrée pour ce périmètre. Les demandes importées apparaîtront ici.'}
                 </p>
-                {filteredRequests.length === 0 && (
+                {filteredRequests.length === 0 && !dataError && (
                   <div className="pt-2">
                     <button
                       onClick={() => onNavigate('imports')}
@@ -461,7 +475,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-violet-400" />
+              <Sparkles className="w-4 h-4 text-red-400" />
               Synthèse du travail restant
             </h2>
             <p className="text-[11px] text-neutral-500">
@@ -479,22 +493,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-center">
-          <button onClick={() => onNavigate('requests', 'READY_FOR_REVIEW')} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 hover:bg-amber-500/15 transition cursor-pointer">
-            <span className="text-xl font-extrabold text-amber-300 tabular-nums">{intel.needsReviewCount}</span>
-            <span className="text-[11px] text-amber-200/80 block font-semibold">À vérifier</span>
-          </button>
-          <button onClick={() => onNavigate('requests')} className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/20 hover:bg-orange-500/15 transition cursor-pointer">
-            <span className="text-xl font-extrabold text-orange-300 tabular-nums">{intel.missingInfoCount}</span>
-            <span className="text-[11px] text-orange-200/80 block font-semibold">Infos manquantes</span>
-          </button>
-          <button onClick={() => onNavigate('requests', 'APPROVED')} className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 hover:bg-emerald-500/15 transition cursor-pointer">
-            <span className="text-xl font-extrabold text-emerald-300 tabular-nums">{intel.withProposalsCount}</span>
-            <span className="text-[11px] text-emerald-200/80 block font-semibold">Propositions validées</span>
-          </button>
-          <button onClick={() => onNavigate('requests')} className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/15 transition cursor-pointer">
-            <span className="text-xl font-extrabold text-blue-300 tabular-nums">{intel.awaitingContactCount}</span>
-            <span className="text-[11px] text-blue-200/80 block font-semibold">À contacter</span>
-          </button>
+          {[
+            { label: 'À vérifier', value: intel.needsReviewCount, onClick: () => onNavigate('requests', 'READY_FOR_REVIEW') },
+            { label: 'Infos manquantes', value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
+            { label: 'Propositions validées', value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
+            { label: 'À contacter', value: intel.awaitingContactCount, onClick: () => onNavigate('requests') },
+          ].map((item) => (
+            <button
+              key={item.label}
+              onClick={item.onClick}
+              className="p-3 rounded-xl bg-white/[0.04] border border-white/10 hover:border-red-500/40 transition cursor-pointer"
+            >
+              <span className="text-xl font-extrabold text-white tabular-nums">{item.value}</span>
+              <span className="text-[11px] text-neutral-400 block font-semibold">{item.label}</span>
+            </button>
+          ))}
         </div>
 
         {aiError && (
@@ -504,12 +517,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
 
         {aiSummary && (
-          <div className="rounded-xl border border-violet-500/25 bg-violet-500/10 p-3.5 space-y-2 text-xs">
-            <p className="font-bold text-violet-300">
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2 text-xs">
+            <p className="font-bold text-neutral-200">
               {aiSummary.aiGenerated ? 'Résumé IA' : 'Résumé local (IA indisponible)'} :
             </p>
-            <p className="text-neutral-300 leading-relaxed">{aiSummary.text}</p>
-            <ul className="list-disc list-inside text-neutral-300 space-y-0.5">
+            <p className="text-neutral-400 leading-relaxed">{aiSummary.text}</p>
+            <ul className="list-disc list-inside text-neutral-400 space-y-0.5">
               {aiSummary.bullets.map((b, i) => (
                 <li key={i}>{b}</li>
               ))}
@@ -547,7 +560,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
           <div className="pt-3 border-t border-white/10">
-            <h4 className="text-[11px] font-bold text-neutral-400 uppercase tracking-wide mb-2">Par niveau</h4>
+            <h4 className="text-[11px] font-bold text-neutral-500 uppercase tracking-wide mb-2">Par niveau</h4>
             {stats.byLevel.length === 0 ? (
               <p className="text-[11px] text-neutral-500">Aucune donnée.</p>
             ) : (

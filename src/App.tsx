@@ -59,6 +59,9 @@ export default function App() {
 
   // Navigation State
   const [currentSection, setCurrentSection] = useState<NavSection>('dashboard');
+  // Last data-load failure (non-auth). Distinguishes a failed API load from
+  // genuinely empty records so views never render fake successful zeros.
+  const [dataError, setDataError] = useState<string | null>(null);
   const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>('ALL');
   const [selectedRequestForDetail, setSelectedRequestForDetail] = useState<MakeUpRequest | null>(null);
   // Sidebar collapsed state — single source of truth, persisted per device.
@@ -178,6 +181,7 @@ export default function App() {
       if (data.telegramTemplates) setTelegramTemplates(data.telegramTemplates);
       loadFailuresRef.current = 0;
       if (pollPaused) setPollPaused(false);
+      setDataError(null);
       return true;
     } catch (err: any) {
       if (!aliveRef.current) return false;
@@ -185,6 +189,7 @@ export default function App() {
         setCurrentUser(null);
         return false;
       }
+      setDataError(err.serverMessage || err.message || 'Échec du chargement des données.');
       loadFailuresRef.current += 1;
       if (shouldPausePolling(loadFailuresRef.current) && !pollPaused) {
         setPollPaused(true);
@@ -526,8 +531,10 @@ export default function App() {
                 activeSession={activeSession}
                 schoolSessions={schoolSessions}
                 currentUser={currentUser}
+                dataError={dataError}
                 onNavigate={handleDashboardNavigate}
                 onSelectSession={handleSelectActiveSession}
+                onRetryLoad={handleManualRefresh}
                 onOpenRequest={(req) => {
                   setSelectedRequestForDetail(req);
                   setCurrentSection('requests');
