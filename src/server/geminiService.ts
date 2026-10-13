@@ -22,11 +22,15 @@ import { GoogleGenAI } from '@google/genai';
 // Centralized configuration
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.0-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
 export const AI_SCHEMA_VERSION = 1;
 
 export function getGeminiModel(): string {
   const m = process.env.GEMINI_MODEL?.trim();
+  // If the env model is the defunct gemini-2.0-flash, use the modern supported default
+  if (m === 'gemini-2.0-flash' || m === 'gemini-1.5-flash') {
+    return DEFAULT_GEMINI_MODEL;
+  }
   return m || DEFAULT_GEMINI_MODEL;
 }
 
@@ -221,33 +225,49 @@ async function defaultGenerate(args: {
     );
   }
   const ai = new GoogleGenAI({ apiKey });
-  const task = ai.models.generateContent({
-    model: args.model,
-    contents: args.contents,
-    config: {
-      systemInstruction: args.systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: args.responseSchema as any,
-    },
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const result = await Promise.race([
-      task,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), args.timeoutMs);
-      }),
-    ]);
-    const text = (result as any)?.text;
-    return typeof text === 'string' ? text : String((result as any)?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '');
-  } catch (err: any) {
-    if (String(err?.message).includes('gemini-timeout-aborted')) {
-      throw new GeminiError('GEMINI_TIMEOUT', 'Délai d’analyse IA dépassé. Réessayez.', true);
+  const candidateModels = [args.model];
+  if (!candidateModels.includes('gemini-3.5-flash')) candidateModels.push('gemini-3.5-flash');
+  if (!candidateModels.includes('gemini-3.1-flash-lite-preview')) candidateModels.push('gemini-3.1-flash-lite-preview');
+
+  let lastError: any = null;
+  for (const modelToTry of candidateModels) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const task = ai.models.generateContent({
+        model: modelToTry,
+        contents: args.contents,
+        config: {
+          systemInstruction: args.systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: args.responseSchema as any,
+        },
+      });
+      const result = await Promise.race([
+        task,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), args.timeoutMs);
+        }),
+      ]);
+      const text = (result as any)?.text;
+      return typeof text === 'string'
+        ? text
+        : String((result as any)?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '');
+    } catch (err: any) {
+      lastError = err;
+      const status = err?.status ?? err?.code ?? err?.response?.status;
+      if (status === 503 || status === 404) {
+        continue;
+      }
+      break;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    throw classifyProviderError(err);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+
+  if (String(lastError?.message).includes('gemini-timeout-aborted')) {
+    throw new GeminiError('GEMINI_TIMEOUT', 'Délai d’analyse IA dépassé. Réessayez.', true);
+  }
+  throw classifyProviderError(lastError);
 }
 
 function extractJson(text: string): unknown {
