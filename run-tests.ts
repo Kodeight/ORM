@@ -16,6 +16,7 @@ import { runSheetsPreviewTests } from './src/services/sheetsPreview.test.ts';
 import { runSheetsFormatTests } from './src/services/sheetsFormat.test.ts';
 import { runHealthTests } from './src/server/health.test.ts';
 import { runJsxImportAuditTests } from './src/services/jsxImportAudit.test.ts';
+import { runDashboardStatsTests } from './src/services/dashboardStats.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -128,8 +129,14 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + planningResults.passed + jsxResults.passed + previewResults.passed + formatResults.passed + healthResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + planningResults.failed + jsxResults.failed + previewResults.failed + formatResults.failed + healthResults.failed;
+  console.log('\n--- Running ODAK Dashboard Stats Tests ---');
+  const dashResults = runDashboardStatsTests();
+  for (const log of dashResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + planningResults.passed + jsxResults.passed + previewResults.passed + formatResults.passed + healthResults.passed + dashResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + planningResults.failed + jsxResults.failed + previewResults.failed + formatResults.failed + healthResults.failed + dashResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

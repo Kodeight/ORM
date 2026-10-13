@@ -522,8 +522,12 @@ export default function App() {
                 requests={requests}
                 exceptions={exceptions}
                 slots={slots}
+                timetable={timetable}
                 activeSession={activeSession}
+                schoolSessions={schoolSessions}
+                currentUser={currentUser}
                 onNavigate={handleDashboardNavigate}
+                onSelectSession={handleSelectActiveSession}
                 onOpenRequest={(req) => {
                   setSelectedRequestForDetail(req);
                   setCurrentSection('requests');
