@@ -13,6 +13,7 @@ import {
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getAuthHeaders } from '../../services/apiClient';
+import { normalizeSheetsConfigInput } from '../../services/sheetsFormat';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import {
   calculateSessionStatus,
@@ -113,14 +114,15 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
   // Worksheet discovery: real tab inventory from the typed spreadsheet ID.
   const handleLoadTabs = async () => {
-    if (!spreadsheetIdInput.trim() || isLoadingTabs) return;
+    const normalizedId = normalizeSheetsConfigInput(spreadsheetIdInput, '').spreadsheetId;
+    if (!normalizedId || isLoadingTabs) return;
     setIsLoadingTabs(true);
     try {
       const res = await fetch('/api/sheets/worksheets', {
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ spreadsheetId: spreadsheetIdInput.trim() }),
+        body: JSON.stringify({ spreadsheetId: normalizedId }),
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data && Array.isArray(data.worksheets)) {
@@ -142,12 +144,18 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     setIsTestingConnection(true);
     setTestResult(null);
 
+    // Normalize once (pasted URLs → bare IDs, trimmed names) so test, save,
+    // and later imports all resolve the identical configuration.
+    const normalized = normalizeSheetsConfigInput(spreadsheetIdInput, worksheetNameInput);
+    const normalizedId = normalized.spreadsheetId;
+    const normalizedWorksheet = normalized.worksheetName;
+
     try {
       const res = await fetch('/api/sheets/test-spreadsheet', {
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ spreadsheetId: spreadsheetIdInput, worksheetName: worksheetNameInput || undefined }),
+        body: JSON.stringify({ spreadsheetId: normalizedId, worksheetName: normalizedWorksheet || undefined }),
       });
       const data = await res.json();
       if (data.connected) {
@@ -163,19 +171,19 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
         if (saveAfterTest) {
           // Never mark CONNECTED when the configured tab itself is missing.
           const status = data.worksheetChecked && data.worksheetFound === false ? 'CONNECTION_ERROR' : 'CONNECTED';
-          onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', status);
+          onUpdateSessionSheets(editingSession.id, normalizedId, normalizedWorksheet, status);
           setEditingSession(null);
         }
       } else {
         setTestResult({ success: false, message: data.message || 'Échec de connexion au tableur.' });
         if (saveAfterTest) {
-          onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', 'CONNECTION_ERROR');
+          onUpdateSessionSheets(editingSession.id, normalizedId, normalizedWorksheet, 'CONNECTION_ERROR');
         }
       }
     } catch (err: any) {
       setTestResult({ success: false, message: err.message || 'Erreur réseau lors du test de connexion.' });
       if (saveAfterTest) {
-        onUpdateSessionSheets(editingSession.id, spreadsheetIdInput, worksheetNameInput || 'Form Responses 1', 'CONNECTION_ERROR');
+        onUpdateSessionSheets(editingSession.id, normalizedId, normalizedWorksheet, 'CONNECTION_ERROR');
       }
     } finally {
       setIsTestingConnection(false);

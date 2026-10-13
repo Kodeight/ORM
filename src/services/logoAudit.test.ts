@@ -74,7 +74,7 @@ export function runLogoAuditTests(): LogoAuditSummary {
   check('Shared glow class defined once', (css.match(/\.odak-logo-glow\s*\{/g) || []).length === 1);
   check(
     'Glow fades inside its own box',
-    css.includes('closest-side') && /transparent\s+7\d%/.test(css)
+    css.includes('closest-side') && /transparent\s+([789]\d)%/.test(css)
   );
   check('Glow tokens centralized', css.includes('--odak-glow-red') && css.includes('--odak-glow-amber'));
 

@@ -307,47 +307,14 @@ export async function listWorksheets(
   }
 }
 
-/** Google's public sample spreadsheet — never a real school source. */
-export const GOOGLE_SAMPLE_SPREADSHEET_ID = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
-
-/**
- * Extracts a bare spreadsheet ID from raw admin input. Accepts a pasted
- * full Google Sheets URL (`.../d/<id>/...`) as well as a bare ID, so a URL
- * pasted into an ID field is resolved instead of misclassified.
- */
-export function extractSpreadsheetId(input: unknown): string {
-  if (typeof input !== 'string') return '';
-  const trimmed = input.trim();
-  if (!trimmed) return '';
-  const fromUrl = trimmed.match(/\/d\/([a-zA-Z0-9-_]{10,})/);
-  if (fromUrl) return fromUrl[1];
-  return trimmed;
-}
-
-/**
- * Detects placeholder/example spreadsheet IDs that can never hold school
- * data (Google sample doc, template values, obvious non-IDs). Real IDs are
- * long opaque strings; anything far shorter or matching a known placeholder
- * is rejected before any Google API call.
- */
-export function isPlaceholderSpreadsheetId(id: unknown): boolean {
-  if (typeof id !== 'string') return true;
-  const trimmed = id.trim();
-  if (!trimmed) return true;
-  if (trimmed === GOOGLE_SAMPLE_SPREADSHEET_ID) return true;
-  const lower = trimmed.toLowerCase();
-  if (
-    lower.includes('your_google_spreadsheet_id') ||
-    lower.includes('example') ||
-    lower.includes('placeholder') ||
-    lower.includes('changeme') ||
-    lower.includes('xxx')
-  ) {
-    return true;
-  }
-  if (trimmed.length < 15 || /[\s/]/.test(trimmed)) return true;
-  return false;
-}
+// Pure identifier helpers live in the client-safe services module so the
+// session modal shares identical behavior; re-exported for compatibility.
+import {
+  extractSpreadsheetId,
+  isPlaceholderSpreadsheetId,
+  GOOGLE_SAMPLE_SPREADSHEET_ID,
+} from '../services/sheetsFormat.ts';
+export { extractSpreadsheetId, isPlaceholderSpreadsheetId, GOOGLE_SAMPLE_SPREADSHEET_ID };
 
 export function assertRealSpreadsheetId(id: unknown): string {
   // Resolve pasted URLs first: a full link is valid input, not a placeholder.
