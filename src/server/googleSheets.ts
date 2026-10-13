@@ -311,10 +311,24 @@ export async function listWorksheets(
 export const GOOGLE_SAMPLE_SPREADSHEET_ID = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
 
 /**
+ * Extracts a bare spreadsheet ID from raw admin input. Accepts a pasted
+ * full Google Sheets URL (`.../d/<id>/...`) as well as a bare ID, so a URL
+ * pasted into an ID field is resolved instead of misclassified.
+ */
+export function extractSpreadsheetId(input: unknown): string {
+  if (typeof input !== 'string') return '';
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  const fromUrl = trimmed.match(/\/d\/([a-zA-Z0-9-_]{10,})/);
+  if (fromUrl) return fromUrl[1];
+  return trimmed;
+}
+
+/**
  * Detects placeholder/example spreadsheet IDs that can never hold school
  * data (Google sample doc, template values, obvious non-IDs). Real IDs are
- * 44-character opaque strings; anything far shorter or matching a known
- * placeholder is rejected before any Google API call.
+ * long opaque strings; anything far shorter or matching a known placeholder
+ * is rejected before any Google API call.
  */
 export function isPlaceholderSpreadsheetId(id: unknown): boolean {
   if (typeof id !== 'string') return true;
@@ -336,7 +350,8 @@ export function isPlaceholderSpreadsheetId(id: unknown): boolean {
 }
 
 export function assertRealSpreadsheetId(id: unknown): string {
-  const trimmed = typeof id === 'string' ? id.trim() : '';
+  // Resolve pasted URLs first: a full link is valid input, not a placeholder.
+  const trimmed = extractSpreadsheetId(id);
   if (isPlaceholderSpreadsheetId(trimmed)) {
     throw new SheetsError(
       'SHEETS_PLACEHOLDER_ID',

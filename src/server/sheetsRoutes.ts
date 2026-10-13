@@ -14,6 +14,7 @@ import {
   buildWorksheetRange,
   classifySheetsError,
   extractSourceInfo,
+  extractSpreadsheetId,
   fetchSheetRowsWithColors,
   listWorksheets,
   probeSpreadsheet,
@@ -202,7 +203,7 @@ export async function runSheetsImport(
     if (!session) {
       throw failImport('SESSION_NOT_FOUND', 'Session scolaire introuvable pour cet import.', 404, requestId, 'validation');
     }
-    if (session.spreadsheetId && session.spreadsheetId !== sheetId) {
+    if (session.spreadsheetId && extractSpreadsheetId(session.spreadsheetId) !== sheetId) {
       throw failImport(
         'SHEETS_CONFIG_MISMATCH',
         'L’ID du tableur demandé ne correspond pas à celui enregistré pour cette session. Vérifiez la configuration de la session.',

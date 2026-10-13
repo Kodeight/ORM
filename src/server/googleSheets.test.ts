@@ -7,6 +7,7 @@ import {
   buildWorksheetRange,
   classifySheetsError,
   extractSourceInfo,
+  extractSpreadsheetId,
   extractWorksheetTitles,
   isPlaceholderSpreadsheetId,
   assertRealSpreadsheetId,
@@ -217,6 +218,27 @@ export async function runGoogleSheetsSecurityTests(): Promise<{
   } else {
     process.env.GOOGLE_SHEETS_SPREADSHEET_ID = savedEnv;
   }
+
+  // TEST 12: Pasted spreadsheet URLs resolve to bare IDs (not placeholders).
+  assert(
+    extractSpreadsheetId(
+      'https://docs.google.com/spreadsheets/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit#gid=0'
+    ) === '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c',
+    'IDs: full Google Sheets URL resolves to its bare ID'
+  );
+  assert(
+    extractSpreadsheetId('1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c') ===
+      '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c' &&
+      extractSpreadsheetId('') === '' &&
+      extractSpreadsheetId(null) === '',
+    'IDs: bare IDs pass through, blanks stay blank'
+  );
+  assert(
+    assertRealSpreadsheetId(
+      'https://docs.google.com/spreadsheets/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c/edit'
+    ) === '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c',
+    'IDs: pasted URL validates as a real spreadsheet ID'
+  );
 
   return { passed, failed, logs };
 }
