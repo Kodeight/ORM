@@ -9,6 +9,7 @@ import {
   countManualEdits,
   distinctGroups,
   distinctTeachers,
+  explainNeedsReview,
   filterPlanningLessons,
   isAwaitingTreatment,
   isChangedLesson,
@@ -306,6 +307,22 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Ambiguous source → review',
     categorizeRequest(req({ sourceStatus: 'needs_review' }), [], '2026-10-12') === 'NEEDS_REVIEW'
+  );
+  check(
+    'Review cause: ambiguous sheet color',
+    explainNeedsReview(req({ sourceStatus: 'needs_review' }), [], '2026-10-12') === 'ambiguous-source'
+  );
+  check(
+    'Review cause: overdue assignment, not hidden',
+    explainNeedsReview(req({ scheduledDate: '2026-10-01' }), [], '2026-10-12') === 'overdue-assignment'
+  );
+  check(
+    'Review cause: workflow status without other evidence',
+    explainNeedsReview(req({ status: 'NEEDS_REVIEW' }), [], '2026-10-12') === 'review-status'
+  );
+  check(
+    'Non-review request has no review cause',
+    explainNeedsReview(req(), [], '2026-10-12') === null
   );
   check(
     'Approved manual booking without source color stays untreated, not scheduled',

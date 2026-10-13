@@ -181,5 +181,48 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     purple.sourceStatus === 'needs_review' && purple.isTreated === false
   );
 
+  // Light coordinator fills match their business color.
+  const lightYellow = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 1, green: 0.95, blue: 0.8 } } },
+  ]);
+  check(
+    'Light yellow fill → planned for another day',
+    lightYellow.sourceStatus === 'planned_other_day' && lightYellow.isTreated === true
+  );
+  const lightGreen = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.71, green: 0.84, blue: 0.66 } } },
+  ]);
+  check(
+    'Light green fill → planned for today',
+    lightGreen.sourceStatus === 'planned_today' && lightGreen.isTreated === true
+  );
+  const lightRed = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.92, green: 0.6, blue: 0.6 } } },
+  ]);
+  check(
+    'Light red fill → rejected',
+    lightRed.sourceStatus === 'rejected' && lightRed.isTreated === false
+  );
+
+  // Voting: partial-row color wins over decorative fills; conflicts → review.
+  const partialYellow = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 1, green: 1, blue: 0 } } },
+    { userEnteredFormat: { backgroundColor: { red: 0.95, green: 0.95, blue: 0.95 } } },
+    { userEnteredFormat: { backgroundColor: { red: 0.95, green: 0.95, blue: 0.95 } } },
+    {},
+  ]);
+  check(
+    'Single yellow cell beats gray striping + blanks',
+    partialYellow.sourceStatus === 'planned_other_day' && partialYellow.fillKind === 'color'
+  );
+  const conflictRow = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 1, green: 1, blue: 0 } } },
+    { userEnteredFormat: { backgroundColor: { red: 0.3, green: 0.85, blue: 0.4 } } },
+  ]);
+  check(
+    'Yellow + green tie → needs_review, never guessed',
+    conflictRow.sourceStatus === 'needs_review' && conflictRow.isTreated === false
+  );
+
   return { passed, failed, logs };
 }

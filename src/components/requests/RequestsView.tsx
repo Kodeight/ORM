@@ -47,10 +47,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 }) => {
   const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>(initialFilter || 'ALL');
+  const isTreatmentInitial =
+    !!initialFilter &&
+    (Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).includes(
+      initialFilter as TreatmentCategory
+    );
+  const [statusFilter, setStatusFilter] = useState<string>(!isTreatmentInitial && initialFilter ? initialFilter : 'ALL');
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
-  const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>('ALL');
+  const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>(
+    isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'
+  );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
 
@@ -497,7 +504,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       }`}
                     >
                       <td className="px-4 py-3">
-                        <div className="font-mono text-[11px] font-bold text-neutral-900">{req.id}</div>
                         <div className="font-bold text-neutral-900 text-xs">{req.studentName}</div>
                         <div className="text-[11px] text-neutral-500">{req.studentPhone}</div>
                       </td>
@@ -563,9 +569,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             <div className="flex items-start justify-between pb-3 border-b border-neutral-100">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold text-neutral-900">
-                    {selectedRequest.id}
-                  </span>
                   {getStatusBadge(selectedRequest.status)}
                 </div>
                 <h3 className="text-base font-bold text-neutral-900 mt-1">

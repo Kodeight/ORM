@@ -153,14 +153,39 @@ function isWhite(rgb: SourceRgb): boolean {
  *   exposed as backgroundColorStyle.rgbColor.
  * - No fill → untreated. Explicit white fill → untreated, recorded as white.
  * - Yellow → planned_other_day; green → planned_today; red → rejected.
- * - Anything else colored → needs_review (never guessed).
+ *   Each business color matches the saturated Sheets fill AND its light
+ *   variant (light yellow / light green / light red), so real coordinator
+ *   fills are never missed by an over-strict threshold.
+ * - Voting, not averaging: every colored cell casts one vote for the
+ *   business color it matches. Decorative fills (zebra striping, grays)
+ *   abstain instead of diluting an average. Strict plurality wins; a tie
+ *   or an unrecognized dominant fill → needs_review (never guessed).
  */
+function classifyCell(rgb: SourceRgb): SourceStatusValue | 'abstain' {
+  const r = rgb.red ?? 1;
+  const g = rgb.green ?? 1;
+  const b = rgb.blue ?? 1;
+  const isYellow =
+    (r > 0.8 && g > 0.8 && b < 0.6) ||
+    (r > 0.9 && g > 0.85 && b >= 0.6 && b < 0.9);
+  if (isYellow) return 'planned_other_day';
+  const isGreen = g > r && g > b && g > 0.6;
+  if (isGreen) return 'planned_today';
+  const isRed =
+    (r > 0.7 && g < 0.5 && b < 0.5) ||
+    (r > 0.85 && g >= 0.5 && g < 0.75 && b >= 0.5 && b < 0.75);
+  if (isRed) return 'rejected';
+  return 'abstain';
+}
+
 export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassification {
-  let rSum = 0;
-  let gSum = 0;
-  let bSum = 0;
-  let colorCount = 0;
+  let coloredCells = 0;
   let whiteExplicit = false;
+  const votes: Record<string, number> = {
+    planned_other_day: 0,
+    planned_today: 0,
+    rejected: 0,
+  };
 
   for (const cell of cells) {
     const { rgb, explicit } = pickDisplayedBg(cell || {});
@@ -168,17 +193,16 @@ export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassif
     const r = rgb.red ?? 1;
     const g = rgb.green ?? 1;
     const b = rgb.blue ?? 1;
-    if (r < 0.98 || g < 0.98 || b < 0.98) {
-      rSum += r;
-      gSum += g;
-      bSum += b;
-      colorCount++;
-    } else if (explicit) {
-      whiteExplicit = true;
+    if (r >= 0.98 && g >= 0.98 && b >= 0.98) {
+      if (explicit) whiteExplicit = true;
+      continue;
     }
+    coloredCells++;
+    const verdict = classifyCell({ red: r, green: g, blue: b });
+    if (verdict !== 'abstain') votes[verdict]++;
   }
 
-  if (colorCount === 0) {
+  if (coloredCells === 0) {
     return {
       sourceStatus: 'untreated',
       fillKind: whiteExplicit ? 'white' : 'none',
@@ -186,20 +210,12 @@ export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassif
     };
   }
 
-  const avgR = rSum / colorCount;
-  const avgG = gSum / colorCount;
-  const avgB = bSum / colorCount;
-
-  let sourceStatus: SourceStatusValue;
-  if (avgR > 0.8 && avgG > 0.8 && avgB < 0.6) {
-    sourceStatus = 'planned_other_day';
-  } else if (avgG > avgR && avgG > avgB && avgG > 0.6) {
-    sourceStatus = 'planned_today';
-  } else if (avgR > 0.7 && avgG < 0.5 && avgB < 0.5) {
-    sourceStatus = 'rejected';
-  } else {
-    sourceStatus = 'needs_review';
-  }
+  const ranked = (Object.keys(votes) as SourceStatusValue[]).sort(
+    (a, b) => votes[b] - votes[a]
+  );
+  const top = ranked[0];
+  const sourceStatus: SourceStatusValue =
+    votes[top] > 0 && votes[top] > votes[ranked[1]] ? top : 'needs_review';
 
   return { sourceStatus, fillKind: 'color', isTreated: sourceStatus === 'planned_other_day' || sourceStatus === 'planned_today' };
 }

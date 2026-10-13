@@ -651,6 +651,32 @@ export function categorizeRequest(
 }
 
 /**
+ * Why a NEEDS_REVIEW request needs review — honest cause split so a large
+ * review queue can be investigated instead of hidden:
+ * - 'ambiguous-source': the sheet color itself is unrecognized.
+ * - 'overdue-assignment': an assigned/confirmed date is in the past.
+ * - 'review-status': flagged by workflow status without other evidence.
+ * Returns null when the request is not NEEDS_REVIEW.
+ */
+export function explainNeedsReview(
+  req: MakeUpRequest,
+  slots: TimetableSlot[] = [],
+  todayISO = ''
+): 'ambiguous-source' | 'overdue-assignment' | 'review-status' | null {
+  if (categorizeRequest(req, slots, todayISO) !== 'NEEDS_REVIEW') return null;
+  if (req.sourceStatus === 'needs_review') return 'ambiguous-source';
+  let assignedDate = '';
+  if (req.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(req.scheduledDate)) {
+    assignedDate = req.scheduledDate;
+  } else if (req.confirmedSlotId) {
+    const slot = slots.find((s) => s.id === req.confirmedSlotId);
+    if (slot?.date && /^\d{4}-\d{2}-\d{2}$/.test(slot.date)) assignedDate = slot.date;
+  }
+  if (assignedDate && todayISO && assignedDate < todayISO) return 'overdue-assignment';
+  return 'review-status';
+}
+
+/**
  * "À traiter" rule: only rows with NO source color qualify as new work.
  * Yellow/green/red/ambiguous fills are already decided in the sheet and
  * must never appear in new-request queues or counts, even when the ORM

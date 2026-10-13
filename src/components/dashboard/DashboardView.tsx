@@ -39,6 +39,7 @@ import {
 } from '../../services/dashboardStats';
 import {
   categorizeRequest,
+  explainNeedsReview,
   isAwaitingTreatment,
   TREATMENT_CATEGORY_LABELS,
   type TreatmentCategory,
@@ -125,6 +126,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   const todayISO = getTodayInAlgiers();
+
+  // Source-truthful category counts (shared business interpretation).
+  // Metric definitions — every card traces to these, no status-only proxies:
+  // - Total: all imported requests in scope.
+  // - Non traitées: uncolored source rows without assignment.
+  // - Rejetées: red source rows (or cancelled workflow).
+  // - Planifiées aujourd'hui / autre jour: green / yellow source rows
+  //   (or dated assignments resolving to that scope).
+  // - À vérifier: ambiguous source colors, overdue assignments, or
+  //   review workflow flags — cause split shown inline, never hidden.
+  const catCounts = useMemo(() => {
+    const counts: Record<TreatmentCategory, number> = {
+      UNTREATED: 0,
+      REJECTED: 0,
+      PLANNED_TODAY: 0,
+      PLANNED_OTHER: 0,
+      NEEDS_REVIEW: 0,
+    };
+    for (const r of filteredRequests) {
+      counts[categorizeRequest(r, slots, todayISO)]++;
+    }
+    return counts;
+  }, [filteredRequests, slots, todayISO]);
+
+  const reviewCauses = useMemo(() => {
+    const causes = { 'ambiguous-source': 0, 'overdue-assignment': 0, 'review-status': 0 };
+    for (const r of filteredRequests) {
+      const cause = explainNeedsReview(r, slots, todayISO);
+      if (cause) causes[cause]++;
+    }
+    return causes;
+  }, [filteredRequests, slots, todayISO]);
   const series = useMemo(
     () => buildRequestSeries(filteredRequests, todayISO, chartDays),
     [filteredRequests, todayISO, chartDays]
@@ -197,31 +230,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* 1. COMPACT WELCOME HEADER — Reference B style (No duplicate session selector, no OP avatar) */}
-      <PageSection className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2 border-b border-neutral-800/80">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            Bienvenue, {(currentUser?.name || 'Administrateur').split(' ')[0]}
+      {/* 1. COMPACT HEADER — title + session, no decorative welcome panel */}
+      <PageSection className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-white/10">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <h1 className="text-xl font-bold tracking-tight text-white">
+            Tableau de bord
           </h1>
-          <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-neutral-400">
-            <span>Tableau de bord de gestion des cours de rattrapage</span>
-            <span aria-hidden="true" className="text-neutral-600">·</span>
-            {activeSession ? (
-              <span className="text-neutral-300">
-                Session active : <strong className="text-white font-medium">{activeSession.name}</strong> ({activeSession.shortCode})
-              </span>
-            ) : (
-              <span className="text-amber-400">Aucune session sélectionnée</span>
-            )}
-            {activeSession && (
-              <>
-                <span aria-hidden="true" className="text-neutral-600">·</span>
-                <span className="text-emerald-400 font-medium">
-                  {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
-                </span>
-              </>
-            )}
-          </div>
+          {activeSession ? (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/30">
+              {activeSession.shortCode} · {activeSession.name}
+            </span>
+          ) : (
+            <span className="text-xs text-amber-400">Aucune session sélectionnée</span>
+          )}
+          {activeSession && (
+            <span className="text-xs text-emerald-400 font-medium">
+              {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
+            </span>
+          )}
         </div>
 
         {/* Global overview counter */}
@@ -238,8 +264,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </PageSection>
 
-      {/* 2. RESTRAINED FILTER BAR (Level tabs & teacher dropdown derived from planning) */}
-      <PageSection className="flex flex-wrap items-center justify-between gap-3 bg-neutral-900/60 border border-neutral-800/80 p-2.5 rounded-xl">
+      {/* 2. COMPACT FILTER BAR (Level tabs & teacher dropdown derived from planning) */}
+      <PageSection className="flex flex-wrap items-center justify-between gap-3 bg-black border border-white/10 p-2.5 rounded-xl">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-neutral-400 flex items-center gap-1.5 pl-1.5 mr-1">
             <Filter className="w-3.5 h-3.5 text-neutral-500" />
@@ -311,110 +337,114 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </PageSection>
 
-      {/* 3. STATISTICS CARDS — Carefully aligned, compact, Reference B balance */}
+      {/* 3. STATISTICS — source-truthful treatment metrics, black/gold/red hierarchy.
+          Definitions (see catCounts memo): Total = imported in scope;
+          Non traitées = uncolored rows; Rejetées = red rows; Planifiées =
+          green/yellow rows (or resolving assignments); À vérifier = ambiguous
+          colors, overdue assignments, or review flags (cause split inline). */}
       <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {/* Total Requests */}
         <button
           onClick={() => onNavigate('requests', 'ALL')}
-          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-700 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+          className="bg-black border border-white/10 hover:border-amber-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Total Demandes</span>
-            <span className="w-2 h-2 rounded-full bg-neutral-600 group-hover:bg-red-500 transition-colors" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.total}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Demandes enregistrées</span>
-          </div>
-        </button>
-
-        {/* En attente de traitement */}
-        <button
-          onClick={() => onNavigate('requests', 'READY_FOR_REVIEW')}
-          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-amber-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">À traiter</span>
+            <span className="text-xs font-semibold text-neutral-400">Total</span>
             <span className="w-2 h-2 rounded-full bg-amber-400" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-amber-300 tabular-nums tracking-tight">{stats.pending}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">En attente d’attribution</span>
+            <span className="text-2xl font-bold text-amber-300 tabular-nums tracking-tight">{stats.total}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Demandes importées</span>
           </div>
         </button>
 
-        {/* En attente élève */}
+        {/* Untreated — primary action metric */}
         <button
-          onClick={() => onNavigate('requests', 'AWAITING_STUDENT')}
-          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-600 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+          onClick={() => onNavigate('requests', 'UNTREATED')}
+          className="bg-black border border-white/10 border-l-2 border-l-red-600 hover:border-red-500/60 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Attente élève</span>
-            <span className="w-2 h-2 rounded-full bg-neutral-400" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.awaitingStudent}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Contact initié</span>
-          </div>
-        </button>
-
-        {/* Traitées / Confirmées */}
-        <button
-          onClick={() => onNavigate('requests', 'CONFIRMED')}
-          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-emerald-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Confirmées</span>
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-emerald-400 tabular-nums tracking-tight">{stats.confirmed}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Placées ou traitées</span>
-          </div>
-        </button>
-
-        {/* Exceptions */}
-        <button
-          onClick={() => onNavigate('exceptions')}
-          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-red-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Exceptions</span>
+            <span className="text-xs font-bold text-white">Non traitées</span>
             <span className="w-2 h-2 rounded-full bg-red-500" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-red-400 tabular-nums tracking-tight">{stats.exceptions}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Cas non résolus</span>
+            <span className="text-2xl font-bold text-red-400 tabular-nums tracking-tight">{catCounts.UNTREATED}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Sans couleur source</span>
           </div>
         </button>
 
-        {/* Créneaux actifs */}
+        {/* Rejected */}
         <button
-          onClick={() => onNavigate('slots')}
-          className="bg-neutral-900/80 border border-neutral-800/80 hover:border-neutral-600 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+          onClick={() => onNavigate('requests', 'REJECTED')}
+          className="bg-black border border-white/10 hover:border-red-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Créneaux actifs</span>
-            <span className="w-2 h-2 rounded-full bg-neutral-400" />
+            <span className="text-xs font-semibold text-neutral-400">Rejetées</span>
+            <span className="w-2 h-2 rounded-full bg-red-500" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.activeSlots}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Séances ouvertes</span>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.REJECTED}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Lignes rouges</span>
+          </div>
+        </button>
+
+        {/* Planned today */}
+        <button
+          onClick={() => onNavigate('requests', 'PLANNED_TODAY')}
+          className="bg-black border border-white/10 hover:border-emerald-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Planifiées aujourd’hui</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.PLANNED_TODAY}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Lignes vertes</span>
+          </div>
+        </button>
+
+        {/* Planned other day */}
+        <button
+          onClick={() => onNavigate('requests', 'PLANNED_OTHER')}
+          className="bg-black border border-white/10 hover:border-amber-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">Planifiées autre jour</span>
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.PLANNED_OTHER}</span>
+            <span className="text-[11px] text-neutral-500 block mt-0.5">Lignes jaunes</span>
+          </div>
+        </button>
+
+        {/* Needs review — with honest cause split */}
+        <button
+          onClick={() => onNavigate('requests', 'NEEDS_REVIEW')}
+          className="bg-black border border-white/10 hover:border-rose-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-2 min-h-[105px] group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-neutral-400">À vérifier</span>
+            <span className="w-2 h-2 rounded-full bg-rose-400" />
+          </div>
+          <div>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.NEEDS_REVIEW}</span>
+            <span className="text-[10px] text-neutral-500 block mt-0.5 leading-snug">
+              {reviewCauses['ambiguous-source']} couleur ambiguë · {reviewCauses['overdue-assignment']} dépassées · {reviewCauses['review-status']} statut
+            </span>
           </div>
         </button>
       </PageSection>
 
       {/* Treatment categories (shared business interpretation of source colors) */}
-      <PageSection className="bg-neutral-900/80 border border-neutral-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+      <PageSection className="bg-black border border-white/10 rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
         <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wide">État de traitement</span>
         {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => {
-          const count = filteredRequests.filter(
-            (r) => categorizeRequest(r, slots, todayISO) === cat
-          ).length;
+          const count = catCounts[cat];
           return (
             <button
               key={cat}
-              onClick={() => onNavigate('requests')}
+              onClick={() => onNavigate('requests', cat)}
               title="Voir les demandes"
               className="flex items-center gap-1.5 text-xs cursor-pointer group"
             >
@@ -431,8 +461,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Left Column: Wider Operational Queue (7 cols on desktop) */}
         <div className="lg:col-span-7 space-y-5">
           {/* Priority Action Queue */}
-          <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-neutral-800/80 flex items-center justify-between">
+          <div className="bg-black border border-white/10 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-bold text-white flex items-center gap-2">
                   <Clock className="w-4 h-4 text-red-500" />
@@ -449,21 +479,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            <div className="divide-y divide-neutral-800/60">
+            <div className="divide-y divide-white/10">
               {priorityQueue.map((req) => {
                 const meta = STATUS_META[req.status] || { label: req.status, dot: 'bg-neutral-500', text: 'text-neutral-300' };
                 return (
                   <div
                     key={req.id}
                     onClick={() => onOpenRequest(req)}
-                    className="p-4 hover:bg-neutral-800/40 transition flex items-center justify-between gap-4 cursor-pointer group"
+                    className="p-4 hover:bg-white/5 transition flex items-center justify-between gap-4 cursor-pointer group"
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2.5">
                         <span className="text-xs font-semibold text-white group-hover:text-red-400 transition-colors truncate">
                           {req.studentName}
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-300 font-mono shrink-0">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-neutral-300 font-mono shrink-0">
                           {req.level}
                         </span>
                         <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${meta.text}`}>
@@ -476,9 +506,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] font-medium text-neutral-500 hidden sm:inline">
-                        {req.regularTeacherName}
-                      </span>
                       <ChevronRight className="w-4 h-4 text-neutral-600 group-hover:text-neutral-300 transition-colors" />
                     </div>
                   </div>
@@ -515,12 +542,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Quick operational actions & Scheduling rules */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Quick Actions Panel */}
-            <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-4 space-y-3">
+            <div className="bg-black border border-white/10 rounded-2xl p-4 space-y-3">
               <h3 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">Accès rapide</h3>
               <div className="space-y-2">
                 <button
                   onClick={() => onNavigate('imports')}
-                  className="w-full text-left p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800/60 border border-neutral-800 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
                     <FileSpreadsheet className="w-3.5 h-3.5 text-red-500" />
@@ -530,7 +557,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
                 <button
                   onClick={() => onNavigate('timetable')}
-                  className="w-full text-left p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800/60 border border-neutral-800 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
                     <CalendarDays className="w-3.5 h-3.5 text-neutral-400" />
@@ -540,7 +567,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
                 <button
                   onClick={() => onNavigate('exceptions')}
-                  className="w-full text-left p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800/60 border border-neutral-800 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
@@ -552,7 +579,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {/* Invariants Summary */}
-            <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-4 space-y-2.5">
+            <div className="bg-black border border-white/10 rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center gap-1.5 font-bold text-xs text-neutral-300">
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 <span>Règles d'attribution ORM</span>
@@ -578,7 +605,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Right Column: Supporting Info + Prominent Bottom-Right Analytics Chart (5 cols on desktop) */}
         <div className="lg:col-span-5 space-y-5">
           {/* Level Distribution Card */}
-          <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-5 space-y-3.5">
+          <div className="bg-black border border-white/10 rounded-2xl p-5 space-y-3.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">
                 Répartition par niveau
@@ -599,7 +626,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <span className="font-semibold text-neutral-200">Niveau {entry.level}</span>
                         <span className="text-neutral-400 tabular-nums font-mono text-[11px]">{entry.count} ({pct}%)</span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                         <div
                           className="h-full bg-red-600 rounded-full transition-all duration-300"
                           style={{ width: `${pct}%` }}
@@ -613,7 +640,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* PROMINENT ANALYTICS CHART — BOTTOM-RIGHT DESKTOP POSITION (Reference B style) */}
-          <div className="bg-neutral-900/80 border border-neutral-800/80 rounded-2xl p-5 space-y-4">
+          <div className="bg-black border border-white/10 rounded-2xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -624,7 +651,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               {/* Time window selector tabs */}
-              <div className="flex items-center gap-1 bg-neutral-950 p-1 rounded-lg border border-neutral-800 self-start sm:self-auto">
+              <div className="flex items-center gap-1 bg-black p-1 rounded-lg border border-white/10 self-start sm:self-auto">
                 {[7, 14, 21, 30].map((days) => (
                   <button
                     key={days}
@@ -698,7 +725,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </PageSection>
 
       {/* 5. OPTIONAL AI WORKLOAD SYNTHESIS */}
-      <PageSection className="bg-neutral-900/60 border border-neutral-800/80 rounded-2xl p-5 space-y-4">
+      <PageSection className="bg-black border border-white/10 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
@@ -728,7 +755,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               key={item.label}
               onClick={item.onClick}
-              className="p-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 transition cursor-pointer"
+              className="p-3 rounded-xl bg-white/5 border border-white/10 hover:border-white/20 transition cursor-pointer"
             >
               <span className="text-xl font-bold text-white tabular-nums">{item.value}</span>
               <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
@@ -743,7 +770,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
 
         {aiSummary && (
-          <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4 space-y-2 text-xs">
+          <div className="rounded-xl border border-white/10 bg-black p-4 space-y-2 text-xs">
             <p className="font-semibold text-neutral-200">
               {aiSummary.aiGenerated ? 'Synthèse générée' : 'Synthèse locale'} :
             </p>
