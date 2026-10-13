@@ -40,19 +40,19 @@ const SessionPill: React.FC<SessionPillProps> = ({
   return (
     <div className="relative flex items-center">
       <div
-        className={`flex items-center gap-1.5 px-2.5 py-1.5 bg-neutral-100 hover:bg-neutral-200/70 border border-neutral-200 rounded-lg text-xs transition cursor-pointer ${
+        className={`flex items-center gap-1.5 px-2.5 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-xs transition cursor-pointer ${
           fullWidth ? 'w-full' : ''
         }`}
       >
         <Calendar className="w-3.5 h-3.5 text-red-600 shrink-0" />
-        <span className="hidden sm:inline text-neutral-500 font-medium text-[11px]">
+        <span className="hidden sm:inline text-neutral-400 font-medium text-[11px]">
           {sessionLabel} :
         </span>
         <select
           aria-label="Select school session"
           value={activeSessionId}
           onChange={(e) => onSelectSession(e.target.value)}
-          className={`bg-transparent font-bold text-neutral-900 focus:outline-none cursor-pointer pr-5 text-xs font-mono appearance-none ${
+          className={`bg-transparent font-bold text-white focus:outline-none cursor-pointer pr-5 text-xs font-mono appearance-none ${
             fullWidth ? 'flex-1 min-w-0' : ''
           }`}
         >
@@ -88,7 +88,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="pwa-header-safe sticky top-0 z-20 bg-white border-b border-neutral-200/90 px-4 sm:px-6 py-3 lg:py-4 shadow-2xs">
+    <header className="pwa-header-safe sticky top-0 z-20 bg-[#0B0B0D]/95 backdrop-blur-md border-b border-white/10 px-4 sm:px-6 py-3 lg:py-4 shadow-2xs">
       {/* Row 1 (all viewports): title + refresh. Desktop adds the selector here. */}
       <div className="flex items-center justify-between gap-2 sm:gap-4">
         {/* Left Zone: Title & Mobile Drawer Button */}
@@ -96,7 +96,7 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenMobileMenu && (
             <button
               onClick={onOpenMobileMenu}
-              className="lg:hidden p-2 -ml-1 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition"
+              className="lg:hidden p-2 -ml-1 text-neutral-400 hover:text-white hover:bg-white/10 rounded-lg transition"
               aria-label="Menu"
             >
               <Menu className="w-5 h-5" />
@@ -104,10 +104,10 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           <div className="min-w-0">
-            <h1 className="text-base sm:text-lg font-bold text-neutral-900 tracking-tight truncate">
+            <h1 className="text-base sm:text-lg font-bold text-white tracking-tight truncate">
               {meta.title}
             </h1>
-            <p className="hidden md:block text-xs text-neutral-500 truncate">{meta.subtitle}</p>
+            <p className="hidden md:block text-xs text-neutral-400 truncate">{meta.subtitle}</p>
           </div>
         </div>
 
@@ -117,7 +117,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={onRefresh}
               disabled={isRefreshing}
-              className="p-2 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition disabled:opacity-50 min-h-[36px] min-w-[36px] flex items-center justify-center"
+              className="p-2 text-neutral-400 hover:text-white hover:bg-white/10 rounded-lg transition disabled:opacity-50 min-h-[36px] min-w-[36px] flex items-center justify-center"
               title="Actualiser les données du serveur"
               aria-label="Actualiser"
             >

@@ -80,7 +80,7 @@ export const MorePage: React.FC<MorePageProps> = ({
   return (
     <PageContainer className="space-y-5 max-w-2xl mx-auto">
       {/* Session context */}
-      <PageSection className="bg-neutral-900 rounded-2xl p-5 text-white flex items-center gap-3">
+      <PageSection className="bg-[#0B0B0D] rounded-2xl p-5 text-white flex items-center gap-3 border border-white/10">
         <Logo className="h-9 w-auto" />
         <div className="min-w-0">
           <p className="text-xs font-bold truncate">
@@ -91,11 +91,11 @@ export const MorePage: React.FC<MorePageProps> = ({
       </PageSection>
 
       {groups.map((group) => (
-        <PageSection key={group.label} aria-label={group.label} className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
-          <h2 className="px-5 pt-4 pb-2 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
+        <PageSection key={group.label} aria-label={group.label} className="bg-[#0B0B0D] rounded-2xl border border-white/10 overflow-hidden shadow-2xs">
+          <h2 className="px-5 pt-4 pb-2 text-[11px] font-bold text-neutral-400 uppercase tracking-wider">
             {group.label}
           </h2>
-          <div className="divide-y divide-neutral-100">
+          <div className="divide-y divide-white/10">
             {group.items.map((item) => {
               const Icon = item.icon;
               const isActive = currentSection === item.id;
@@ -105,20 +105,20 @@ export const MorePage: React.FC<MorePageProps> = ({
                   onClick={() => onSelectSection(item.id)}
                   aria-current={isActive ? 'page' : undefined}
                   className={`w-full flex items-center justify-between px-5 py-3.5 min-h-[60px] text-left transition cursor-pointer ${
-                    isActive ? 'bg-red-50/60' : 'hover:bg-neutral-50 active:bg-neutral-100'
+                    isActive ? 'bg-red-500/15' : 'hover:bg-white/5 active:bg-white/10'
                   }`}
                 >
                   <span className="flex items-center gap-3.5 min-w-0">
                     <span
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                         isActive
-                          ? 'bg-red-600/10 text-red-600 border-red-200'
-                          : 'bg-neutral-100 text-neutral-600 border-neutral-200'
+                          ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                          : 'bg-white/10 text-neutral-300 border-white/10'
                       }`}
                     >
                       <Icon className="w-5 h-5" />
                     </span>
-                    <span className={`text-[15px] font-semibold truncate ${isActive ? 'text-red-700' : 'text-neutral-900'}`}>
+                    <span className={`text-[15px] font-semibold truncate ${isActive ? 'text-red-300' : 'text-white'}`}>
                       {item.label}
                     </span>
                     {item.badge !== undefined && item.badge > 0 && (
@@ -136,23 +136,23 @@ export const MorePage: React.FC<MorePageProps> = ({
       ))}
 
       {/* Account area */}
-      <PageSection aria-label="Compte" className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+      <PageSection aria-label="Compte" className="bg-[#0B0B0D] rounded-2xl border border-white/10 p-5 space-y-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-full bg-neutral-800 flex items-center justify-center text-sm font-bold text-amber-400 shrink-0">
             OP
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold text-neutral-900 truncate">
+            <p className="text-sm font-bold text-white truncate">
               {currentUser?.name || 'ODAK Pedago'}
             </p>
-            <p className="text-xs text-neutral-500 truncate">
+            <p className="text-xs text-neutral-400 truncate">
               {currentUser?.email || 'odak.pedago.assistance@gmail.com'}
             </p>
           </div>
         </div>
         <button
           onClick={onLogout}
-          className="w-full flex items-center justify-center gap-2 px-4 py-3.5 min-h-[54px] rounded-xl border border-neutral-300 text-neutral-700 font-bold text-[15px] hover:bg-neutral-50 active:bg-neutral-100 transition cursor-pointer"
+          className="w-full flex items-center justify-center gap-2 px-4 py-3.5 min-h-[54px] rounded-xl border border-white/10 text-neutral-300 font-bold text-[15px] hover:bg-white/5 active:bg-white/10 transition cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
           <span>{t.common.logout}</span>

@@ -13,8 +13,8 @@
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(520px 260px at 12% -4%, rgba(220, 38, 38, 0.14), transparent 70%),
-    radial-gradient(560px 280px at 96% 108%, rgba(245, 158, 11, 0.08), transparent 70%);
+    radial-gradient(520px 240px at 12% 0%, rgba(220, 38, 38, 0.14), transparent 70%),
+    radial-gradient(480px 220px at 88% 32%, rgba(245, 158, 11, 0.07), transparent 70%);
 }
 .odak-stage > *:not(.odak-stage-glow) {
   position: relative;
@@ -58,6 +58,8 @@
   
   html, body {
     font-family: var(--font-sans);
+    background-color: #08080a;
+    color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }

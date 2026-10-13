@@ -224,5 +224,35 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     conflictRow.sourceStatus === 'needs_review' && conflictRow.isTreated === false
   );
 
+  // Dark Sheets palette variants match their business color.
+  const darkYellow = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.95, green: 0.76, blue: 0.2 } } },
+  ]);
+  check(
+    'Dark ochre yellow → planned for another day',
+    darkYellow.sourceStatus === 'planned_other_day' && darkYellow.isTreated === true
+  );
+  const darkGreen = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.22, green: 0.46, blue: 0.11 } } },
+  ]);
+  check(
+    'Dark palette green → planned for today',
+    darkGreen.sourceStatus === 'planned_today' && darkGreen.isTreated === true
+  );
+  const darkRed = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.6, green: 0, blue: 0 } } },
+  ]);
+  check(
+    'Dark palette red → rejected',
+    darkRed.sourceStatus === 'rejected' && darkRed.isTreated === false
+  );
+  const orange = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 1, green: 0.6, blue: 0 } } },
+  ]);
+  check(
+    'Orange is not a business color → needs_review, never forced yellow',
+    orange.sourceStatus === 'needs_review' && orange.isTreated === false
+  );
+
   return { passed, failed, logs };
 }

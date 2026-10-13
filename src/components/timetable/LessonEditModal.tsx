@@ -83,22 +83,22 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
   };
 
   const inputClass =
-    'w-full p-2 border border-neutral-300 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60';
+    'w-full p-2 bg-black/60 border border-white/10 text-neutral-100 rounded-lg text-xs [color-scheme:dark] focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60 placeholder:text-neutral-400';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white border border-neutral-200 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl p-5 sm:p-6 text-neutral-900">
-        <div className="flex items-center justify-between pb-3 border-b border-neutral-200">
+      <div className="bg-[#0B0B0D] border border-white/10 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl p-5 sm:p-6 text-white">
+        <div className="flex items-center justify-between pb-3 border-b border-white/10">
           <div className="min-w-0">
-            <h3 className="text-sm font-bold text-neutral-900">Modifier la séance</h3>
-            <p className="text-[11px] text-neutral-500 truncate">
+            <h3 className="text-sm font-bold text-white">Modifier la séance</h3>
+            <p className="text-[11px] text-neutral-400 truncate">
               {lesson.groupName} · {lesson.level} · {lesson.schoolSessionId}
             </p>
           </div>
           <button
             onClick={onClose}
             disabled={isSaving}
-            className="text-neutral-400 hover:text-neutral-600 p-1 rounded-lg disabled:opacity-50"
+            className="text-neutral-400 hover:text-white p-1 rounded-lg disabled:opacity-50"
             aria-label="Fermer"
           >
             <X className="w-5 h-5" />
@@ -108,21 +108,21 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
         <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
-              <label className="block font-semibold text-neutral-700 mb-1">Date *</label>
+              <label className="block font-semibold text-neutral-300 mb-1">Date *</label>
               <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} disabled={isSaving} />
             </div>
             <div>
-              <label className="block font-semibold text-neutral-700 mb-1">Début *</label>
+              <label className="block font-semibold text-neutral-300 mb-1">Début *</label>
               <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} className={inputClass} disabled={isSaving} />
             </div>
             <div>
-              <label className="block font-semibold text-neutral-700 mb-1">Fin *</label>
+              <label className="block font-semibold text-neutral-300 mb-1">Fin *</label>
               <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className={inputClass} disabled={isSaving} />
             </div>
           </div>
 
           <div>
-            <label className="block font-semibold text-neutral-700 mb-1">Enseignant *</label>
+            <label className="block font-semibold text-neutral-300 mb-1">Enseignant *</label>
             <input
               type="text"
               value={teacherName}
@@ -133,7 +133,7 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-semibold text-neutral-700 mb-1">Intitulé *</label>
+            <label className="block font-semibold text-neutral-300 mb-1">Intitulé *</label>
             <input
               type="text"
               value={lessonTitle}
@@ -144,7 +144,7 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-semibold text-neutral-700 mb-1">Catégorie</label>
+            <label className="block font-semibold text-neutral-300 mb-1">Catégorie</label>
             <input
               type="text"
               value={category}
@@ -155,21 +155,21 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
             />
           </div>
 
-          <p className="text-[11px] text-neutral-500 leading-relaxed">
+          <p className="text-[11px] text-neutral-400 leading-relaxed">
             Identifiant, session, niveau et groupe ne sont pas modifiables. La fin est recalculée
             automatiquement si vous changez le début sans préciser la fin.
           </p>
 
           {lastHistory && (
-            <p className="text-[11px] text-neutral-500 leading-relaxed bg-neutral-50 border border-neutral-200 rounded-lg px-2.5 py-2">
+            <p className="text-[11px] text-neutral-400 leading-relaxed bg-white/5 border border-white/10 rounded-lg px-2.5 py-2">
               Dernière modification : {lastHistory.timestamp} par {lastHistory.performedBy} — {lastHistory.details}
             </p>
           )}
 
           {errors.length > 0 && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-0.5">
+            <div className="p-3 bg-red-500/15 border border-red-500/30 rounded-xl space-y-0.5">
               {errors.map((msg, i) => (
-                <p key={i} className="text-[11px] font-semibold text-red-700 flex items-start gap-1.5">
+                <p key={i} className="text-[11px] font-semibold text-red-300 flex items-start gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" /> {msg}
                 </p>
               ))}
@@ -177,17 +177,17 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
           )}
 
           {serverError && (
-            <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">
+            <p className="text-[11px] font-semibold text-red-300 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-2">
               {serverError}
             </p>
           )}
 
-          <div className="pt-2 border-t border-neutral-200 flex items-center justify-end gap-2 sticky bottom-0 bg-white pb-1">
+          <div className="pt-2 border-t border-white/10 flex items-center justify-end gap-2 sticky bottom-0 bg-[#0B0B0D] pb-1">
             {staleConflict && onReloadRequest && (
               <button
                 type="button"
                 onClick={onReloadRequest}
-                className="flex items-center gap-1.5 px-3.5 py-2 border border-neutral-300 rounded-lg text-neutral-800 hover:bg-neutral-50 font-bold text-xs cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Recharger</span>
@@ -197,7 +197,7 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={isSaving}
-              className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer disabled:opacity-50"
             >
               Annuler
             </button>

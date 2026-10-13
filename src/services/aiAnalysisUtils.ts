@@ -98,8 +98,16 @@ export function createPendingAnalysis(
 export interface RequestIntelligenceCounts {
   total: number;
   newCount: number;
+  /** Status-based review flag (READY/NEEDS_REVIEW). The dashboard's visible
+   * "À vérifier" tile intentionally uses the source-truthful NEEDS_REVIEW
+   * treatment category instead, so it agrees exactly with the main card. */
   needsReviewCount: number;
+  /** Genuinely incomplete scheduling records: missing student, level, or
+   * missed date, or AI-flagged gaps. Zero is valid when imports are complete. */
   missingInfoCount: number;
+  /** Coordinator-validated persisted assignments (proposedSlotId /
+   * confirmedSlotId via SLOT_APPROVED). AI suggestions alone never count.
+   * Zero means the approval workflow is unused, not broken. */
   withProposalsCount: number;
   awaitingContactCount: number;
   confirmedCount: number;

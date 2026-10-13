@@ -428,33 +428,33 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       )}
 
       {/* Header Card */}
-      <PageSection className="bg-white border border-neutral-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+      <PageSection className="bg-[#0B0B0D] border border-white/10 rounded-2xl p-4 sm:p-5 shadow-2xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-500 mb-1">
-              <span className="font-semibold text-neutral-700">ODAK Akademie</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-400 mb-1">
+              <span className="font-semibold text-neutral-300">ODAK Akademie</span>
               <span aria-hidden="true">·</span>
               <span className="text-red-600 font-semibold truncate">
                 {activeSession?.name || 'Septembre 2026'}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="tabular-nums font-mono bg-neutral-100 px-1.5 py-px rounded">
+              <span className="tabular-nums font-mono bg-white/10 text-neutral-300 px-1.5 py-px rounded">
                 {sessionTimetable.length} séances
               </span>
             </div>
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900">
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
               Emploi du Temps
             </h1>
-            <p className="text-xs text-neutral-500 mt-0.5">
+            <p className="text-xs text-neutral-400 mt-0.5">
               Plannings A1, A2, B1, B2 — recherche, filtres et modification des séances.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="flex items-center bg-neutral-100 p-1 rounded-xl border border-neutral-200">
+            <div className="flex items-center bg-white/10 p-1 rounded-xl border border-white/10">
               <button
                 onClick={() => handleDownloadTemplate('json')}
-                className="px-2.5 py-1.5 text-xs text-neutral-600 hover:text-neutral-900 rounded-lg hover:bg-white transition flex items-center gap-1.5"
+                className="px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white rounded-lg hover:bg-white/5 transition flex items-center gap-1.5"
                 title="Télécharger modèle JSON"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -462,7 +462,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
               <button
                 onClick={() => handleDownloadTemplate('csv')}
-                className="px-2.5 py-1.5 text-xs text-neutral-600 hover:text-neutral-900 rounded-lg hover:bg-white transition flex items-center gap-1.5"
+                className="px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white rounded-lg hover:bg-white/5 transition flex items-center gap-1.5"
                 title="Télécharger modèle CSV"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -484,7 +484,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
         </div>
 
         {/* Level Selector Tabs & View Controls */}
-        <div className="mt-4 pt-4 border-t border-neutral-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="mt-4 pt-4 border-t border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Level Filter Tabs */}
           <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0" role="tablist" aria-label="Niveaux">
             <button
@@ -493,8 +493,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               aria-selected={selectedLevel === 'ALL'}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap ${
                 selectedLevel === 'ALL'
-                  ? 'bg-neutral-900 text-white shadow-sm font-semibold'
-                  : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100'
+                  ? 'bg-white/10 border border-white/10 text-white shadow-sm font-semibold'
+                  : 'text-neutral-400 hover:text-white hover:bg-white/5'
               }`}
             >
               Tous
@@ -510,7 +510,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5 whitespace-nowrap ${
                     selectedLevel === lvl
                       ? 'bg-red-600 text-white shadow-sm font-semibold'
-                      : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100'
+                      : 'text-neutral-400 hover:text-white hover:bg-white/5'
                   }`}
                 >
                   <span>{lvl}</span>
@@ -527,8 +527,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               aria-expanded={showFilters}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
                 showFilters || activeFilterCount > 0
-                  ? 'bg-neutral-900 text-white border-neutral-900'
-                  : 'text-neutral-700 border-neutral-300 hover:border-neutral-500'
+                  ? 'bg-white/10 text-white border-white/10'
+                  : 'text-neutral-300 border-white/10 hover:border-white/30'
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
@@ -541,11 +541,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             </button>
 
             {/* View toggle */}
-            <div className="flex items-center bg-neutral-100 p-0.5 rounded-lg border border-neutral-200">
+            <div className="flex items-center bg-white/10 p-0.5 rounded-lg border border-white/10">
               <button
                 onClick={() => setViewMode('WEEK')}
                 className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'WEEK' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500 hover:text-neutral-900'
+                  viewMode === 'WEEK' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
                 title="Vue Semaine"
               >
@@ -554,7 +554,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               <button
                 onClick={() => setViewMode('LIST')}
                 className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'LIST' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500 hover:text-neutral-900'
+                  viewMode === 'LIST' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
                 title="Vue Liste"
               >
@@ -566,7 +566,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
         {/* Single search: keywords (instant) or natural language (explicit AI submit) */}
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
-          <div className="flex bg-neutral-100 p-0.5 rounded-lg border border-neutral-200 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
+          <div className="flex bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
             {(['keywords', 'ai'] as const).map((mode) => (
               <button
                 key={mode}
@@ -577,7 +577,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   setNlNotice(null);
                 }}
                 className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
-                  searchMode === mode ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500 hover:text-neutral-900'
+                  searchMode === mode ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
                 {mode === 'keywords' ? 'Mots-clés' : 'IA'}
@@ -602,7 +602,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   : 'Question : ex. cours reportés de B1 la semaine prochaine…'
               }
               aria-label={searchMode === 'keywords' ? 'Recherche par mots-clés' : 'Recherche en langage naturel'}
-              className="w-full bg-white text-neutral-900 border border-neutral-300 rounded-lg pl-8 pr-8 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-400"
+              className="w-full bg-black/60 text-neutral-100 border border-white/10 rounded-lg pl-8 pr-8 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-400"
             />
             {(searchQuery.trim() || nlQuery.trim()) && (
               <button
@@ -611,7 +611,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   setNlQuery('');
                   setNlNotice(null);
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
                 aria-label="Effacer la recherche"
               >
                 <X className="w-3.5 h-3.5" />
@@ -622,19 +622,19 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             <button
               onClick={handleNlSearch}
               disabled={nlLoading || !nlQuery.trim()}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white transition cursor-pointer shrink-0"
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-white/10 border border-white/10 hover:bg-white/15 disabled:opacity-50 text-white transition cursor-pointer shrink-0"
             >
               {nlLoading ? 'Interprétation…' : 'Interpréter'}
             </button>
           )}
         </div>
         {nlNotice && (
-          <p className="mt-2 text-[11px] text-neutral-500">{nlNotice}</p>
+          <p className="mt-2 text-[11px] text-neutral-400">{nlNotice}</p>
         )}
         {searchMode === 'keywords' && searchQuery.trim() && filteredSlots.length > 0 && (
-          <p className="mt-2 text-[11px] text-neutral-500 tabular-nums">
+          <p className="mt-2 text-[11px] text-neutral-400 tabular-nums">
             {filteredSlots.length} résultat{filteredSlots.length > 1 ? 's' : ''} —{' '}
-            <button onClick={() => handleJumpToLesson(filteredSlots[0])} className="font-bold text-red-700 hover:underline cursor-pointer">
+            <button onClick={() => handleJumpToLesson(filteredSlots[0])} className="font-bold text-red-300 hover:underline cursor-pointer">
               aller au premier
             </button>
           </p>
@@ -642,13 +642,13 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
         {/* Collapsible filter panel (group, teacher, dates, changed) */}
         {showFilters && (
-          <div className="mt-3 p-3 bg-neutral-50 rounded-xl border border-neutral-200 flex flex-wrap items-center gap-2">
+          <div className="mt-3 p-3 bg-white/5 rounded-xl border border-white/10 flex flex-wrap items-center gap-2">
             {availableGroups.length > 0 && (
               <select
                 value={selectedGroup}
                 onChange={(e) => setSelectedGroup(e.target.value)}
                 aria-label="Filtrer par groupe"
-                className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+                className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
               >
                 <option value="ALL">Tous les groupes ({availableGroups.length})</option>
                 {availableGroups.map((grp) => (
@@ -664,7 +664,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 value={selectedTeacher}
                 onChange={(e) => setSelectedTeacher(e.target.value)}
                 aria-label="Filtrer par enseignant"
-                className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[170px]"
+                className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[170px]"
               >
                 <option value="ALL">Tous les enseignants</option>
                 {availableTeachers.map((name) => (
@@ -681,7 +681,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               onChange={(e) => setDateFrom(e.target.value)}
               aria-label="Date de début"
               title="Date de début"
-              className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+              className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 [color-scheme:dark]"
             />
             <input
               type="date"
@@ -689,7 +689,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               onChange={(e) => setDateTo(e.target.value)}
               aria-label="Date de fin"
               title="Date de fin"
-              className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+              className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 [color-scheme:dark]"
             />
 
             <button
@@ -699,7 +699,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
                 changedOnly
                   ? 'bg-amber-500 text-white border-amber-500'
-                  : 'text-neutral-600 border-neutral-300 hover:border-neutral-500'
+                  : 'text-neutral-300 border-white/10 hover:border-white/30'
               }`}
             >
               Modifiées
@@ -708,7 +708,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             {hasActiveFilters && (
               <button
                 onClick={clearAllFilters}
-                className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60 transition cursor-pointer"
+                className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
               >
                 Tout effacer
               </button>
@@ -720,16 +720,16 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       {/* Main Content Area */}
       <PageSection>
       {filteredSlots.length === 0 ? (
-        <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center shadow-xs">
+        <div className="bg-[#0B0B0D] border border-white/10 rounded-2xl p-12 text-center shadow-xs">
           <Calendar className="w-10 h-10 text-neutral-300 mx-auto mb-3" />
-          <h3 className="text-sm font-semibold text-neutral-800">Aucun planning trouvé</h3>
-          <p className="text-xs text-neutral-500 max-w-sm mx-auto mt-1 mb-5">
+          <h3 className="text-sm font-semibold text-neutral-100">Aucun planning trouvé</h3>
+          <p className="text-xs text-neutral-400 max-w-sm mx-auto mt-1 mb-5">
             {selectedLevel !== 'ALL'
               ? `Aucune leçon enregistrée pour le niveau ${selectedLevel} dans cette session.`
               : 'Aucun emploi du temps n\'a encore été importé pour cette session.'}
           </p>
           {otherSessionLevelCount > 0 && (
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 max-w-sm mx-auto mb-5">
+            <p className="text-[11px] text-amber-200 bg-amber-500/15 border border-amber-500/30 rounded-lg px-3 py-2 max-w-sm mx-auto mb-5">
               {otherSessionLevelCount} séance{otherSessionLevelCount > 1 ? 's' : ''} {selectedLevel} existe
               {otherSessionLevelCount > 1 ? 'nt' : ''} dans une autre session — vérifiez la session active
               ou réimportez le planning dans cette session.
@@ -743,7 +743,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               resetFileState();
               setIsImportModalOpen(true);
             }}
-            className="px-4 py-2 bg-neutral-900 text-white hover:bg-neutral-800 text-xs font-semibold rounded-xl inline-flex items-center gap-2"
+            className="px-4 py-2 bg-white/10 border border-white/10 text-white hover:bg-white/15 text-xs font-semibold rounded-xl inline-flex items-center gap-2"
           >
             <Upload className="w-4 h-4" />
             <span>Importer le planning {selectedLevel !== 'ALL' ? selectedLevel : 'A1/A2/B1/B2'}</span>
@@ -751,21 +751,21 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
         </div>
       ) : viewMode === 'WEEK' ? (
         /* Dynamic week calendar — lessons keyed by exact persisted date */
-        <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
+        <div className="bg-[#0B0B0D] rounded-2xl border border-white/10 overflow-hidden shadow-2xs">
           {/* Week navigation */}
-          <div className="px-4 py-3 border-b border-neutral-100 flex items-center justify-between gap-2">
+          <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
             <button
               onClick={() => setWeekAnchor((a) => addDaysISO(a, -7))}
-              className="p-2 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition cursor-pointer"
+              className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
               aria-label="Semaine précédente"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <div className="text-center min-w-0">
-              <p className="text-xs font-bold text-neutral-900 tabular-nums">
+              <p className="text-xs font-bold text-white tabular-nums">
                 {weekRangeLabel(weekDays, lang)}
               </p>
-              <p className="text-[11px] text-neutral-500 tabular-nums">
+              <p className="text-[11px] text-neutral-400 tabular-nums">
                 {weekLessonCount} séance{weekLessonCount > 1 ? 's' : ''} affichée{weekLessonCount > 1 ? 's' : ''}
                 {weekLessonCount === 0 && filteredSlots.length > 0 && (
                   <> — {filteredSlots.length} hors de cette semaine, naviguez avec ‹ ›</>
@@ -779,13 +779,13 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     clampAnchorToSession(todayISO, activeSession?.startDate || '', activeSession?.endDate || '')
                   )
                 }
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-neutral-700 hover:bg-neutral-100 border border-neutral-200 transition cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-neutral-300 hover:bg-white/5 border border-white/10 transition cursor-pointer whitespace-nowrap"
               >
                 Aujourd'hui
               </button>
               <button
                 onClick={() => setWeekAnchor((a) => addDaysISO(a, 7))}
-                className="p-2 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition cursor-pointer"
+                className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
                 aria-label="Semaine suivante"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -795,7 +795,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
           {/* Desktop: seven weekday columns with deliberate horizontal scroll */}
           <div className="hidden lg:block overflow-x-auto">
-            <div className="grid grid-cols-7 gap-px bg-neutral-200/70 min-w-[980px]">
+            <div className="grid grid-cols-7 gap-px bg-white/10 min-w-[980px]">
               {weekDays.map((iso) => {
                 const label = formatDayLabel(iso, lang);
                 const daySlots = [...(lessonsByDay.get(iso) || [])].sort((a, b) =>
@@ -803,12 +803,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 );
                 const isToday = iso === todayISO;
                 return (
-                  <div key={iso} className="bg-white flex flex-col min-h-[220px]">
-                    <div className={`px-3 py-2.5 border-b text-center ${isToday ? 'bg-red-600 text-white border-red-600' : 'bg-neutral-50 border-neutral-200/70'}`}>
-                      <p className={`text-[10px] font-bold uppercase tracking-wide ${isToday ? 'text-red-100' : 'text-neutral-500'}`}>
+                  <div key={iso} className="bg-[#0B0B0D] flex flex-col min-h-[220px]">
+                    <div className={`px-3 py-2.5 border-b text-center ${isToday ? 'bg-red-600 text-white border-red-600' : 'bg-white/5 border-white/10'}`}>
+                      <p className={`text-[10px] font-bold uppercase tracking-wide ${isToday ? 'text-red-100' : 'text-neutral-400'}`}>
                         {label.weekday}
                       </p>
-                      <p className={`text-base font-extrabold tabular-nums leading-tight ${isToday ? 'text-white' : 'text-neutral-900'}`}>
+                      <p className={`text-base font-extrabold tabular-nums leading-tight ${isToday ? 'text-white' : 'text-white'}`}>
                         {label.dayNum} <span className={`text-[10px] font-semibold ${isToday ? 'text-red-100' : 'text-neutral-400'}`}>{label.month}</span>
                       </p>
                     </div>
@@ -819,33 +819,33 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                         daySlots.map((slot) => (
                           <div
                             key={slot.id}
-                            className={`p-2 rounded-lg border bg-neutral-50/70 hover:bg-neutral-50 transition space-y-1 text-[11px] ${
+                            className={`p-2 rounded-lg border bg-white/5 hover:bg-white/10 transition space-y-1 text-[11px] ${
                               highlightId === slot.id
                                 ? 'border-red-500 ring-1 ring-red-500/40'
-                                : 'border-neutral-200/80'
+                                : 'border-white/10'
                             }`}
                           >
-                            <p className="font-bold text-neutral-900 tabular-nums font-mono">
+                            <p className="font-bold text-white tabular-nums font-mono">
                               {slot.startTime} - {slot.endTime}
                             </p>
-                            <p className="font-semibold text-neutral-800 leading-snug">
+                            <p className="font-semibold text-neutral-100 leading-snug">
                               {slot.groupName}{' '}
-                              <span className="font-mono text-[10px] font-bold px-1 py-px rounded bg-neutral-200 text-neutral-700">
+                              <span className="font-mono text-[10px] font-bold px-1 py-px rounded bg-white/10 text-neutral-300">
                                 {slot.level}
                               </span>
                               {slot.manualEdit && (
-                                <span className="ml-1 text-[9px] font-bold px-1 py-px rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                <span className="ml-1 text-[9px] font-bold px-1 py-px rounded bg-amber-500/15 text-amber-200 border border-amber-500/30">
                                   Modifié
                                 </span>
                               )}
                             </p>
                             {slot.lessonTitle && (
-                              <p className="text-neutral-600 line-clamp-2 leading-snug">{slot.lessonTitle}</p>
+                              <p className="text-neutral-400 line-clamp-2 leading-snug">{slot.lessonTitle}</p>
                             )}
-                            <p className="text-neutral-500 truncate">{slot.teacherName || 'Enseignant non assigné'}</p>
+                            <p className="text-neutral-400 truncate">{slot.teacherName || 'Enseignant non assigné'}</p>
                             <button
                               onClick={() => setEditingLesson(slot)}
-                              className="text-[10px] font-bold text-neutral-500 hover:text-red-700 underline underline-offset-2 cursor-pointer"
+                              className="text-[10px] font-bold text-neutral-400 hover:text-red-300 underline underline-offset-2 cursor-pointer"
                             >
                               Modifier
                             </button>
@@ -861,7 +861,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
           {/* Mobile/PWA: compact day strip + selected-day lessons */}
           <div className="lg:hidden">
-            <div className="grid grid-cols-7 gap-1 p-2 border-b border-neutral-100" role="tablist" aria-label="Jours de la semaine">
+            <div className="grid grid-cols-7 gap-1 p-2 border-b border-white/10" role="tablist" aria-label="Jours de la semaine">
               {weekDays.map((iso) => {
                 const label = formatDayLabel(iso, lang);
                 const count = lessonsByDay.get(iso)?.length || 0;
@@ -874,7 +874,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     aria-selected={selected}
                     onClick={() => setMobileDay(iso)}
                     className={`flex flex-col items-center py-1.5 rounded-lg min-h-[48px] transition cursor-pointer ${
-                      selected ? 'bg-neutral-900 text-white' : 'hover:bg-neutral-100 text-neutral-700'
+                      selected ? 'bg-white text-black' : 'hover:bg-white/5 text-neutral-300'
                     }`}
                   >
                     <span className={`text-[9px] font-bold uppercase ${selected ? 'text-neutral-300' : 'text-neutral-400'}`}>
@@ -893,11 +893,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               })}
             </div>
             <div className="p-3 space-y-2">
-              {(lessonsByDay.get(effectiveMobileDay) || []).length === 0 ? (
+                {(lessonsByDay.get(effectiveMobileDay) || []).length === 0 ? (
                 <div className="py-10 text-center">
                   <Calendar className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
-                  <p className="text-xs font-semibold text-neutral-700">Aucun cours ce jour</p>
-                  <p className="text-[11px] text-neutral-500 tabular-nums">{effectiveMobileDay}</p>
+                  <p className="text-xs font-semibold text-neutral-300">Aucun cours ce jour</p>
+                  <p className="text-[11px] text-neutral-400 tabular-nums">{effectiveMobileDay}</p>
                 </div>
               ) : (
                 [...(lessonsByDay.get(effectiveMobileDay) || [])]
@@ -905,33 +905,33 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   .map((slot) => (
                     <div
                       key={slot.id}
-                      className={`p-3 rounded-xl border bg-neutral-50/70 space-y-1 text-xs ${
+                      className={`p-3 rounded-xl border bg-white/5 space-y-1 text-xs ${
                         highlightId === slot.id
                           ? 'border-red-500 ring-1 ring-red-500/40'
-                          : 'border-neutral-200/80'
+                          : 'border-white/10'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-neutral-900 tabular-nums font-mono">
+                        <span className="font-bold text-white tabular-nums font-mono">
                           {slot.startTime} - {slot.endTime}
                         </span>
                         <span className="flex items-center gap-1">
                           {slot.manualEdit && (
-                            <span className="text-[9px] font-bold px-1 py-px rounded bg-amber-100 text-amber-800 border border-amber-200">
+                            <span className="text-[9px] font-bold px-1 py-px rounded bg-amber-500/15 text-amber-200 border border-amber-500/30">
                               Modifié
                             </span>
                           )}
-                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/10 text-neutral-100">
                             {slot.level}
                           </span>
                         </span>
                       </div>
-                      <p className="font-semibold text-neutral-900">{slot.groupName}</p>
-                      {slot.lessonTitle && <p className="text-neutral-600">{slot.lessonTitle}</p>}
-                      <p className="text-[11px] text-neutral-500">{slot.teacherName || 'Enseignant non assigné'}</p>
+                      <p className="font-semibold text-white">{slot.groupName}</p>
+                      {slot.lessonTitle && <p className="text-neutral-400">{slot.lessonTitle}</p>}
+                      <p className="text-[11px] text-neutral-400">{slot.teacherName || 'Enseignant non assigné'}</p>
                       <button
                         onClick={() => setEditingLesson(slot)}
-                        className="text-[11px] font-bold text-neutral-600 hover:text-red-700 underline underline-offset-2 cursor-pointer"
+                        className="text-[11px] font-bold text-neutral-400 hover:text-red-300 underline underline-offset-2 cursor-pointer"
                       >
                         Modifier
                       </button>
@@ -943,11 +943,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
         </div>
       ) : (
         /* Detailed List View (Tabular Precision) */
-        <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-2xs">
+        <div className="bg-[#0B0B0D] border border-white/10 rounded-2xl overflow-hidden shadow-2xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-semibold">
+                <tr className="bg-white/5 border-b border-white/10 text-neutral-400 font-semibold">
                   <th className="py-3 px-4">Date / Jour</th>
                   <th className="py-3 px-4">Horaire</th>
                   <th className="py-3 px-4">Groupe</th>
@@ -958,42 +958,42 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-neutral-100">
+              <tbody className="divide-y divide-white/10">
                 {filteredSlots.map((slot) => (
-                  <tr key={slot.id} className={`hover:bg-neutral-50/60 transition ${highlightId === slot.id ? 'bg-red-50/60' : ''}`}>
-                    <td className="py-3 px-4 font-medium text-neutral-900">
+                  <tr key={slot.id} className={`hover:bg-white/5 transition ${highlightId === slot.id ? 'bg-red-500/15' : ''}`}>
+                    <td className="py-3 px-4 font-medium text-white">
                       <div>{slot.dayName}</div>
                       {slot.date && (
                         <div className="text-[10px] font-mono tabular-nums text-neutral-400">{slot.date}</div>
                       )}
                       {slot.manualEdit && (
-                        <span className="text-[9px] font-bold px-1 py-px rounded bg-amber-100 text-amber-800 border border-amber-200">
+                        <span className="text-[9px] font-bold px-1 py-px rounded bg-amber-500/15 text-amber-200 border border-amber-500/30">
                           Modifié
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-4 tabular-nums font-mono font-medium text-neutral-800">
+                    <td className="py-3 px-4 tabular-nums font-mono font-medium text-neutral-100">
                       {slot.startTime} - {slot.endTime}
                     </td>
-                    <td className="py-3 px-4 font-semibold text-neutral-900">{slot.groupName}</td>
+                    <td className="py-3 px-4 font-semibold text-white">{slot.groupName}</td>
                     <td className="py-3 px-4">
-                      <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-800 font-mono text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded bg-white/10 text-neutral-100 font-mono text-[10px] font-bold">
                         {slot.level}
                       </span>
                     </td>
-                    <td className="py-3 px-4 text-neutral-700 max-w-xs">{slot.lessonTitle || 'Cours régulier'}</td>
-                    <td className="py-3 px-4 text-neutral-500">{slot.category || 'Lesson'}</td>
-                    <td className="py-3 px-4 text-neutral-600">{slot.teacherName || '—'}</td>
+                    <td className="py-3 px-4 text-neutral-300 max-w-xs">{slot.lessonTitle || 'Cours régulier'}</td>
+                    <td className="py-3 px-4 text-neutral-400">{slot.category || 'Lesson'}</td>
+                    <td className="py-3 px-4 text-neutral-400">{slot.teacherName || '—'}</td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <button
                         onClick={() => setEditingLesson(slot)}
-                        className="text-[11px] font-bold text-neutral-600 hover:text-red-700 underline underline-offset-2 cursor-pointer mr-3"
+                        className="text-[11px] font-bold text-neutral-400 hover:text-red-300 underline underline-offset-2 cursor-pointer mr-3"
                       >
                         Modifier
                       </button>
                       <button
                         onClick={() => handleJumpToLesson(slot)}
-                        className="text-[11px] font-bold text-neutral-600 hover:text-red-700 underline underline-offset-2 cursor-pointer"
+                        className="text-[11px] font-bold text-neutral-400 hover:text-red-300 underline underline-offset-2 cursor-pointer"
                       >
                         Voir date
                       </button>
@@ -1010,18 +1010,18 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       {/* IMPORT MODAL (Apple Sheet / Overlay Design) */}
       {isImportModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white border border-neutral-200 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 text-neutral-900">
+          <div className="bg-[#0B0B0D] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 text-white">
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-neutral-200">
+            <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div>
-                <h3 className="text-base font-bold text-neutral-900">Importer un Emploi du Temps Officiel</h3>
-                <p className="text-xs text-neutral-500">
+                <h3 className="text-base font-bold text-white">Importer un Emploi du Temps Officiel</h3>
+                <p className="text-xs text-neutral-400">
                   Prise en charge déterministe des fichiers JSON et CSV pour les niveaux A1, A2, B1 et B2.
                 </p>
               </div>
               <button
                 onClick={() => setIsImportModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 p-1 rounded-lg"
+                className="text-neutral-400 hover:text-white p-1 rounded-lg"
               >
                 ✕
               </button>
@@ -1032,7 +1032,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               {/* Level & Session Selection */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
                     Niveau scolaire ciblé *
                   </label>
                   <div className="grid grid-cols-4 gap-1.5">
@@ -1047,8 +1047,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                         }}
                         className={`py-2 text-xs font-bold rounded-lg border transition ${
                           importTargetLevel === lvl
-                            ? 'bg-neutral-900 text-white border-neutral-900 shadow-xs'
-                            : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:bg-neutral-100'
+                            ? 'bg-white/10 text-white border-white/10 shadow-xs'
+                            : 'bg-white/5 text-neutral-300 border-white/10 hover:bg-white/10'
                         }`}
                       >
                         {lvl}
@@ -1058,7 +1058,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
                     Session d'affectation *
                   </label>
                   <select
@@ -1067,7 +1067,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                       setImportTargetSessionId(e.target.value);
                       resetFileState();
                     }}
-                    className="w-full text-xs p-2.5 rounded-lg border border-neutral-300 font-medium bg-white focus:outline-none focus:ring-1 focus:ring-neutral-900"
+                    className="w-full text-xs p-2.5 rounded-lg border border-white/10 font-medium bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500 [color-scheme:dark]"
                   >
                     {schoolSessions.length > 0 ? (
                       schoolSessions.map((s) => (
@@ -1083,8 +1083,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </div>
 
               {/* Import Mode Radio — replace only when planning exists */}
-              <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200/80">
-                <span className="block text-xs font-semibold text-neutral-800 mb-2">Mode d'intégration :</span>
+              <div className="p-3 bg-white/5 rounded-xl border border-white/10">
+                <span className="block text-xs font-semibold text-neutral-100 mb-2">Mode d'intégration :</span>
                 {hasExistingPlanning ? (
                 <div className="space-y-2 text-xs">
                   <label className="flex items-start gap-2 cursor-pointer">
@@ -1097,10 +1097,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                       className="mt-0.5 text-red-600 focus:ring-red-500"
                     />
                     <div>
-                      <span className="font-semibold text-neutral-900">
+                      <span className="font-semibold text-white">
                         Remplacer l'emploi du temps existant pour {importTargetLevel} ({existingLevelCount} séances)
                       </span>
-                      <p className="text-neutral-500 text-[11px]">
+                      <p className="text-neutral-400 text-[11px]">
                         Supprime les anciennes séances de ce niveau pour cette session et les remplace intégralement.
                       </p>
                     </div>
@@ -1115,22 +1115,22 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                       className="mt-0.5 text-red-600 focus:ring-red-500"
                     />
                     <div>
-                      <span className="font-semibold text-neutral-900">
+                      <span className="font-semibold text-white">
                         Mettre à jour & fusionner (sans doublons)
                       </span>
-                      <p className="text-neutral-500 text-[11px]">
+                      <p className="text-neutral-400 text-[11px]">
                         Conserve les séances existantes et ajoute les nouvelles sans dupliquer le même horaire.
                       </p>
                     </div>
                   </label>
                 </div>
                 ) : (
-                  <p className="text-xs text-neutral-600">
+                  <p className="text-xs text-neutral-400">
                     {t.timetable.importInitialNote.replace('{level}', importTargetLevel)}
                   </p>
                 )}
                 {hasExistingPlanning && effectiveMode === 'REPLACE' && manualEditsInScope > 0 && (
-                  <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                  <p className="text-[11px] font-semibold text-amber-200 bg-amber-500/15 border border-amber-500/30 rounded-lg px-2.5 py-1.5 mt-2">
                     Attention : {manualEditsInScope} leçon(s) modifiée(s) manuellement sera/seront remplacée(s). Choisissez « Fusionner » pour les préserver.
                   </p>
                 )}
@@ -1138,12 +1138,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
               {/* File Dropzone */}
               <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
+                <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
                   Fichier de planning (.json ou .csv) *
                 </label>
                 <div
                   onClick={() => fileInputRef.current?.click()}
-                  className="border-2 border-dashed border-neutral-300 hover:border-neutral-500 rounded-xl p-6 text-center cursor-pointer transition bg-neutral-50/50 hover:bg-neutral-50"
+                  className="border-2 border-dashed border-white/10 hover:border-white/30 rounded-xl p-6 text-center cursor-pointer transition bg-white/5 hover:bg-white/10"
                 >
                   <input
                     ref={fileInputRef}
@@ -1160,8 +1160,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                         <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
                       )}
                       <div className="text-left">
-                        <p className="text-xs font-bold text-neutral-900">{importFile.name}</p>
-                        <p className="text-[11px] text-neutral-500 font-mono">
+                        <p className="text-xs font-bold text-white">{importFile.name}</p>
+                        <p className="text-[11px] text-neutral-400 font-mono">
                           {(importFile.size / 1024).toFixed(1)} Ko · Format {fileFormat?.toUpperCase()}
                         </p>
                       </div>
@@ -1169,7 +1169,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   ) : (
                     <div>
                       <Upload className="w-8 h-8 text-neutral-400 mx-auto mb-2" />
-                      <p className="text-xs font-semibold text-neutral-800">
+                      <p className="text-xs font-semibold text-neutral-100">
                         Cliquez pour sélectionner un fichier .json ou .csv
                       </p>
                       <p className="text-[11px] text-neutral-400 mt-1">
@@ -1182,7 +1182,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
               {/* Validation Results Card */}
               {isProcessingFile && (
-                <div className="p-4 rounded-xl bg-neutral-100 text-center text-xs text-neutral-600 flex items-center justify-center gap-2">
+                <div className="p-4 rounded-xl bg-white/10 text-center text-xs text-neutral-400 flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin" />
                   <span>Validation du planning en cours...</span>
                 </div>
@@ -1192,26 +1192,26 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 <div className="space-y-3 pt-2">
                   {/* Summary Metric Chips */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-                    <div className="p-2.5 rounded-xl bg-neutral-100 border border-neutral-200">
-                      <span className="text-[10px] text-neutral-500 block uppercase font-bold">Groupes</span>
-                      <span className="text-base font-bold text-neutral-900 tabular-nums">
+                    <div className="p-2.5 rounded-xl bg-white/10 border border-white/10">
+                      <span className="text-[10px] text-neutral-400 block uppercase font-bold">Groupes</span>
+                      <span className="text-base font-bold text-white tabular-nums">
                         {validationResult.groupsCount}
                       </span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-neutral-100 border border-neutral-200">
-                      <span className="text-[10px] text-neutral-500 block uppercase font-bold">Séances</span>
-                      <span className="text-base font-bold text-neutral-900 tabular-nums">
+                    <div className="p-2.5 rounded-xl bg-white/10 border border-white/10">
+                      <span className="text-[10px] text-neutral-400 block uppercase font-bold">Séances</span>
+                      <span className="text-base font-bold text-white tabular-nums">
                         {validationResult.lessonsCount}
                       </span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
-                      <span className="text-[10px] text-emerald-600 block uppercase font-bold">Valides</span>
+                    <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200">
+                      <span className="text-[10px] text-emerald-300 block uppercase font-bold">Valides</span>
                       <span className="text-base font-bold tabular-nums">
                         {validationResult.validRecordsCount}
                       </span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
-                      <span className="text-[10px] text-amber-600 block uppercase font-bold">Alertes</span>
+                    <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200">
+                      <span className="text-[10px] text-amber-300 block uppercase font-bold">Alertes</span>
                       <span className="text-base font-bold tabular-nums">
                         {validationResult.warningsCount}
                       </span>
@@ -1220,12 +1220,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
                   {/* Errors Notice */}
                   {validationResult.errors.length > 0 && (
-                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-1">
-                      <div className="flex items-center gap-1.5 text-red-800 font-bold text-xs">
+                    <div className="p-3 bg-red-500/15 border border-red-500/30 rounded-xl space-y-1">
+                      <div className="flex items-center gap-1.5 text-red-200 font-bold text-xs">
                         <XCircle className="w-4 h-4 text-red-600 shrink-0" />
                         <span>Erreurs bloquantes détectées ({validationResult.errors.length})</span>
                       </div>
-                      <ul className="text-[11px] text-red-700 list-disc list-inside space-y-0.5">
+                      <ul className="text-[11px] text-red-300 list-disc list-inside space-y-0.5">
                         {validationResult.errors.map((err, i) => (
                           <li key={i}>{err.message}</li>
                         ))}
@@ -1235,12 +1235,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
                   {/* Warnings Notice */}
                   {validationResult.warnings.length > 0 && (
-                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-1">
-                      <div className="flex items-center gap-1.5 text-amber-800 font-bold text-xs">
+                    <div className="p-3 bg-amber-500/15 border border-amber-500/30 rounded-xl space-y-1">
+                      <div className="flex items-center gap-1.5 text-amber-200 font-bold text-xs">
                         <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                         <span>Avertissements de validation ({validationResult.warnings.length})</span>
                       </div>
-                      <ul className="text-[11px] text-amber-700 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto">
+                      <ul className="text-[11px] text-amber-300 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto">
                         {validationResult.warnings.map((warn, i) => (
                           <li key={i}>{warn.message}</li>
                         ))}
@@ -1250,9 +1250,9 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
                   {/* Preview Table */}
                   {validationResult.parsedLessons.length > 0 && (
-                    <div className="border border-neutral-200 rounded-xl overflow-hidden max-h-40 overflow-y-auto">
+                    <div className="border border-white/10 rounded-xl overflow-hidden max-h-40 overflow-y-auto">
                       <table className="w-full text-left text-[11px]">
-                        <thead className="bg-neutral-100 sticky top-0 font-semibold text-neutral-700">
+                        <thead className="bg-white/5 sticky top-0 font-semibold text-neutral-300">
                           <tr>
                             <th className="p-2">Date</th>
                             <th className="p-2">Horaire</th>
@@ -1261,20 +1261,20 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                             <th className="p-2">Enseignant</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-neutral-100">
+                        <tbody className="divide-y divide-white/10">
                           {validationResult.parsedLessons.slice(0, 10).map((lesson, idx) => (
-                            <tr key={idx} className="hover:bg-neutral-50">
+                            <tr key={idx} className="hover:bg-white/5">
                               <td className="p-2 font-mono tabular-nums">{lesson.date}</td>
                               <td className="p-2 font-mono tabular-nums">{lesson.startTime}</td>
-                              <td className="p-2 font-semibold text-neutral-900">{lesson.groupName}</td>
+                              <td className="p-2 font-semibold text-white">{lesson.groupName}</td>
                               <td className="p-2 truncate max-w-xs">{lesson.lessonTitle}</td>
-                              <td className="p-2 text-neutral-500">{lesson.teacherName}</td>
+                              <td className="p-2 text-neutral-400">{lesson.teacherName}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                       {validationResult.parsedLessons.length > 10 && (
-                        <div className="p-1.5 text-center bg-neutral-50 text-[10px] text-neutral-500 font-medium border-t border-neutral-200">
+                        <div className="p-1.5 text-center bg-white/5 text-[10px] text-neutral-400 font-medium border-t border-white/10">
                           + {validationResult.parsedLessons.length - 10} autres séances prêtes à être importées
                         </div>
                       )}
@@ -1285,11 +1285,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             </div>
 
             {/* Modal Actions */}
-            <div className="mt-6 pt-4 border-t border-neutral-200 flex items-center justify-end gap-3">
+            <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setIsImportModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-neutral-600 hover:text-neutral-800 rounded-xl"
+                className="px-4 py-2 text-xs font-semibold text-neutral-400 hover:text-white rounded-xl"
               >
                 Annuler
               </button>
@@ -1300,7 +1300,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 className={`px-5 py-2 text-xs font-semibold rounded-xl text-white transition flex items-center gap-2 ${
                   validationResult && validationResult.valid
                     ? 'bg-red-600 hover:bg-red-500 shadow-sm cursor-pointer'
-                    : 'bg-neutral-300 cursor-not-allowed text-neutral-500'
+                    : 'bg-white/10 cursor-not-allowed text-neutral-400'
                 }`}
               >
                 <CheckCircle2 className="w-4 h-4" />

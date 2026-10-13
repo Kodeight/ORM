@@ -54,16 +54,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Title */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-base font-bold text-neutral-900">
+          <h2 className="text-base font-bold text-white">
             {t.settings.title}
           </h2>
-          <p className="text-xs text-neutral-500">
+          <p className="text-xs text-neutral-400">
             {t.settings.subtitle}
           </p>
         </div>
 
         {saveSuccess && (
-          <span className="text-xs font-bold text-emerald-600 flex items-center gap-1.5 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200">
+          <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5 bg-emerald-500/15 px-3 py-1.5 rounded-lg border border-emerald-500/30">
             <CheckCircle2 className="w-4 h-4" />
             <span>Paramètres enregistrés</span>
           </span>
@@ -71,14 +71,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* SECTION 1: DEDICATED LANGUAGE PREFERENCE (RULE 5) */}
-      <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs space-y-4">
-        <div className="flex items-center gap-2.5 pb-3 border-b border-neutral-100">
+      <div className="bg-[#0B0B0D] rounded-xl border border-white/10 p-5 shadow-2xs space-y-4">
+        <div className="flex items-center gap-2.5 pb-3 border-b border-white/10">
           <Globe className="w-4 h-4 text-red-600" />
           <div>
-            <h3 className="text-sm font-bold text-neutral-900">
+            <h3 className="text-sm font-bold text-white">
               {t.settings.langSectionTitle || 'Langue de l’interface'}
             </h3>
-            <p className="text-xs text-neutral-500">
+            <p className="text-xs text-neutral-400">
               {t.settings.langSectionDesc || 'Choisissez votre langue de travail pour l’ensemble de la plateforme.'}
             </p>
           </div>
@@ -90,16 +90,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => setLanguage('fr')}
             className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
               language === 'fr'
-                ? 'border-red-600 bg-red-50/40 ring-1 ring-red-600/30'
-                : 'border-neutral-200 hover:border-neutral-300 bg-white'
+                ? 'border-red-600 bg-red-500/15 ring-1 ring-red-600/30'
+                : 'border-white/10 hover:border-white/25 bg-[#0B0B0D]'
             }`}
           >
             <div className="flex items-center gap-3">
               <div>
-                <p className="text-xs font-bold text-neutral-900">
+                <p className="text-xs font-bold text-white">
                   {t.settings.frenchLabel || 'Français (Par défaut)'}
                 </p>
-                <p className="text-[11px] text-neutral-500">
+                <p className="text-[11px] text-neutral-400">
                   Français académique · Fuseau Europe/Paris
                 </p>
               </div>
@@ -114,16 +114,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => setLanguage('en')}
             className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
               language === 'en'
-                ? 'border-red-600 bg-red-50/40 ring-1 ring-red-600/30'
-                : 'border-neutral-200 hover:border-neutral-300 bg-white'
+                ? 'border-red-600 bg-red-500/15 ring-1 ring-red-600/30'
+                : 'border-white/10 hover:border-white/25 bg-[#0B0B0D]'
             }`}
           >
             <div className="flex items-center gap-3">
               <div>
-                <p className="text-xs font-bold text-neutral-900">
+                <p className="text-xs font-bold text-white">
                   {t.settings.englishLabel || 'English (Anglais)'}
                 </p>
-                <p className="text-[11px] text-neutral-500">
+                <p className="text-[11px] text-neutral-400">
                   International English workspace
                 </p>
               </div>
@@ -136,55 +136,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* SECTION 2: ADMINISTRATOR PROFILE & SECURITY (RULE 3 & 4) */}
-      <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs space-y-4">
-        <div className="flex items-center gap-2.5 pb-3 border-b border-neutral-100">
-          <UserCheck className="w-4 h-4 text-emerald-600" />
+      <div className="bg-[#0B0B0D] rounded-xl border border-white/10 p-5 shadow-2xs space-y-4">
+        <div className="flex items-center gap-2.5 pb-3 border-b border-white/10">
+          <UserCheck className="w-4 h-4 text-emerald-300" />
           <div>
-            <h3 className="text-sm font-bold text-neutral-900">
+            <h3 className="text-sm font-bold text-white">
               Profil Administrateur Authentifié
             </h3>
-            <p className="text-xs text-neutral-500">
+            <p className="text-xs text-neutral-400">
               Identité vérifiée par le serveur d’authentification ODAK
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-          <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200/80">
-            <span className="text-neutral-500 text-[11px] block">Nom affiché</span>
-            <span className="font-bold text-neutral-900 mt-0.5 block text-sm">
+          <div className="p-3 bg-white/5 rounded-lg border border-white/10">
+            <span className="text-neutral-400 text-[11px] block">Nom affiché</span>
+            <span className="font-bold text-white mt-0.5 block text-sm">
               {currentUser?.name || 'ODAK Pedago'}
             </span>
           </div>
 
-          <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200/80">
-            <span className="text-neutral-500 text-[11px] block">Adresse e-mail</span>
-            <span className="font-mono text-neutral-900 mt-0.5 block text-xs truncate">
+          <div className="p-3 bg-white/5 rounded-lg border border-white/10">
+            <span className="text-neutral-400 text-[11px] block">Adresse e-mail</span>
+            <span className="font-mono text-white mt-0.5 block text-xs truncate">
               {currentUser?.email || 'odak.pedago.assistance@gmail.com'}
             </span>
           </div>
 
-          <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200/80">
-            <span className="text-neutral-500 text-[11px] block">Rôle & Session</span>
+          <div className="p-3 bg-white/5 rounded-lg border border-white/10">
+            <span className="text-neutral-400 text-[11px] block">Rôle & Session</span>
             <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="font-bold text-emerald-700">
+              <span className="font-bold text-emerald-300">
                 {currentUser?.role || 'Administrateur'}
               </span>
-              <span className="text-[10px] text-neutral-500 font-mono">(HttpOnly)</span>
+              <span className="text-[10px] text-neutral-400 font-mono">(HttpOnly)</span>
             </div>
           </div>
         </div>
       </div>
 
       {/* SECTION 3: DEVELOPMENT FIXTURES & DATA CLEAR (RULE 2) */}
-      <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs space-y-3">
-        <div className="flex items-center gap-2.5 pb-2 border-b border-neutral-100">
+      <div className="bg-[#0B0B0D] rounded-xl border border-white/10 p-5 shadow-2xs space-y-3">
+        <div className="flex items-center gap-2.5 pb-2 border-b border-white/10">
           <AlertTriangle className="w-4 h-4 text-amber-500" />
           <div>
-            <h3 className="text-sm font-bold text-neutral-900">
+            <h3 className="text-sm font-bold text-white">
               {t.settings.devSectionTitle || 'Outils de développement & Fixtures de test'}
             </h3>
-            <p className="text-xs text-neutral-500">
+            <p className="text-xs text-neutral-400">
               {t.settings.devSectionDesc || 'Ces outils permettent de tester le moteur de planification sans charger automatiquement de données en production.'}
             </p>
           </div>
@@ -194,7 +194,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onLoadDevFixture}
-            className="px-3.5 py-2 bg-neutral-900 hover:bg-neutral-800 text-white rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-2"
+            className="px-3.5 py-2 bg-white/10 border border-white/10 text-white hover:bg-white/15 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-2"
           >
             <Download className="w-3.5 h-3.5 text-amber-400" />
             <span>{t.settings.loadFixtureBtn || 'Charger la fixture de test ODAK'}</span>
@@ -203,7 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onClearAllData}
-            className="px-3.5 py-2 bg-white hover:bg-red-50 text-red-600 border border-red-200 hover:border-red-300 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-2"
+            className="px-3.5 py-2 bg-transparent hover:bg-red-500/10 text-red-300 border border-red-500/30 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-2"
           >
             <Trash2 className="w-3.5 h-3.5 text-red-500" />
             <span>{t.settings.clearDataBtn || 'Vider toutes les données (Remise à zéro)'}</span>
@@ -214,14 +214,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Form: Algorithm weights */}
       <form onSubmit={handleSaveAll} className="space-y-6">
         {/* SECTION 4: SCHEDULING RULES CONFIG */}
-        <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs space-y-4">
-          <div className="flex items-center gap-2.5 pb-3 border-b border-neutral-100">
+        <div className="bg-[#0B0B0D] rounded-xl border border-white/10 p-5 shadow-2xs space-y-4">
+          <div className="flex items-center gap-2.5 pb-3 border-b border-white/10">
             <Sliders className="w-4 h-4 text-red-600" />
             <div>
-              <h3 className="text-sm font-bold text-neutral-900">
+              <h3 className="text-sm font-bold text-white">
                 {t.settings.engineWeightsTitle}
               </h3>
-              <p className="text-xs text-neutral-500">
+              <p className="text-xs text-neutral-400">
                 {t.settings.engineWeightsDesc}
               </p>
             </div>
@@ -229,12 +229,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             {/* Same teacher weight */}
-            <div className="space-y-1.5 p-3 rounded-lg border border-neutral-100 bg-neutral-50/50">
+            <div className="space-y-1.5 p-3 rounded-lg border border-white/10 bg-white/5">
               <div className="flex items-center justify-between">
-                <label className="font-bold text-neutral-800">
+                <label className="font-bold text-neutral-100">
                   {t.settings.weightSameTeacher}
                 </label>
-                <span className="font-mono font-bold text-red-600 tabular-nums">
+                <span className="font-mono font-bold text-red-300 tabular-nums">
                   {config.preferSameTeacherWeight} pts
                 </span>
               </div>
@@ -248,18 +248,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 className="w-full accent-red-600 cursor-pointer"
               />
-              <p className="text-[11px] text-neutral-500">
+              <p className="text-[11px] text-neutral-400">
                 {t.settings.weightSameTeacherDesc}
               </p>
             </div>
 
             {/* Usual time match */}
-            <div className="space-y-1.5 p-3 rounded-lg border border-neutral-100 bg-neutral-50/50">
+            <div className="space-y-1.5 p-3 rounded-lg border border-white/10 bg-white/5">
               <div className="flex items-center justify-between">
-                <label className="font-bold text-neutral-800">
+                <label className="font-bold text-neutral-100">
                   {t.settings.weightUsualTime}
                 </label>
-                <span className="font-mono font-bold text-red-600 tabular-nums">
+                <span className="font-mono font-bold text-red-300 tabular-nums">
                   {config.matchUsualTimeWeight} pts
                 </span>
               </div>
@@ -273,18 +273,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 className="w-full accent-red-600 cursor-pointer"
               />
-              <p className="text-[11px] text-neutral-500">
+              <p className="text-[11px] text-neutral-400">
                 {t.settings.weightUsualTimeDesc}
               </p>
             </div>
 
             {/* Proximity / Earliest date */}
-            <div className="space-y-1.5 p-3 rounded-lg border border-neutral-100 bg-neutral-50/50">
+            <div className="space-y-1.5 p-3 rounded-lg border border-white/10 bg-white/5">
               <div className="flex items-center justify-between">
-                <label className="font-bold text-neutral-800">
+                <label className="font-bold text-neutral-100">
                   {t.settings.weightEarliest}
                 </label>
-                <span className="font-mono font-bold text-red-600 tabular-nums">
+                <span className="font-mono font-bold text-red-300 tabular-nums">
                   {config.earliestDateWeight} pts
                 </span>
               </div>
@@ -298,18 +298,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 className="w-full accent-red-600 cursor-pointer"
               />
-              <p className="text-[11px] text-neutral-500">
+              <p className="text-[11px] text-neutral-400">
                 {t.settings.weightEarliestDesc}
               </p>
             </div>
 
             {/* Hard constraint toggle */}
-            <div className="p-3 rounded-lg border border-neutral-100 bg-neutral-50/50 flex items-center justify-between">
+            <div className="p-3 rounded-lg border border-white/10 bg-white/5 flex items-center justify-between">
               <div>
-                <label className="font-bold text-neutral-800 block">
+                <label className="font-bold text-neutral-100 block">
                   {t.settings.weightMandatoryTeacher}
                 </label>
-                <p className="text-[11px] text-neutral-500 mt-0.5">
+                <p className="text-[11px] text-neutral-400 mt-0.5">
                   {t.settings.weightMandatoryTeacherDesc}
                 </p>
               </div>

@@ -288,7 +288,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ];
 
   return (
-    <PageContainer className="odak-stage rounded-2xl border border-white/10 px-4 py-4 sm:px-5 space-y-4 max-w-7xl mx-auto">
+    <PageContainer className="odak-stage min-h-full px-4 py-4 sm:px-5 space-y-4 max-w-7xl mx-auto">
       <div className="odak-stage-glow" aria-hidden="true" />
 
       {/* Load error banner with retry */}
@@ -629,8 +629,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             <div className="grid grid-cols-3 gap-2.5 text-center">
               {[
-                { label: d.aiTileReview, value: intel.needsReviewCount, onClick: () => onNavigate('requests', 'READY_FOR_REVIEW') },
+                // Same source-truthful category as the main card above
+                // (not the status-based intel count) so both agree exactly.
+                { label: d.aiTileReview, value: catCounts.NEEDS_REVIEW, onClick: () => onNavigate('requests', 'NEEDS_REVIEW') },
+                // Incomplete = missing scheduling-required fields (student,
+                // level, missed date) or AI-flagged gaps. Imported rows carry
+                // all three, so zero here is a genuine zero, not a failure.
                 { label: d.aiTileIncomplete, value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
+                // Validated = coordinator-approved persisted assignments
+                // (SLOT_APPROVED → proposedSlotId/confirmedSlotId). Zero
+                // means the approval workflow hasn't been used, not an error.
                 { label: d.aiTileValidated, value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
               ].map((item) => (
                 <button

@@ -513,14 +513,14 @@ export const ImportView: React.FC<ImportViewProps> = ({
       {/* Header & Mode Switcher */}
       <PageSection className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-neutral-900">
+          <h2 className="text-base font-bold text-white">
             Import des Demandes de Rattrapage — {activeSession ? activeSession.name : 'Session active'}
           </h2>
-          <p className="text-xs text-neutral-500">
+          <p className="text-xs text-neutral-400">
             Extraction, déduplication et audit des formulaires d'élèves par session
           </p>
         </div>
-        <div className="flex bg-neutral-200/80 p-1 rounded-xl">
+        <div className="flex bg-white/10 p-1 rounded-xl">
           <button
             onClick={() => {
               setActiveTab('SHEETS');
@@ -530,8 +530,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeTab === 'SHEETS'
-                ? 'bg-white text-neutral-900 shadow-xs'
-                : 'text-neutral-600 hover:text-neutral-900'
+                ? 'bg-white/10 text-white shadow-xs'
+                : 'text-neutral-400 hover:text-white'
             }`}
           >
             Google Sheets
@@ -545,8 +545,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeTab === 'CSV'
-                ? 'bg-white text-neutral-900 shadow-xs'
-                : 'text-neutral-600 hover:text-neutral-900'
+                ? 'bg-white/10 text-white shadow-xs'
+                : 'text-neutral-400 hover:text-white'
             }`}
           >
             Fichier CSV
@@ -556,7 +556,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
       {/* Sync Error Notice */}
       {syncError && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs flex items-start gap-2.5">
+        <div className="p-4 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-start gap-2.5">
           <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p className="font-bold flex flex-wrap items-center gap-2">
@@ -567,7 +567,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 </span>
               )}
             </p>
-            <p className="text-red-700 leading-relaxed">{syncError}</p>
+            <p className="text-red-200 leading-relaxed">{syncError}</p>
           </div>
         </div>
       )}
@@ -575,15 +575,15 @@ export const ImportView: React.FC<ImportViewProps> = ({
       {activeTab === 'SHEETS' ? (
         <PageSection className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left panel: connection config */}
-          <div className="lg:col-span-1 bg-white rounded-2xl p-5 border border-neutral-200 shadow-xs space-y-4">
-            <div className="flex items-center gap-2 pb-3 border-b border-neutral-100">
+          <div className="lg:col-span-1 bg-[#0B0B0D] rounded-2xl p-5 border border-white/10 shadow-xs space-y-4">
+            <div className="flex items-center gap-2 pb-3 border-b border-white/10">
               <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
-              <h3 className="text-sm font-bold text-neutral-900">Source Google Sheets</h3>
+              <h3 className="text-sm font-bold text-white">Source Google Sheets</h3>
             </div>
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-neutral-700 mb-1">
+                <label className="block font-semibold text-neutral-300 mb-1">
                   URL ou ID du Google Sheet ({activeSession?.shortCode || 'SEPT-26'})
                 </label>
                 <input
@@ -591,7 +591,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   value={sheetUrl}
                   onChange={(e) => setSheetUrl(e.target.value)}
                   placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="w-full p-2.5 font-mono text-[11px] border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
+                  className="w-full p-2.5 font-mono text-[11px] border bg-black/60 border-white/10 text-neutral-100 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
                 />
                 {activeSession?.spreadsheetId && (
                   <p className="text-[11px] text-emerald-600 font-medium mt-1">
@@ -601,7 +601,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
               </div>
 
               <div>
-                <label className="block font-semibold text-neutral-700 mb-1">
+                <label className="block font-semibold text-neutral-300 mb-1">
                   Nom de l'onglet (Worksheet)
                 </label>
                 <input
@@ -609,7 +609,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   value={selectedSheetTab}
                   onChange={(e) => setSelectedSheetTab(e.target.value)}
                   placeholder="Form Responses 1"
-                  className="w-full p-2.5 border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
+                  className="w-full p-2.5 border bg-black/60 border-white/10 text-neutral-100 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
                 />
                 {discoveredTabs.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 mt-2">
@@ -622,7 +622,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                         className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
                           selectedSheetTab.trim() === tab
                             ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:border-emerald-500'
+                            : 'bg-white/5 text-neutral-300 border-white/10 hover:border-emerald-500'
                         }`}
                       >
                         {tab}
@@ -638,18 +638,18 @@ export const ImportView: React.FC<ImportViewProps> = ({
               </div>
 
               {/* Effective import source: exactly what will be sent */}
-              <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-600 space-y-1.5">
+              <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-neutral-400 space-y-1.5">
                 <p className="leading-relaxed">
-                  Importera depuis l’onglet <span className="font-bold text-neutral-900">{effectiveWorksheet || '—'}</span>
+                  Importera depuis l’onglet <span className="font-bold text-white">{effectiveWorksheet || '—'}</span>
                   {effectiveSpreadsheetId ? (
-                    <> du tableur <code className="font-mono text-[10px] bg-white px-1 py-px rounded border border-neutral-200">{effectiveSpreadsheetId}</code></>
+                    <> du tableur <code className="font-mono text-[10px] bg-white/10 px-1 py-px rounded border border-white/10">{effectiveSpreadsheetId}</code></>
                   ) : (
-                    <span className="font-semibold text-red-700"> — aucun tableur renseigné</span>
+                    <span className="font-semibold text-red-200"> — aucun tableur renseigné</span>
                   )}
                 </p>
                 {(differsFromSaved || unsavedSessionConfig) && effectiveSpreadsheetId && onUpdateSessionSheets && activeSession && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-amber-800">
+                    <span className="text-amber-200">
                       {differsFromSaved
                         ? 'Différent de la configuration enregistrée de la session.'
                         : 'Configuration de session incomplète.'}
@@ -657,7 +657,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     <button
                       type="button"
                       onClick={handleSaveToSession}
-                      className="px-2 py-1 rounded-lg bg-white border border-neutral-300 text-neutral-800 font-bold hover:border-emerald-500 transition cursor-pointer"
+                      className="px-2 py-1 rounded-lg bg-white/10 border border-white/10 text-white font-bold hover:border-emerald-500 transition cursor-pointer"
                     >
                       Enregistrer dans la session
                     </button>
@@ -683,28 +683,28 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
             {/* Server connection diagnostics */}
             {serverStatus && (
-              <div className="mt-4 pt-4 border-t border-neutral-100 text-[11px] space-y-2 text-neutral-600">
+              <div className="mt-4 pt-4 border-t border-white/10 text-[11px] space-y-2 text-neutral-400">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-800">État du service</span>
+                  <span className="font-semibold text-neutral-100">État du service</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                       serverStatus.connected
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100 text-amber-800'
+                        ? 'bg-emerald-500/15 text-emerald-200'
+                        : 'bg-amber-500/15 text-amber-200'
                     }`}
                   >
                     {serverStatus.connected ? 'Connecté' : 'Configuration requise'}
                   </span>
                 </div>
-                <p className="text-neutral-500 leading-relaxed text-[11px]">{serverStatus.message}</p>
+                <p className="text-neutral-400 leading-relaxed text-[11px]">{serverStatus.message}</p>
                 {(serverStatus.spreadsheetId || serverStatus.spreadsheetTitle) && (
-                  <p className="text-neutral-500 leading-relaxed text-[11px]">
+                  <p className="text-neutral-400 leading-relaxed text-[11px]">
                     Tableur interrogé :{' '}
-                    <span className="font-semibold text-neutral-700">
+                    <span className="font-semibold text-neutral-300">
                       {serverStatus.spreadsheetTitle || 'sans titre'}
                     </span>{' '}
                     {serverStatus.spreadsheetId && (
-                      <code className="font-mono text-[10px] bg-neutral-100 px-1 py-px rounded">
+                      <code className="font-mono text-[10px] bg-white/10 px-1 py-px rounded">
                         {serverStatus.spreadsheetId}
                       </code>
                     )}
@@ -718,25 +718,25 @@ export const ImportView: React.FC<ImportViewProps> = ({
           </div>
 
           {/* Right panel: validation preview & categorization */}
-          <div className="lg:col-span-2 bg-white rounded-2xl p-5 border border-neutral-200 shadow-xs space-y-4 flex flex-col justify-between">
+          <div className="lg:col-span-2 bg-[#0B0B0D] rounded-2xl p-5 border border-white/10 shadow-xs space-y-4 flex flex-col justify-between">
             <div>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-neutral-100 gap-2">
-                <h3 className="text-sm font-bold text-neutral-900">Aperçu & Classification des Demandes</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-white/10 gap-2">
+                <h3 className="text-sm font-bold text-white">Aperçu & Classification des Demandes</h3>
                 {importReport && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="px-2 py-0.5 rounded bg-neutral-100 font-semibold text-neutral-700">
+                    <span className="px-2 py-0.5 rounded bg-white/10 font-semibold text-neutral-300">
                       Total : {importReport.totalRead}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-emerald-100 font-semibold text-emerald-800">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 font-semibold text-emerald-200">
                       Nouveaux : {importReport.newCount}
                     </span>
                     {importReport.existingCount > 0 && (
-                      <span className="px-2 py-0.5 rounded bg-blue-100 font-semibold text-blue-800">
+                      <span className="px-2 py-0.5 rounded bg-blue-500/15 font-semibold text-blue-200">
                         Traités : {importReport.existingCount}
                       </span>
                     )}
                     {importReport.flaggedExceptions > 0 && (
-                      <span className="px-2 py-0.5 rounded bg-red-100 font-semibold text-red-800">
+                      <span className="px-2 py-0.5 rounded bg-red-500/15 font-semibold text-red-200">
                         Rejetés : {importReport.flaggedExceptions}
                       </span>
                     )}
@@ -748,10 +748,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <div className="mt-4 space-y-3">
                   {/* Read receipt: proves which tab + headers were retrieved */}
                   {(importReport.sourceSheetTitle || importReport.sourceHeaders.length > 0) && (
-                    <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-600 space-y-1">
+                    <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-neutral-400 space-y-1">
                       {importReport.sourceSheetTitle && (
                         <p>
-                          Onglet lu : <span className="font-bold text-neutral-900">{importReport.sourceSheetTitle}</span>
+                          Onglet lu : <span className="font-bold text-white">{importReport.sourceSheetTitle}</span>
                         </p>
                       )}
                       {importReport.sourceHeaders.length > 0 && (
@@ -763,7 +763,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   )}
                   <div className="overflow-x-auto max-h-96">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-neutral-50 text-neutral-600 font-bold border-b border-neutral-200 sticky top-0">
+                      <thead className="bg-white/5 text-neutral-400 font-bold border-b border-white/10 sticky top-0">
                         <tr>
                           <th className="p-2.5">Ligne</th>
                           <th className="p-2.5">Horodateur</th>
@@ -774,38 +774,38 @@ export const ImportView: React.FC<ImportViewProps> = ({
                           <th className="p-2.5">Action</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-neutral-100">
+                      <tbody className="divide-y divide-white/10">
                         {importReport.rows.map((row) => (
-                          <tr key={row.rowNumber} className="hover:bg-neutral-50/50">
-                            <td className="p-2.5 font-mono text-neutral-500">#{row.rowNumber}</td>
-                            <td className="p-2.5 font-mono text-neutral-500 tabular-nums">
+                          <tr key={row.rowNumber} className="hover:bg-white/5">
+                            <td className="p-2.5 font-mono text-neutral-400">#{row.rowNumber}</td>
+                            <td className="p-2.5 font-mono text-neutral-400 tabular-nums">
                               {row.horodateur || '—'}
                             </td>
-                            <td className="p-2.5 font-bold text-neutral-900">{row.studentName}</td>
+                            <td className="p-2.5 font-bold text-white">{row.studentName}</td>
                             <td className="p-2.5 font-mono">{row.level}</td>
-                            <td className="p-2.5 text-neutral-600 max-w-xs truncate">{row.missedLesson}</td>
+                            <td className="p-2.5 text-neutral-400 max-w-xs truncate">{row.missedLesson}</td>
                             <td className="p-2.5">
                               {row.isTreated ? (
-                                <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-purple-200 bg-purple-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   Traité dans la feuille
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-amber-200 bg-amber-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   À traiter
                                 </span>
                               )}
                             </td>
                             <td className="p-2.5">
                               {row.importCategory === 'NEW' ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-emerald-200 bg-emerald-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   Nouveau
                                 </span>
                               ) : row.importCategory === 'EXISTING' ? (
-                                <span className="inline-flex items-center gap-1 text-blue-700 bg-blue-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-blue-200 bg-blue-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   Existant
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 text-red-700 bg-red-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-red-200 bg-red-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   Incomplet
                                 </span>
                               )}
@@ -819,8 +819,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
               ) : (
                 <div className="py-16 text-center text-neutral-400 space-y-2">
                   <FileSpreadsheet className="w-10 h-10 text-neutral-300 mx-auto" />
-                  <p className="font-semibold text-neutral-700">Aucun aperçu chargé</p>
-                  <p className="text-xs text-neutral-500 max-w-md mx-auto">
+                  <p className="font-semibold text-neutral-300">Aucun aperçu chargé</p>
+                  <p className="text-xs text-neutral-400 max-w-md mx-auto">
                     Cliquez sur "Inspecter & Valider les lignes" pour lire la feuille Google Sheets en direct. Les données réelles seront catégorisées sans altérer le tableur d'origine.
                   </p>
                 </div>
@@ -828,8 +828,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             </div>
 
             {importReport && (
-              <div className="pt-4 border-t border-neutral-100 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <span className="text-xs text-neutral-500">
+              <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <span className="text-xs text-neutral-400">
                   {importReport.rows.filter((r) => r.isValid).length} demandes valides prêtes à être intégrées dans{' '}
                   {activeSession?.name}
                 </span>
@@ -846,15 +846,15 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
             {/* Optional AI analysis — after commit only, never blocks import */}
             {hasCommitted && lastImportedIds.length > 0 && (
-              <div className="pt-4 border-t border-neutral-100 space-y-2">
+              <div className="pt-4 border-t border-white/10 space-y-2">
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <span className="text-xs text-neutral-500">
+                  <span className="text-xs text-neutral-400">
                     Analyse IA {aiReady === false ? '(non configurée côté serveur)' : 'optionnelle'} : résumés, infos manquantes, aide à l’arbitrage interne.
                   </span>
                   <button
                     onClick={handleAnalyzeImported}
                     disabled={isAnalyzing || aiReady === false}
-                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white/10 border border-white/10 text-white hover:bg-white/15 disabled:opacity-50 font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
                   >
                     {isAnalyzing ? (
                       <RefreshCw className="w-4 h-4 animate-spin" />
@@ -865,7 +865,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   </button>
                 </div>
                 {aiResult && (
-                  <p className="text-[11px] font-semibold text-neutral-700 bg-neutral-100 border border-neutral-200 rounded-lg px-2.5 py-2">
+                  <p className="text-[11px] font-semibold text-neutral-300 bg-white/10 border border-white/10 rounded-lg px-2.5 py-2">
                     {aiResult}
                   </p>
                 )}
@@ -875,39 +875,39 @@ export const ImportView: React.FC<ImportViewProps> = ({
         </PageSection>
       ) : (
         /* CSV Upload tab */
-        <PageSection className="bg-white rounded-2xl p-8 border border-neutral-200 text-center space-y-4">
+        <PageSection className="bg-[#0B0B0D] rounded-2xl p-8 border border-white/10 text-center space-y-4">
           <Upload className="w-10 h-10 text-neutral-400 mx-auto" />
-          <h3 className="text-sm font-bold text-neutral-900">Import direct de fichier CSV</h3>
-          <p className="text-xs text-neutral-500 max-w-md mx-auto">
+          <h3 className="text-sm font-bold text-white">Import direct de fichier CSV</h3>
+          <p className="text-xs text-neutral-400 max-w-md mx-auto">
             Glissez-déposez ou sélectionnez votre export CSV des réponses du formulaire Google.
           </p>
           <input
             type="file"
             accept=".csv"
             onChange={handleCSVUpload}
-            className="mx-auto block text-xs text-neutral-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-neutral-100 file:text-neutral-700 hover:file:bg-neutral-200 cursor-pointer"
+            className="mx-auto block text-xs text-neutral-400 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-white/10 file:text-neutral-100 hover:file:bg-white/10 cursor-pointer"
           />
         </PageSection>
       )}
 
       {/* Import Observability Log */}
       {importHistory.length > 0 && (
-        <PageSection className="bg-white rounded-2xl p-4 border border-neutral-200 shadow-2xs space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-neutral-800">
-            <History className="w-4 h-4 text-neutral-500" />
+        <PageSection className="bg-[#0B0B0D] rounded-2xl p-4 border border-white/10 shadow-2xs space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-neutral-100">
+            <History className="w-4 h-4 text-neutral-400" />
             <span>Historique des imports de cette session</span>
           </div>
-          <div className="divide-y divide-neutral-100 text-xs">
+          <div className="divide-y divide-white/10 text-xs">
             {importHistory.map((log, idx) => (
-              <div key={idx} className="py-2 flex items-center justify-between text-neutral-600">
+              <div key={idx} className="py-2 flex items-center justify-between text-neutral-400">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-neutral-400">{log.timestamp}</span>
-                  <span className="font-medium text-neutral-800">{log.source}</span>
+                  <span className="font-medium text-neutral-100">{log.source}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
-                  <span className="text-emerald-700">+{log.newCount} nouveaux</span>
+                  <span className="text-emerald-300">+{log.newCount} nouveaux</span>
                   <span>·</span>
-                  <span className="text-neutral-500">{log.existingCount} existants</span>
+                  <span className="text-neutral-400">{log.existingCount} existants</span>
                   {log.rejectedCount > 0 && (
                     <>
                       <span>·</span>

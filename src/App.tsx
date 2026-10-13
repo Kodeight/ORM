@@ -492,7 +492,7 @@ export default function App() {
   // Heights use dvh with vh fallback for dynamic mobile viewports.
   return (
     <div
-      className="flex h-screen bg-neutral-100 text-neutral-900 font-sans overflow-hidden overflow-x-clip"
+      className="flex h-screen bg-[#08080A] text-neutral-100 font-sans overflow-hidden overflow-x-clip"
       style={{ height: '100dvh' }}
     >
       {/* Desktop Dark Sidebar */}
@@ -530,7 +530,7 @@ export default function App() {
             Shared bottom rule (mobile): 56px nav (h-14) + bottom safe-area
             + 16px breathing room, so the last action scrolls fully above
             the fixed navigation. Desktop keeps its own spacing. */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8">
+        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8'}`}>
           <AnimatePresence mode="wait">
             {currentSection === 'dashboard' && (
               <DashboardView

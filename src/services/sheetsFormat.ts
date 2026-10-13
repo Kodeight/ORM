@@ -165,15 +165,23 @@ function classifyCell(rgb: SourceRgb): SourceStatusValue | 'abstain' {
   const r = rgb.red ?? 1;
   const g = rgb.green ?? 1;
   const b = rgb.blue ?? 1;
+  // Yellow: saturated, light, AND dark/ochre Sheets palette variants.
+  // The g>=0.7r guard keeps orange (high red-green gap) out of yellow.
   const isYellow =
     (r > 0.8 && g > 0.8 && b < 0.6) ||
-    (r > 0.9 && g > 0.85 && b >= 0.6 && b < 0.9);
+    (r > 0.9 && g > 0.85 && b >= 0.6 && b < 0.9) ||
+    (r > 0.7 && g > 0.55 && g >= 0.7 * r && r >= g && b < 0.65 && r - b > 0.25);
   if (isYellow) return 'planned_other_day';
-  const isGreen = g > r && g > b && g > 0.6;
+  // Green: saturated, light, and dark Sheets palette greens.
+  const isGreen =
+    (g > r && g > b && g > 0.6) ||
+    (g > 0.35 && g > r && g > b && g - r > 0.1 && g - b > 0.1);
   if (isGreen) return 'planned_today';
+  // Red: saturated, light (salmon), and dark Sheets palette reds.
   const isRed =
     (r > 0.7 && g < 0.5 && b < 0.5) ||
-    (r > 0.85 && g >= 0.5 && g < 0.75 && b >= 0.5 && b < 0.75);
+    (r > 0.85 && g >= 0.5 && g < 0.75 && b >= 0.5 && b < 0.75) ||
+    (r > 0.5 && g < 0.25 && b < 0.25);
   if (isRed) return 'rejected';
   return 'abstain';
 }

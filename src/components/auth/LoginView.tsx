@@ -161,7 +161,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-neutral-950 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden select-none">
+    <div className="min-h-screen bg-[#08080A] text-neutral-100 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden select-none">
       {/* Refined subtle German ambient accents */}
       <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-neutral-900 via-red-600 to-amber-500/80" />
       <div className="absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
@@ -171,7 +171,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         initial="hidden"
         animate="visible"
         variants={animVariants}
-        className="w-full max-w-md bg-neutral-900/95 border border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10 backdrop-blur-md"
+        className="w-full max-w-md bg-[#0B0B0D] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10 backdrop-blur-md"
       >
         {/* Brand Header — shared logo treatment */}
         <div className="flex flex-col items-center text-center mb-6">
@@ -189,7 +189,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         {/* Loading status indicator */}
         {isCheckingStatus ? (
           <div className="py-8 flex flex-col items-center justify-center space-y-3">
-            <div className="w-6 h-6 border-2 border-neutral-700 border-t-red-600 rounded-full animate-spin" />
+            <div className="w-6 h-6 border-2 border-white/20 border-t-red-600 rounded-full animate-spin" />
             <p className="text-xs text-neutral-400">Vérification de la sécurité du serveur...</p>
           </div>
         ) : authStatus?.setupRequired ? (
@@ -209,14 +209,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             </div>
 
             {errorMessage && (
-              <div className="p-3 rounded-lg bg-red-950/80 border border-red-800/80 text-red-200 text-xs flex items-center gap-2">
+              <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
                 <span>{errorMessage}</span>
               </div>
             )}
 
             {setupSuccessMessage && (
-              <div className="p-3 rounded-lg bg-emerald-950/80 border border-emerald-800/80 text-emerald-200 text-xs flex items-center gap-2">
+              <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
                 <span>{setupSuccessMessage}</span>
               </div>
@@ -227,8 +227,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                 <label className="block font-semibold text-neutral-300 mb-1">
                   Administrateur configuré
                 </label>
-                <div className="flex items-center gap-2 p-2.5 bg-neutral-950 border border-neutral-800 rounded-lg text-neutral-400">
-                  <Mail className="w-4 h-4 text-neutral-500" />
+                <div className="flex items-center gap-2 p-2.5 bg-black/60 border border-white/10 rounded-lg text-neutral-400">
+                  <Mail className="w-4 h-4 text-neutral-400" />
                   <span className="font-mono text-[11px] text-white">
                     {authStatus?.adminEmail || 'odak.pedago.assistance@gmail.com'}
                   </span>
@@ -250,7 +250,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     placeholder="••••••••••••"
                     required
                     minLength={8}
-                    className="w-full p-2.5 pl-3 pr-10 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
+                    className="w-full p-2.5 pl-3 pr-10 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
                   />
                   <button
                     type="button"
@@ -274,7 +274,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   placeholder="••••••••••••"
                   required
                   minLength={8}
-                  className="w-full p-2.5 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
+                  className="w-full p-2.5 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
                 />
               </div>
 
@@ -310,7 +310,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             </div>
 
             {errorMessage && (
-              <div className="p-3 rounded-lg bg-red-950/80 border border-red-800/80 text-red-200 text-xs flex items-center gap-2">
+              <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
                 <span>{errorMessage}</span>
               </div>
@@ -322,14 +322,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   Nom d’utilisateur ou e-mail
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Mail className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="Nom d'utilisateur ou e-mail"
                     required
-                    className="w-full p-2.5 pl-9 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
+                    className="w-full p-2.5 pl-9 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
                   />
                 </div>
               </div>
@@ -341,14 +341,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   </label>
                 </div>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••••••"
                     required
-                    className="w-full p-2.5 pl-9 pr-10 bg-neutral-950 border border-neutral-700 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
+                    className="w-full p-2.5 pl-9 pr-10 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
                   />
                   <button
                     type="button"
@@ -382,8 +382,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           </div>
         )}
 
-        <div className="mt-6 pt-4 border-t border-neutral-800 text-center">
-          <p className="text-[11px] text-neutral-500 font-medium">
+        <div className="mt-6 pt-4 border-t border-white/10 text-center">
+          <p className="text-[11px] text-neutral-400 font-medium">
             ODAK Rattrapage Manager (ORM) · Sécurisé · Tous droits réservés
           </p>
         </div>

@@ -210,10 +210,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       {/* Header Bar */}
       <PageSection className="flex items-center justify-between">
         <div>
-          <h2 className="text-base font-bold text-neutral-900">
+          <h2 className="text-base font-bold text-white">
             {t.sessions.headerTitle}
           </h2>
-          <p className="text-xs text-neutral-500">
+          <p className="text-xs text-neutral-400">
             {t.sessions.headerSubtitle}
           </p>
         </div>
@@ -243,13 +243,13 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               key={sess.id}
               className={`rounded-2xl p-5 border transition-all relative flex flex-col justify-between ${
                 isActive
-                  ? 'bg-white border-red-600 shadow-md ring-2 ring-red-600/20'
-                  : 'bg-white border-neutral-200 hover:border-neutral-300'
+                  ? 'bg-[#0B0B0D] border-red-600 shadow-md ring-2 ring-red-600/20'
+                  : 'bg-[#0B0B0D] border-white/10 hover:border-white/25'
               }`}
             >
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-neutral-100 text-neutral-800">
+                  <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-white/10 text-neutral-100">
                     {sess.shortCode}
                   </span>
                   <span
@@ -259,27 +259,27 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   </span>
                 </div>
 
-                <h3 className="text-base font-bold text-neutral-900 mt-2.5">{sess.name}</h3>
-                <p className="text-xs text-neutral-500 mt-0.5 font-mono">ID: {sess.id}</p>
+                <h3 className="text-base font-bold text-white mt-2.5">{sess.name}</h3>
+                <p className="text-xs text-neutral-400 mt-0.5 font-mono">ID: {sess.id}</p>
 
-                <div className="mt-4 pt-3 border-t border-neutral-100 space-y-2 text-xs">
-                  <div className="flex justify-between text-neutral-600">
+                <div className="mt-4 pt-3 border-t border-white/10 space-y-2 text-xs">
+                  <div className="flex justify-between text-neutral-400">
                     <span>{t.sessions.datesRange}</span>
-                    <span className="font-medium text-neutral-800">{sess.startDate} — {sess.endDate}</span>
+                    <span className="font-medium text-neutral-100">{sess.startDate} — {sess.endDate}</span>
                   </div>
-                  <div className="flex justify-between text-neutral-600">
+                  <div className="flex justify-between text-neutral-400">
                     <span>{t.sessions.requestsCount}</span>
-                    <span className="font-bold text-neutral-900 tabular-nums">{reqCount}</span>
+                    <span className="font-bold text-white tabular-nums">{reqCount}</span>
                   </div>
-                  <div className="flex justify-between text-neutral-600">
+                  <div className="flex justify-between text-neutral-400">
                     <span>{t.sessions.slotsConfigured}</span>
-                    <span className="font-bold text-neutral-900 tabular-nums">{slotCount}</span>
+                    <span className="font-bold text-white tabular-nums">{slotCount}</span>
                   </div>
 
                   {/* Google Sheets per-session status indicator */}
-                  <div className="pt-2 mt-2 border-t border-neutral-100 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-neutral-700">
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  <div className="pt-2 mt-2 border-t border-white/10 flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-neutral-300">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
                       <span className="font-semibold">Google Sheets</span>
                     </div>
                     <button
@@ -287,9 +287,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                       className={`text-[11px] font-bold px-2 py-1 rounded border transition cursor-pointer ${
                         sess.spreadsheetId
                           ? sess.connectionStatus === 'CONNECTION_ERROR'
-                            ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                            : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                          : 'bg-neutral-100 text-neutral-700 border-neutral-300 hover:bg-neutral-200'
+                            ? 'bg-amber-500/15 text-amber-200 border-amber-500/30 hover:bg-amber-500/25'
+                            : 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30 hover:bg-emerald-500/25'
+                          : 'bg-white/10 text-neutral-300 border-white/10 hover:bg-white/15'
                       }`}
                     >
                       {sess.spreadsheetId ? (sess.connectionStatus === 'CONNECTION_ERROR' ? 'Erreur connexion' : 'Connecté') : 'Configurer ID'}
@@ -299,9 +299,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               </div>
 
               {/* Action Button */}
-              <div className="mt-5 pt-3 border-t border-neutral-100 flex items-center justify-between">
+              <div className="mt-5 pt-3 border-t border-white/10 flex items-center justify-between">
                 {isActive ? (
-                  <span className="text-xs font-bold text-emerald-600 flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" /> {t.sessions.currentActive}
                   </span>
                 ) : (
@@ -309,7 +309,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                     onClick={() => {
                       onSelectActiveSession(sess.id);
                     }}
-                    className="w-full py-2 px-3 rounded-lg border border-neutral-300 hover:border-red-600 bg-white hover:bg-red-50 text-neutral-800 hover:text-red-700 font-bold text-xs transition cursor-pointer"
+                    className="w-full py-2 px-3 rounded-lg border border-white/10 hover:border-red-600 bg-[#0B0B0D] hover:bg-red-500/15 text-neutral-100 hover:text-red-300 font-bold text-xs transition cursor-pointer"
                   >
                     {t.sessions.setActiveBtn}
                   </button>
@@ -320,10 +320,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
         })}
 
         {sessions.length === 0 && (
-          <div className="col-span-full py-12 text-center text-neutral-400 text-xs bg-white rounded-xl border border-neutral-200 p-8 space-y-2">
+          <div className="col-span-full py-12 text-center text-neutral-400 text-xs bg-[#0B0B0D] rounded-xl border border-white/10 p-8 space-y-2">
             <CalendarDays className="w-8 h-8 text-neutral-300 mx-auto" />
-            <p className="font-semibold text-neutral-700">Aucune session scolaire configurée</p>
-            <p className="text-neutral-500 text-[11px]">
+            <p className="font-semibold text-neutral-300">Aucune session scolaire configurée</p>
+            <p className="text-neutral-400 text-[11px]">
               Créez votre première session (ex: Session Septembre 2026) pour commencer la gestion des rattrapages.
             </p>
             <button
@@ -341,56 +341,56 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       {/* Add Session Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-2xl border border-neutral-200">
-            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-              <h3 className="text-sm font-bold text-neutral-900">{t.sessions.modalTitle}</h3>
+          <div className="w-full max-w-md bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <h3 className="text-sm font-bold text-white">{t.sessions.modalTitle}</h3>
               <button
                 onClick={() => setIsAddModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
+                className="text-neutral-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleCreate} className="mt-4 space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.fullNameLabel}</label>
+                <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.fullNameLabel}</label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ex: Session Janvier 2027"
-                  className="w-full p-2 border border-neutral-300 rounded-lg"
+                  className="w-full p-2 bg-black/60 border border-white/10 rounded-lg text-neutral-100"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.shortCodeLabel}</label>
+                <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.shortCodeLabel}</label>
                 <input
                   type="text"
                   required
                   value={shortCode}
                   onChange={(e) => setShortCode(e.target.value)}
                   placeholder="JAN-27"
-                  className="w-full p-2 border border-neutral-300 rounded-lg uppercase"
+                  className="w-full p-2 bg-black/60 border border-white/10 rounded-lg uppercase text-neutral-100"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.startDate}</label>
+                  <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.startDate}</label>
                   <input
                     type="date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full p-2 border border-neutral-300 rounded-lg"
+                    className="w-full p-2 bg-black/60 border border-white/10 rounded-lg text-neutral-100"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-neutral-700 mb-1">{t.sessions.endDate}</label>
+                  <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.endDate}</label>
                   <input
                     type="date"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="w-full p-2 border border-neutral-300 rounded-lg"
+                    className="w-full p-2 bg-black/60 border border-white/10 rounded-lg text-neutral-100"
                   />
                 </div>
               </div>
@@ -399,7 +399,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
                   disabled={isCreating}
-                  className="px-4 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer disabled:opacity-50"
                 >
                   {t.common.cancel}
                 </button>
@@ -412,7 +412,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 </button>
               </div>
               {createError && (
-                <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">
+                <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-2">
                   {createError}
                 </p>
               )}
@@ -424,29 +424,29 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       {/* Per-Session Google Sheets Configuration Modal */}
       {editingSession && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white rounded-2xl p-6 shadow-2xl border border-neutral-200 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+          <div className="w-full max-w-lg bg-[#0B0B0D] rounded-2xl p-6 shadow-2xl border border-white/10 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
-                <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
-                <h3 className="text-sm font-bold text-neutral-900">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-300" />
+                <h3 className="text-sm font-bold text-white">
                   Configuration Google Sheets — {editingSession.name}
                 </h3>
               </div>
               <button
                 onClick={() => setEditingSession(null)}
-                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
+                className="text-neutral-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="space-y-3 text-xs">
-              <p className="text-neutral-600 leading-relaxed">
+              <p className="text-neutral-400 leading-relaxed">
                 Chaque session scolaire se connecte à son propre Google Spreadsheet ID. Les identifiants du compte de service (Google Service Account) restent partagés en arrière-plan.
               </p>
 
               <div>
-                <label className="block font-semibold text-neutral-700 mb-1">
+                <label className="block font-semibold text-neutral-300 mb-1">
                   Google Spreadsheet ID (ID du tableur)
                 </label>
                 <input
@@ -454,15 +454,15 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   value={spreadsheetIdInput}
                   onChange={(e) => setSpreadsheetIdInput(e.target.value)}
                   placeholder="1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4... ou URL complète Google Sheets"
-                  className="w-full p-2.5 font-mono border border-neutral-300 rounded-lg text-xs"
+                  className="w-full p-2.5 font-mono bg-black/60 border border-white/10 rounded-lg text-xs text-neutral-100"
                 />
                 <p className="text-[11px] text-neutral-400 mt-1">
-                  Extrait de l'URL du Google Sheet entre <code className="bg-neutral-100 px-1 py-0.5 rounded">/d/</code> et <code className="bg-neutral-100 px-1 py-0.5 rounded">/edit</code>.
+                  Extrait de l'URL du Google Sheet entre <code className="bg-white/10 px-1 py-0.5 rounded">/d/</code> et <code className="bg-white/10 px-1 py-0.5 rounded">/edit</code>.
                 </p>
               </div>
 
               <div>
-                <label className="block font-semibold text-neutral-700 mb-1">
+                <label className="block font-semibold text-neutral-300 mb-1">
                   Nom de la feuille / onglet (Worksheet)
                 </label>
                 <div className="flex gap-2">
@@ -474,17 +474,17 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                       setVerifiedTab(null);
                     }}
                     placeholder="Ex: Form Responses 1 ou Réponses au formulaire 1"
-                    className="flex-1 min-w-0 p-2.5 border border-neutral-300 rounded-lg text-xs"
+                    className="flex-1 min-w-0 p-2.5 bg-black/60 border border-white/10 rounded-lg text-xs text-neutral-100"
                   />
                   <button
                     type="button"
                     onClick={handleLoadTabs}
                     disabled={isLoadingTabs || !spreadsheetIdInput.trim()}
                     title="Lister les onglets réels de ce tableur"
-                    className="shrink-0 px-3 py-2 border border-neutral-300 rounded-lg text-neutral-800 hover:bg-neutral-50 font-bold text-xs disabled:opacity-50 cursor-pointer"
+                    className="shrink-0 px-3 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs disabled:opacity-50 cursor-pointer"
                   >
                     {isLoadingTabs ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-600" />
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-400" />
                     ) : (
                       <span>Onglets</span>
                     )}
@@ -493,7 +493,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 {discoveredTabs !== null && (
                   <div className="mt-2">
                     {discoveredTabs.length === 0 ? (
-                      <p className="text-[11px] text-red-700">Aucun onglet trouvé pour cet ID de tableur.</p>
+                      <p className="text-[11px] text-red-300">Aucun onglet trouvé pour cet ID de tableur.</p>
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
                         {discoveredTabs.map((tab) => (
@@ -508,7 +508,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                             className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
                               worksheetNameInput.trim() === tab
                                 ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:border-emerald-500'
+                                : 'bg-white/5 text-neutral-300 border-white/10 hover:border-emerald-500'
                             }`}
                           >
                             {tab}
@@ -519,7 +519,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   </div>
                 )}
                 {worksheetNameInput.trim() && verifiedTab !== worksheetNameInput.trim() && (
-                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                  <p className="text-[11px] text-amber-200 bg-amber-500/15 border border-amber-500/30 rounded-lg px-2.5 py-1.5 mt-2">
                     Onglet non vérifié : chargez les onglets du tableur ou testez la connexion avant d’enregistrer.
                   </p>
                 )}
@@ -529,14 +529,14 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 <div
                   className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
                     testResult.success
-                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                      : 'bg-red-50 text-red-900 border-red-200'
+                      ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30'
+                      : 'bg-red-500/15 text-red-200 border-red-500/30'
                   }`}
                 >
                   {testResult.success ? (
-                    <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <Check className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
                   ) : (
-                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
                   )}
                   <div className="space-y-0.5">
                     <p className="font-bold">
@@ -553,7 +553,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                               setWorksheetNameInput(s);
                               setVerifiedTab(s);
                             }}
-                            className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100 transition cursor-pointer"
+                            className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[11px] font-semibold hover:bg-amber-500/25 transition cursor-pointer"
                           >
                             Utiliser « {s} »
                           </button>
@@ -565,17 +565,17 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               )}
             </div>
 
-            <div className="pt-3 border-t border-neutral-100 flex items-center justify-between">
+            <div className="pt-3 border-t border-white/10 flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => handleTestAndSaveSheets(false)}
                 disabled={isTestingConnection || !spreadsheetIdInput.trim()}
-                className="flex items-center gap-1.5 px-3.5 py-2 border border-neutral-300 rounded-lg text-neutral-800 hover:bg-neutral-50 font-bold text-xs disabled:opacity-50 cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs disabled:opacity-50 cursor-pointer"
               >
                 {isTestingConnection ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-600" />
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-400" />
                 ) : (
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
                 )}
                 <span>Tester la connexion</span>
               </button>
@@ -584,7 +584,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditingSession(null)}
-                  className="px-3.5 py-2 border rounded-lg text-neutral-600 hover:bg-neutral-50 cursor-pointer text-xs"
+                  className="px-3.5 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer text-xs"
                 >
                   {t.common.cancel}
                 </button>
