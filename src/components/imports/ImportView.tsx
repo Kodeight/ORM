@@ -784,7 +784,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                             <td className="p-2.5 text-neutral-600 max-w-xs truncate">{row.missedLesson}</td>
                             <td className="p-2.5">
                               {row.isTreated ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   Traité dans la feuille
                                 </span>
                               ) : (

@@ -12,7 +12,7 @@ import { motion, useReducedMotion } from 'motion/react';
  * Opacity/transform only — no layout-triggering animation.
  */
 
-const SPRING = { type: 'spring' as const, stiffness: 210, damping: 26 };
+const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
 
 export const PageContainer: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
@@ -44,9 +44,11 @@ export const PageSection: React.FC<{
     <motion.div
       variants={{
         hidden: { opacity: 0, y: reduce ? 0 : 12 },
-        visible: reduce
-          ? { opacity: 1, y: 0, transition: { duration: 0 } }
-          : { opacity: 1, y: 0, transition: SPRING },
+        visible: {
+          opacity: 1,
+          y: 0,
+          transition: { duration: reduce ? 0 : 0.4, ease: EASE },
+        },
       }}
       className={className}
       {...(rest as Record<string, unknown>)}

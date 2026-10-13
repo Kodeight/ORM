@@ -10,6 +10,7 @@ import {
   distinctGroups,
   distinctTeachers,
   filterPlanningLessons,
+  isAwaitingTreatment,
   isChangedLesson,
   lessonIdentityKey,
   LessonUpdateError,
@@ -309,6 +310,14 @@ export function runPlanningManageTests(): PlanningManageSummary {
     'Approved manual booking without source color stays untreated, not scheduled',
     categorizeRequest(req({ status: 'APPROVED' }), [], '2026-10-12') === 'UNTREATED'
   );
+
+  // --- "À traiter" = uncolored source rows only (never yellow) ---
+  check('Uncolored NEW row awaits treatment', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'untreated' })) === true);
+  check('Legacy row without source color still awaits treatment', isAwaitingTreatment(req({ status: 'READY_FOR_REVIEW' })) === true);
+  check('Yellow row never awaits treatment, even with NEW status', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'planned_other_day' })) === false);
+  check('Green row never awaits treatment', isAwaitingTreatment(req({ status: 'READY_FOR_REVIEW', sourceStatus: 'planned_today' })) === false);
+  check('Red row never awaits treatment', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'rejected' })) === false);
+  check('Ambiguous color never awaits treatment (goes to review)', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'needs_review' })) === false);
 
   // --- Import reconciliation: decisions survive re-imports ---
   const stored = [

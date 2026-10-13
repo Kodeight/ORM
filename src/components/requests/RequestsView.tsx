@@ -348,7 +348,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       case 'AWAITING_STUDENT':
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800">{label}</span>;
       case 'APPROVED':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800">{label}</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800">{label}</span>;
       case 'CONFIRMED':
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">{label}</span>;
       case 'COMPLETED':
@@ -358,7 +358,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       case 'NEEDS_REVIEW':
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">{label}</span>;
       case 'TREATED':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-200 text-neutral-800">{label}</span>;
+        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800">{label}</span>;
       default:
         return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-100 text-neutral-700">{label}</span>;
     }
@@ -645,13 +645,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </div>
 
             {/* AI Analysis Card — interpretation, clearly labeled, never authoritative */}
-            <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 space-y-2.5">
+            <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold flex items-center gap-1.5 text-neutral-800">
-                  <Sparkles className="w-4 h-4 text-red-600" /> Analyse IA — interprétation à vérifier
+                <span className="text-xs font-bold flex items-center gap-1.5 text-violet-800">
+                  <Sparkles className="w-4 h-4" /> Analyse IA — interprétation à vérifier
                 </span>
                 {selectedRequest.aiAnalysis?.status === 'AVAILABLE' && (
-                  <span className="text-[10px] text-neutral-500 font-mono">
+                  <span className="text-[10px] text-violet-600 font-mono">
                     {selectedRequest.aiAnalysis.model} · {selectedRequest.aiAnalysis.analyzedAt.slice(0, 10)}
                   </span>
                 )}
@@ -698,7 +698,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <button
                     onClick={() => handleAnalyze(selectedRequest, true)}
                     disabled={aiLoading}
-                    className="text-[11px] font-bold text-red-700 hover:text-red-900 underline disabled:opacity-50 cursor-pointer"
+                    className="text-[11px] font-bold text-violet-700 hover:text-violet-900 underline disabled:opacity-50 cursor-pointer"
                   >
                     {aiLoading ? 'Analyse en cours…' : selectedRequest.aiAnalysis.sourceHash !== undefined && aiError ? 'Réessayer l’analyse' : 'Réanalyser (la source a changé ou sur demande)'}
                   </button>
@@ -715,7 +715,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <button
                     onClick={() => handleAnalyze(selectedRequest, true)}
                     disabled={aiLoading}
-                    className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
                   >
                     {aiLoading ? 'Analyse en cours…' : 'Réessayer l’analyse'}
                   </button>
@@ -728,7 +728,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <button
                     onClick={() => handleAnalyze(selectedRequest)}
                     disabled={aiLoading}
-                    className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
                   >
                     {aiLoading ? 'Analyse en cours…' : 'Analyser cette demande'}
                   </button>

@@ -108,6 +108,19 @@ export function runDashboardStatsTests(): DashboardStatsTestSummary {
     'Status breakdown is complete',
     Object.values(stats.byStatus).reduce((n, c) => n + c, 0) === 5
   );
+
+  // Pending counts uncolored rows only — yellow rows never inflate "À traiter".
+  const withYellow = [
+    ...scoped,
+    req({ id: 'g', status: 'NEW', sourceStatus: 'planned_other_day', schoolSessionId: 'sess-sept-2026', submissionDate: '2026-10-12' }),
+    req({ id: 'h', status: 'READY_FOR_REVIEW', sourceStatus: 'planned_today', schoolSessionId: 'sess-sept-2026', submissionDate: '2026-10-12' }),
+  ];
+  const statsYellow = computeDashboardStats(withYellow, exceptions, slots, 'sess-sept-2026');
+  check(
+    'Colored rows excluded from pending even with NEW status',
+    statsYellow.pending === 2 && statsYellow.total === 7,
+    JSON.stringify({ pending: statsYellow.pending, total: statsYellow.total })
+  );
   check(
     'Level breakdown uses supported prefixes only',
     stats.byLevel.every((e) => ['A1', 'A2', 'B1', 'B2'].includes(e.level)) &&

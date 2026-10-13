@@ -5,7 +5,7 @@
  * make-up slots. Empty datasets yield honest zeros.
  */
 import type { ExceptionItem, MakeUpRequest, MakeUpSlot } from '../types/index.ts';
-import { distinctTeachers } from './planningManage.ts';
+import { distinctTeachers, isAwaitingTreatment } from './planningManage.ts';
 import type { TimetableSlot } from '../types/index.ts';
 
 export const SUPPORTED_DASHBOARD_LEVELS = ['A1', 'A2', 'B1', 'B2'] as const;
@@ -65,7 +65,7 @@ export function computeDashboardStats(
   let confirmed = 0;
   for (const r of requests) {
     byStatus[r.status] = (byStatus[r.status] || 0) + 1;
-    if (PENDING_STATUSES.includes(r.status)) pending += 1;
+    if (PENDING_STATUSES.includes(r.status) && isAwaitingTreatment(r)) pending += 1;
     if (r.status === 'AWAITING_STUDENT') awaitingStudent += 1;
     if (CONFIRMED_STATUSES.includes(r.status)) confirmed += 1;
   }

@@ -39,6 +39,7 @@ import {
 } from '../../services/dashboardStats';
 import {
   categorizeRequest,
+  isAwaitingTreatment,
   TREATMENT_CATEGORY_LABELS,
   type TreatmentCategory,
 } from '../../services/planningManage';
@@ -158,7 +159,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const priorityQueue = useMemo(() => {
     return filteredRequests
-      .filter((r) => r.status === 'READY_FOR_REVIEW' || r.status === 'NEW' || r.status === 'NEEDS_REVIEW' || r.status === 'AWAITING_STUDENT')
+      .filter((r) => (r.status === 'READY_FOR_REVIEW' || r.status === 'NEW' || r.status === 'NEEDS_REVIEW' || r.status === 'AWAITING_STUDENT') && isAwaitingTreatment(r))
       .slice(0, 6);
   }, [filteredRequests]);
 
@@ -334,10 +335,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-neutral-400">À traiter</span>
-            <span className="w-2 h-2 rounded-full bg-neutral-500" />
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.pending}</span>
+            <span className="text-2xl font-bold text-amber-300 tabular-nums tracking-tight">{stats.pending}</span>
             <span className="text-[11px] text-neutral-500 block mt-0.5">En attente d’attribution</span>
           </div>
         </button>
@@ -364,10 +365,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-neutral-400">Confirmées</span>
-            <span className="w-2 h-2 rounded-full bg-neutral-500" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.confirmed}</span>
+            <span className="text-2xl font-bold text-emerald-400 tabular-nums tracking-tight">{stats.confirmed}</span>
             <span className="text-[11px] text-neutral-500 block mt-0.5">Placées ou traitées</span>
           </div>
         </button>
@@ -379,10 +380,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-neutral-400">Exceptions</span>
-            <span className="w-2 h-2 rounded-full bg-neutral-500" />
+            <span className="w-2 h-2 rounded-full bg-red-500" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.exceptions}</span>
+            <span className="text-2xl font-bold text-red-400 tabular-nums tracking-tight">{stats.exceptions}</span>
             <span className="text-[11px] text-neutral-500 block mt-0.5">Cas non résolus</span>
           </div>
         </button>

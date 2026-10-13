@@ -578,6 +578,19 @@ export function categorizeRequest(
   return 'UNTREATED';
 }
 
+/**
+ * "À traiter" rule: only rows with NO source color qualify as new work.
+ * Yellow/green/red/ambiguous fills are already decided in the sheet and
+ * must never appear in new-request queues or counts, even when the ORM
+ * workflow status is still NEW/READY_FOR_REVIEW/AWAITING_STUDENT.
+ * Missing sourceStatus (legacy imports predating color tracking) counts
+ * as untreated so old work never silently disappears.
+ */
+export function isAwaitingTreatment(req: MakeUpRequest): boolean {
+  const s = req.sourceStatus as string | undefined;
+  return s === undefined || s === null || s === '' || s === 'untreated';
+}
+
 // ---------------------------------------------------------------------------
 // Import reconciliation (pure): re-imports never overwrite ORM decisions
 // ---------------------------------------------------------------------------

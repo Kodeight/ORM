@@ -31,7 +31,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { reconcileImport } from './services/planningManage';
+import { isAwaitingTreatment, reconcileImport } from './services/planningManage';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { Logo } from './components/layout/Logo';
@@ -228,7 +228,8 @@ export default function App() {
   const pendingRequestsCount = requests.filter(
     (r) =>
       (!activeSession || r.schoolSessionId === activeSession.id) &&
-      (r.status === 'NEW' || r.status === 'READY_FOR_REVIEW' || r.status === 'AWAITING_STUDENT')
+      (r.status === 'NEW' || r.status === 'READY_FOR_REVIEW' || r.status === 'AWAITING_STUDENT') &&
+      isAwaitingTreatment(r)
   ).length;
 
   const exceptionsCount = exceptions.filter(
