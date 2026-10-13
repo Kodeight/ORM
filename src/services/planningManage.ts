@@ -608,8 +608,8 @@ export type TreatmentCategory =
 export const TREATMENT_CATEGORY_LABELS: Record<TreatmentCategory, string> = {
   UNTREATED: 'Non traitée',
   REJECTED: 'Refusée',
-  PLANNED_TODAY: 'Planifiée aujourd’hui',
-  PLANNED_OTHER: 'Planifiée autre jour',
+  PLANNED_TODAY: 'Programmée le même jour',
+  PLANNED_OTHER: 'Programmée un autre jour',
   NEEDS_REVIEW: 'À vérifier',
 };
 

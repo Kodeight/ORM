@@ -5,7 +5,6 @@ import {
   ChevronRight,
   TrendingUp,
   ShieldCheck,
-  CheckCircle2,
   FileSpreadsheet,
   Inbox,
   Sparkles,
@@ -24,6 +23,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
+import { LiquidGlass } from 'quick-liquid/react';
 import { ExceptionItem, MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../../types';
 import { NavSection } from '../layout/Sidebar';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -45,7 +45,6 @@ import {
   type TreatmentCategory,
 } from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
-import type { AuthenticatedUser } from '../../server/auth';
 
 interface DashboardViewProps {
   requests: MakeUpRequest[];
@@ -54,7 +53,7 @@ interface DashboardViewProps {
   timetable?: TimetableSlot[];
   activeSession: SchoolSession | undefined;
   schoolSessions?: SchoolSession[];
-  currentUser?: AuthenticatedUser | null;
+  currentUser?: unknown;
   /** Non-auth load failure: dashboard must show an error, never fake zeros. */
   dataError?: string | null;
   onNavigate: (section: NavSection, filter?: string) => void;
@@ -63,24 +62,25 @@ interface DashboardViewProps {
   onRetryLoad?: () => void;
 }
 
-const STATUS_META: Record<string, { label: string; dot: string; text: string }> = {
-  NEW: { label: 'Nouvelle', dot: 'bg-red-500', text: 'text-red-400' },
-  READY_FOR_REVIEW: { label: 'À vérifier', dot: 'bg-amber-400', text: 'text-amber-400' },
-  NEEDS_REVIEW: { label: 'Revue requise', dot: 'bg-amber-500', text: 'text-amber-300' },
-  AWAITING_STUDENT: { label: 'Attente élève', dot: 'bg-neutral-400', text: 'text-neutral-300' },
-  APPROVED: { label: 'Approuvée', dot: 'bg-emerald-400', text: 'text-emerald-400' },
-  CONFIRMED: { label: 'Confirmée', dot: 'bg-emerald-500', text: 'text-emerald-400' },
-  TREATED: { label: 'Traitée', dot: 'bg-emerald-500', text: 'text-emerald-400' },
-  COMPLETED: { label: 'Terminée', dot: 'bg-neutral-500', text: 'text-neutral-400' },
-  CANCELLED: { label: 'Annulée', dot: 'bg-neutral-600', text: 'text-neutral-500' },
+/** Status pills: translucent tinted backgrounds for contrast on dark glass. */
+const STATUS_META: Record<string, { labelKey: string; dot: string; pill: string }> = {
+  NEW: { labelKey: 'statusNew', dot: 'bg-red-400', pill: 'bg-red-500/15 text-red-200' },
+  READY_FOR_REVIEW: { labelKey: 'statusReview', dot: 'bg-amber-300', pill: 'bg-amber-500/15 text-amber-100' },
+  NEEDS_REVIEW: { labelKey: 'statusNeeds', dot: 'bg-amber-300', pill: 'bg-amber-500/15 text-amber-100' },
+  AWAITING_STUDENT: { labelKey: 'statusAwaiting', dot: 'bg-neutral-300', pill: 'bg-white/10 text-neutral-200' },
+  APPROVED: { labelKey: 'statusApproved', dot: 'bg-emerald-300', pill: 'bg-emerald-500/15 text-emerald-100' },
+  CONFIRMED: { labelKey: 'statusConfirmed', dot: 'bg-emerald-300', pill: 'bg-emerald-500/15 text-emerald-100' },
+  TREATED: { labelKey: 'statusTreated', dot: 'bg-emerald-300', pill: 'bg-emerald-500/15 text-emerald-100' },
+  COMPLETED: { labelKey: 'statusDone', dot: 'bg-neutral-400', pill: 'bg-white/10 text-neutral-300' },
+  CANCELLED: { labelKey: 'statusCancelled', dot: 'bg-neutral-500', pill: 'bg-white/5 text-neutral-400' },
 };
 
 const TREATMENT_DOT_CLASSES: Record<TreatmentCategory, string> = {
-  UNTREATED: 'bg-neutral-400',
-  REJECTED: 'bg-red-500',
-  PLANNED_TODAY: 'bg-emerald-400',
-  PLANNED_OTHER: 'bg-amber-400',
-  NEEDS_REVIEW: 'bg-rose-400',
+  UNTREATED: 'bg-neutral-300',
+  REJECTED: 'bg-red-400',
+  PLANNED_TODAY: 'bg-emerald-300',
+  PLANNED_OTHER: 'bg-amber-300',
+  NEEDS_REVIEW: 'bg-rose-300',
 };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -89,13 +89,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   slots,
   timetable = [],
   activeSession,
-  currentUser = null,
   dataError = null,
   onNavigate,
   onOpenRequest,
   onRetryLoad,
 }) => {
   const { t } = useLanguage();
+  const d = t.dashboard;
 
   // Dashboard-local filters (session comes exclusively from the global header selector).
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
@@ -132,7 +132,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // - Total: all imported requests in scope.
   // - Non traitées: uncolored source rows without assignment.
   // - Rejetées: red source rows (or cancelled workflow).
-  // - Planifiées aujourd'hui / autre jour: green / yellow source rows
+  // - Programmées le même jour / un autre jour: green / yellow source rows
   //   (or dated assignments resolving to that scope).
   // - À vérifier: ambiguous source colors, overdue assignments, or
   //   review workflow flags — cause split shown inline, never hidden.
@@ -158,6 +158,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
     return causes;
   }, [filteredRequests, slots, todayISO]);
+
   const series = useMemo(
     () => buildRequestSeries(filteredRequests, todayISO, chartDays),
     [filteredRequests, todayISO, chartDays]
@@ -183,13 +184,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     try {
       const res = await AIClient.summarize(activeSession.id);
       setAiSummary({ text: res.summary, bullets: res.bullets, aiGenerated: res.aiGenerated });
-    } catch (err: any) {
-      setAiError(err.message === 'UNAUTHORIZED' ? 'Session expirée.' : 'Résumé indisponible pour le moment.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      setAiError(message === 'UNAUTHORIZED' ? d.aiExpired : d.aiUnavailable);
     } finally {
       setAiLoading(false);
     }
   };
 
+  // Priority queue: genuinely actionable requests only — new/untreated rows
+  // (uncolored source) plus review flags. Correctly scheduled requests and
+  // teacher names never appear here.
   const priorityQueue = useMemo(() => {
     return filteredRequests
       .filter((r) => (r.status === 'READY_FOR_REVIEW' || r.status === 'NEW' || r.status === 'NEEDS_REVIEW' || r.status === 'AWAITING_STUDENT') && isAwaitingTreatment(r))
@@ -207,302 +212,303 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const hasActiveFilters = levelFilter !== 'ALL' || teacherFilter !== 'ALL';
 
+  const statCards: Array<{
+    key: string;
+    title: string;
+    sub: string;
+    value: number;
+    dot: string;
+    valueClass: string;
+    cardClass: string;
+    target: string;
+  }> = [
+    {
+      key: 'total',
+      title: d.cardTotal,
+      sub: d.cardTotalSub,
+      value: stats.total,
+      dot: 'bg-amber-300',
+      valueClass: 'text-amber-200',
+      cardClass: 'hover:border-amber-400/50',
+      target: 'ALL',
+    },
+    {
+      key: 'untreated',
+      title: d.cardUntreated,
+      sub: d.cardUntreatedSub,
+      value: catCounts.UNTREATED,
+      dot: 'bg-red-400',
+      valueClass: 'text-red-300',
+      cardClass: 'border-l-2 border-l-red-500 hover:border-red-400/70',
+      target: 'UNTREATED',
+    },
+    {
+      key: 'rejected',
+      title: d.cardRejected,
+      sub: d.cardRejectedSub,
+      value: catCounts.REJECTED,
+      dot: 'bg-red-400',
+      valueClass: 'text-white',
+      cardClass: 'hover:border-red-400/40',
+      target: 'REJECTED',
+    },
+    {
+      key: 'today',
+      title: d.cardToday,
+      sub: d.cardTodaySub,
+      value: catCounts.PLANNED_TODAY,
+      dot: 'bg-emerald-300',
+      valueClass: 'text-white',
+      cardClass: 'hover:border-emerald-300/40',
+      target: 'PLANNED_TODAY',
+    },
+    {
+      key: 'other',
+      title: d.cardOther,
+      sub: d.cardOtherSub,
+      value: catCounts.PLANNED_OTHER,
+      dot: 'bg-amber-300',
+      valueClass: 'text-white',
+      cardClass: 'hover:border-amber-300/40',
+      target: 'PLANNED_OTHER',
+    },
+    {
+      key: 'review',
+      title: d.cardReview,
+      sub: d.cardReviewCauses
+        .replace('{a}', String(reviewCauses['ambiguous-source']))
+        .replace('{b}', String(reviewCauses['overdue-assignment']))
+        .replace('{c}', String(reviewCauses['review-status'])),
+      value: catCounts.NEEDS_REVIEW,
+      dot: 'bg-rose-300',
+      valueClass: 'text-white',
+      cardClass: 'hover:border-rose-300/40',
+      target: 'NEEDS_REVIEW',
+    },
+  ];
+
   return (
-    <PageContainer className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
+    <PageContainer className="odak-stage rounded-2xl border border-white/10 px-4 py-4 sm:px-5 space-y-4 max-w-7xl mx-auto">
+      <div className="odak-stage-glow" aria-hidden="true" />
+
       {/* Load error banner with retry */}
       {dataError && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-red-950/60 border border-red-800/80 px-4 py-3 text-red-200">
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
             <p className="text-xs font-semibold">
-              Erreur de chargement des données : {dataError}. Les indicateurs peuvent être incomplets.
+              {d.loadError.replace('{error}', dataError)}
             </p>
           </div>
           {onRetryLoad && (
             <button
               onClick={onRetryLoad}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-white text-xs font-bold transition cursor-pointer shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Réessayer</span>
+              <span>{d.retry}</span>
             </button>
           )}
         </div>
       )}
 
-      {/* 1. COMPACT HEADER — title + session, no decorative welcome panel */}
-      <PageSection className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-white/10">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <h1 className="text-xl font-bold tracking-tight text-white">
-            Tableau de bord
-          </h1>
+      {/* 1. COMPACT CONTEXT ROW — global header owns the page title; no duplicate h1 here */}
+      <PageSection className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-3 border-b border-white/10">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           {activeSession ? (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/30">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-200 border border-amber-500/30">
               {activeSession.shortCode} · {activeSession.name}
             </span>
           ) : (
-            <span className="text-xs text-amber-400">Aucune session sélectionnée</span>
+            <span className="text-xs text-amber-300">{d.noSession}</span>
           )}
           {activeSession && (
-            <span className="text-xs text-emerald-400 font-medium">
+            <span className="text-xs text-emerald-300 font-medium">
               {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
             </span>
           )}
         </div>
 
-        {/* Global overview counter */}
-        <div className="flex items-center gap-3 text-xs text-neutral-400 shrink-0">
+        {/* Overview indicators */}
+        <div className="flex items-center gap-3 text-xs text-neutral-300 shrink-0">
           <span className="flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-neutral-500" />
-            <strong className="text-white font-semibold">{filteredRequests.length}</strong> demande{filteredRequests.length > 1 ? 's' : ''} filtrée{filteredRequests.length > 1 ? 's' : ''}
+            <Users className="w-3.5 h-3.5 text-neutral-400" />
+            <strong className="text-white font-semibold">{filteredRequests.length}</strong>
+            <span>{d.filteredRequests.replace('{count}', String(filteredRequests.length))}</span>
           </span>
-          <span className="text-neutral-700">|</span>
+          <span className="text-neutral-600" aria-hidden="true">|</span>
           <span className="flex items-center gap-1.5">
-            <CalendarDays className="w-3.5 h-3.5 text-neutral-500" />
-            <strong className="text-white font-semibold">{sessionSlots.length}</strong> créneau{sessionSlots.length > 1 ? 'x' : ''}
+            <CalendarDays className="w-3.5 h-3.5 text-neutral-400" />
+            <strong className="text-white font-semibold">{sessionSlots.length}</strong>
+            <span>{d.openSlots.replace('{count}', String(sessionSlots.length))}</span>
           </span>
         </div>
       </PageSection>
 
-      {/* 2. COMPACT FILTER BAR (Level tabs & teacher dropdown derived from planning) */}
-      <PageSection className="flex flex-wrap items-center justify-between gap-3 bg-black border border-white/10 p-2.5 rounded-xl">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-neutral-400 flex items-center gap-1.5 pl-1.5 mr-1">
-            <Filter className="w-3.5 h-3.5 text-neutral-500" />
-            Niveau :
-          </span>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setLevelFilter('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                levelFilter === 'ALL'
-                  ? 'bg-neutral-800 text-white font-semibold shadow-xs'
-                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50'
-              }`}
-            >
-              Tous
-            </button>
-            {SUPPORTED_DASHBOARD_LEVELS.map((lvl) => (
-              <button
-                key={lvl}
-                onClick={() => setLevelFilter(lvl)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                  levelFilter === lvl
-                    ? 'bg-red-600 text-white font-semibold shadow-xs'
-                    : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50'
-                }`}
-              >
-                {lvl}
-              </button>
-            ))}
+      {/* 2. FILTER BAR — selective liquid glass over the dark stage */}
+      <PageSection>
+        <LiquidGlass
+          config={{ material: 'regular', borderRadius: 12, appearance: 'dark' }}
+          className="odak-liquid-host"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 p-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-neutral-300 flex items-center gap-1.5 pl-1.5 mr-1">
+                <Filter className="w-3.5 h-3.5 text-neutral-400" />
+                {d.levelFilter}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setLevelFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer active:scale-95 ${
+                    levelFilter === 'ALL'
+                      ? 'bg-white/10 text-white font-semibold shadow-xs'
+                      : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {d.allLevels}
+                </button>
+                {SUPPORTED_DASHBOARD_LEVELS.map((lvl) => (
+                  <button
+                    key={lvl}
+                    onClick={() => setLevelFilter(lvl)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer active:scale-95 ${
+                      levelFilter === lvl
+                        ? 'bg-red-600 text-white font-semibold shadow-xs'
+                        : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="h-4 w-px bg-white/10 mx-1 hidden sm:block" aria-hidden="true" />
+
+              {/* Teacher selector from planning */}
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={teacherFilter}
+                  onChange={(e) => setTeacherFilter(e.target.value)}
+                  aria-label={d.allTeachers}
+                  className="bg-black/60 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[200px] cursor-pointer"
+                >
+                  <option value="ALL">
+                    {teacherOptions.length > 0 ? d.allTeachersCount.replace('{count}', String(teacherOptions.length)) : d.allTeachers}
+                  </option>
+                  {teacherOptions.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {hasActiveFilters && (
+                <button
+                  onClick={resetFilters}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-neutral-400 hover:text-white transition cursor-pointer flex items-center gap-1 active:scale-95"
+                >
+                  <span>{d.resetFilters}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="text-[11px] text-neutral-400 pr-1">
+              {requests.length === 0 ? (
+                <span className="text-amber-300">{d.noImportedData}</span>
+              ) : (
+                <span>{d.scope.replace('{filtered}', String(filteredRequests.length)).replace('{total}', String(requests.length))}</span>
+              )}
+            </div>
           </div>
-
-          <div className="h-4 w-px bg-neutral-800 mx-1 hidden sm:block" />
-
-          {/* Teacher selector from planning */}
-          <div className="flex items-center gap-1.5">
-            <select
-              value={teacherFilter}
-              onChange={(e) => setTeacherFilter(e.target.value)}
-              aria-label="Filtrer par enseignant"
-              className="bg-neutral-950 text-neutral-200 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[200px] cursor-pointer"
-            >
-              <option value="ALL">
-                Tous enseignants{teacherOptions.length > 0 ? ` (${teacherOptions.length})` : ''}
-              </option>
-              {teacherOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {hasActiveFilters && (
-            <button
-              onClick={resetFilters}
-              className="px-2.5 py-1.5 text-xs font-semibold text-neutral-400 hover:text-white transition cursor-pointer flex items-center gap-1"
-            >
-              <span>Réinitialiser</span>
-            </button>
-          )}
-        </div>
-
-        <div className="text-[11px] text-neutral-500 pr-1">
-          {requests.length === 0 ? (
-            <span className="text-amber-400">Aucune donnée importée</span>
-          ) : (
-            <span>Périmètre : {filteredRequests.length} sur {requests.length} demandes</span>
-          )}
-        </div>
+        </LiquidGlass>
       </PageSection>
 
-      {/* 3. STATISTICS — source-truthful treatment metrics, black/gold/red hierarchy.
-          Definitions (see catCounts memo): Total = imported in scope;
-          Non traitées = uncolored rows; Rejetées = red rows; Planifiées =
-          green/yellow rows (or resolving assignments); À vérifier = ambiguous
-          colors, overdue assignments, or review flags (cause split inline). */}
+      {/* 3. STATISTICS — frosted glass, black/gold/red hierarchy */}
       <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        {/* Total Requests */}
-        <button
-          onClick={() => onNavigate('requests', 'ALL')}
-          className="bg-black border border-white/10 hover:border-amber-500/50 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Total</span>
-            <span className="w-2 h-2 rounded-full bg-amber-400" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-amber-300 tabular-nums tracking-tight">{stats.total}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Demandes importées</span>
-          </div>
-        </button>
-
-        {/* Untreated — primary action metric */}
-        <button
-          onClick={() => onNavigate('requests', 'UNTREATED')}
-          className="bg-black border border-white/10 border-l-2 border-l-red-600 hover:border-red-500/60 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-white">Non traitées</span>
-            <span className="w-2 h-2 rounded-full bg-red-500" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-red-400 tabular-nums tracking-tight">{catCounts.UNTREATED}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Sans couleur source</span>
-          </div>
-        </button>
-
-        {/* Rejected */}
-        <button
-          onClick={() => onNavigate('requests', 'REJECTED')}
-          className="bg-black border border-white/10 hover:border-red-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Rejetées</span>
-            <span className="w-2 h-2 rounded-full bg-red-500" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.REJECTED}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Lignes rouges</span>
-          </div>
-        </button>
-
-        {/* Planned today */}
-        <button
-          onClick={() => onNavigate('requests', 'PLANNED_TODAY')}
-          className="bg-black border border-white/10 hover:border-emerald-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Planifiées aujourd’hui</span>
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.PLANNED_TODAY}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Lignes vertes</span>
-          </div>
-        </button>
-
-        {/* Planned other day */}
-        <button
-          onClick={() => onNavigate('requests', 'PLANNED_OTHER')}
-          className="bg-black border border-white/10 hover:border-amber-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">Planifiées autre jour</span>
-            <span className="w-2 h-2 rounded-full bg-amber-400" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.PLANNED_OTHER}</span>
-            <span className="text-[11px] text-neutral-500 block mt-0.5">Lignes jaunes</span>
-          </div>
-        </button>
-
-        {/* Needs review — with honest cause split */}
-        <button
-          onClick={() => onNavigate('requests', 'NEEDS_REVIEW')}
-          className="bg-black border border-white/10 hover:border-rose-500/40 rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-2 min-h-[105px] group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-400">À vérifier</span>
-            <span className="w-2 h-2 rounded-full bg-rose-400" />
-          </div>
-          <div>
-            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{catCounts.NEEDS_REVIEW}</span>
-            <span className="text-[10px] text-neutral-500 block mt-0.5 leading-snug">
-              {reviewCauses['ambiguous-source']} couleur ambiguë · {reviewCauses['overdue-assignment']} dépassées · {reviewCauses['review-status']} statut
-            </span>
-          </div>
-        </button>
+        {statCards.map((card) => (
+          <button
+            key={card.key}
+            onClick={() => onNavigate('requests', card.target)}
+            className={`odak-glass rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/50 active:scale-[0.99] active:translate-y-0 ${card.cardClass}`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-neutral-300">{card.title}</span>
+              <span className={`w-2 h-2 rounded-full ${card.dot}`} />
+            </div>
+            <div>
+              <span className={`text-2xl font-bold tabular-nums tracking-tight ${card.valueClass}`}>{card.value}</span>
+              <span className="text-[11px] text-neutral-400 block mt-0.5 leading-snug">{card.sub}</span>
+            </div>
+          </button>
+        ))}
       </PageSection>
 
-      {/* Treatment categories (shared business interpretation of source colors) */}
-      <PageSection className="bg-black border border-white/10 rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
-        <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wide">État de traitement</span>
-        {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => {
-          const count = catCounts[cat];
-          return (
-            <button
-              key={cat}
-              onClick={() => onNavigate('requests', cat)}
-              title="Voir les demandes"
-              className="flex items-center gap-1.5 text-xs cursor-pointer group"
-            >
-              <span className={`w-2 h-2 rounded-full ${TREATMENT_DOT_CLASSES[cat]}`} />
-              <span className="text-neutral-400 group-hover:text-neutral-200 transition">{TREATMENT_CATEGORY_LABELS[cat]}</span>
-              <span className="font-bold text-white tabular-nums">{count}</span>
-            </button>
-          );
-        })}
+      {/* Treatment-status summary (adds the review-cause split — its reason to exist beside the cards) */}
+      <PageSection className="odak-glass rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+        <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wide">{d.stripTitle}</span>
+        {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
+          <button
+            key={cat}
+            onClick={() => onNavigate('requests', cat)}
+            title={d.stripViewTooltip}
+            className="flex items-center gap-1.5 text-xs cursor-pointer group active:scale-95 transition"
+          >
+            <span className={`w-2 h-2 rounded-full ${TREATMENT_DOT_CLASSES[cat]}`} />
+            <span className="text-neutral-300 group-hover:text-white transition">{TREATMENT_CATEGORY_LABELS[cat]}</span>
+            <span className="font-bold text-white tabular-nums">{catCounts[cat]}</span>
+          </button>
+        ))}
       </PageSection>
 
-      {/* 4. MAIN OPERATIONAL PANELS & PROMINENT ANALYTICS CHART (Reference B Balanced Columns) */}
-      <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left Column: Wider Operational Queue (7 cols on desktop) */}
-        <div className="lg:col-span-7 space-y-5">
+      {/* 4. TWO-COLUMN OPERATIONS */}
+      <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left column: queue, quick access, workload summary */}
+        <div className="lg:col-span-7 space-y-4">
           {/* Priority Action Queue */}
-          <div className="bg-black border border-white/10 rounded-2xl overflow-hidden">
+          <div className="odak-glass rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
               <div>
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-red-500" />
-                  File d’actions prioritaires
+                <h2 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
+                  <Clock className="w-4 h-4 text-red-400" />
+                  {d.queueTitle}
                 </h2>
-                <p className="text-xs text-neutral-400 mt-0.5">Demandes nécessitant une attribution ou un suivi</p>
+                <p className="text-xs text-neutral-400 mt-0.5">{d.queueSub}</p>
               </div>
               <button
                 onClick={() => onNavigate('requests')}
-                className="text-xs font-semibold text-red-400 hover:text-red-300 flex items-center gap-1 cursor-pointer transition"
+                className="text-xs font-semibold text-red-300 hover:text-red-200 flex items-center gap-1 cursor-pointer transition active:scale-95 shrink-0"
               >
-                <span>Voir tout</span>
+                <span>{d.viewAll}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
             <div className="divide-y divide-white/10">
               {priorityQueue.map((req) => {
-                const meta = STATUS_META[req.status] || { label: req.status, dot: 'bg-neutral-500', text: 'text-neutral-300' };
+                const meta = STATUS_META[req.status] || { labelKey: req.status, dot: 'bg-neutral-500', pill: 'bg-white/5 text-neutral-300' };
                 return (
                   <div
                     key={req.id}
                     onClick={() => onOpenRequest(req)}
-                    className="p-4 hover:bg-white/5 transition flex items-center justify-between gap-4 cursor-pointer group"
+                    className="p-4 hover:bg-white/5 active:bg-white/10 transition flex items-center justify-between gap-4 cursor-pointer group"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-xs font-semibold text-white group-hover:text-red-400 transition-colors truncate">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-white group-hover:text-red-300 transition-colors truncate">
                           {req.studentName}
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-neutral-300 font-mono shrink-0">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-neutral-200 font-mono shrink-0">
                           {req.level}
                         </span>
-                        <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${meta.text}`}>
+                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-semibold shrink-0 ${meta.pill}`}>
                           <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
-                          {meta.label}
+                          {(d as Record<string, string>)[meta.labelKey] || req.status}
                         </span>
                       </div>
                       <p className="text-xs text-neutral-400 truncate">
-                        {req.missedLessonTitle || 'Cours à rattraper'} · Date ratée : {req.missedDate}
+                        {req.missedLessonTitle || d.defaultCourse} · {d.missedOn.replace('{date}', req.missedDate)}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -514,23 +520,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               {priorityQueue.length === 0 && (
                 <div className="p-8 text-center space-y-3">
-                  <Inbox className="w-8 h-8 text-neutral-700 mx-auto" />
+                  <Inbox className="w-8 h-8 text-neutral-600 mx-auto" />
                   <div>
-                    <p className="text-xs font-bold text-neutral-300">File d’actions prioritaires vide</p>
-                    <p className="text-xs text-neutral-500 max-w-sm mx-auto mt-1">
-                      {filteredRequests.length > 0
-                        ? 'Toutes les demandes filtrées ont été traitées ou confirmées.'
-                        : 'Aucune demande enregistrée dans ce périmètre.'}
+                    <p className="text-xs font-bold text-neutral-200">{d.queueEmptyTitle}</p>
+                    <p className="text-xs text-neutral-400 max-w-sm mx-auto mt-1">
+                      {filteredRequests.length > 0 ? d.queueEmptyFiltered : d.queueEmptyNone}
                     </p>
                   </div>
                   {filteredRequests.length === 0 && !dataError && (
                     <div className="pt-2">
                       <button
                         onClick={() => onNavigate('imports')}
-                        className="px-3.5 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-lg cursor-pointer inline-flex items-center gap-2 transition"
+                        className="px-3.5 py-2 bg-red-600 hover:bg-red-500 active:scale-95 text-white text-xs font-bold rounded-lg cursor-pointer inline-flex items-center gap-2 transition"
                       >
                         <FileSpreadsheet className="w-4 h-4" />
-                        <span>Importer depuis Google Sheets</span>
+                        <span>{d.importCta}</span>
                       </button>
                     </div>
                   )}
@@ -542,80 +546,142 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Quick operational actions & Scheduling rules */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Quick Actions Panel */}
-            <div className="bg-black border border-white/10 rounded-2xl p-4 space-y-3">
-              <h3 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">Accès rapide</h3>
+            <div className="odak-glass rounded-2xl p-4 space-y-3">
+              <h3 className="text-xs font-bold text-neutral-200 uppercase tracking-wider">{d.quickTitle}</h3>
               <div className="space-y-2">
                 <button
                   onClick={() => onNavigate('imports')}
-                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.99] border border-white/10 text-xs text-neutral-100 font-medium flex items-center justify-between transition cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-red-500" />
-                    Synchronisation Google Sheets
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-red-400" />
+                    {d.quickSheets}
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-500" />
                 </button>
                 <button
                   onClick={() => onNavigate('timetable')}
-                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.99] border border-white/10 text-xs text-neutral-100 font-medium flex items-center justify-between transition cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
-                    <CalendarDays className="w-3.5 h-3.5 text-neutral-400" />
-                    Planning & Calendrier
+                    <CalendarDays className="w-3.5 h-3.5 text-neutral-300" />
+                    {d.quickPlanning}
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-500" />
                 </button>
                 <button
                   onClick={() => onNavigate('exceptions')}
-                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-neutral-200 font-medium flex items-center justify-between transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.99] border border-white/10 text-xs text-neutral-100 font-medium flex items-center justify-between transition cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-                    Gestion des exceptions
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-300" />
+                    {d.quickExceptions}
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                  <ChevronRight className="w-3.5 h-3.5 text-neutral-500" />
                 </button>
               </div>
             </div>
 
             {/* Invariants Summary */}
-            <div className="bg-black border border-white/10 rounded-2xl p-4 space-y-2.5">
-              <div className="flex items-center gap-1.5 font-bold text-xs text-neutral-300">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <span>Règles d'attribution ORM</span>
+            <div className="odak-glass rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center gap-1.5 font-bold text-xs text-neutral-200">
+                <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                <span>{d.rulesTitle}</span>
               </div>
               <ul className="text-[11px] text-neutral-400 space-y-1.5 leading-relaxed">
                 <li className="flex items-start gap-1.5">
-                  <span className="text-red-500 font-bold">•</span>
-                  <span>Isolation stricte par session scolaire ({activeSession?.shortCode || 'SEPT-26'}).</span>
+                  <span className="text-red-400 font-bold">•</span>
+                  <span>{d.ruleSession.replace('{code}', activeSession?.shortCode || 'SEPT-26')}</span>
                 </li>
                 <li className="flex items-start gap-1.5">
-                  <span className="text-red-500 font-bold">•</span>
-                  <span>Attribution selon le niveau exact (A1, A2, B1, B2).</span>
+                  <span className="text-red-400 font-bold">•</span>
+                  <span>{d.ruleLevel}</span>
                 </li>
                 <li className="flex items-start gap-1.5">
-                  <span className="text-red-500 font-bold">•</span>
-                  <span>Capacité maximale respectée par créneau.</span>
+                  <span className="text-red-400 font-bold">•</span>
+                  <span>{d.ruleCapacity}</span>
                 </li>
               </ul>
             </div>
           </div>
+
+          {/* Workload summary — compact, directly below quick access */}
+          <div className="odak-glass rounded-2xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
+                  <Sparkles className="w-4 h-4 text-red-400" />
+                  {d.aiTitle}
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  {d.aiSub}
+                </p>
+              </div>
+              <button
+                onClick={handleGenerateSummary}
+                disabled={aiLoading || !activeSession}
+                className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 active:scale-95 disabled:opacity-50 text-white font-semibold text-xs transition cursor-pointer shrink-0"
+              >
+                {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>{aiLoading ? d.aiGenerating : d.aiGenerate}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              {[
+                { label: d.aiTileReview, value: intel.needsReviewCount, onClick: () => onNavigate('requests', 'READY_FOR_REVIEW') },
+                { label: d.aiTileIncomplete, value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
+                { label: d.aiTileValidated, value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  onClick={item.onClick}
+                  className="p-3 rounded-xl bg-black/40 border border-white/10 hover:border-white/20 active:scale-[0.98] transition cursor-pointer"
+                >
+                  <span className="text-xl font-bold text-white tabular-nums">{item.value}</span>
+                  <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
+                </button>
+              ))}
+            </div>
+
+            {aiError && (
+              <p className="text-xs text-red-200 bg-red-950/50 border border-red-800/80 rounded-lg px-3 py-2">
+                {aiError}
+              </p>
+            )}
+
+            {aiSummary && (
+              <div className="rounded-xl border border-white/10 bg-black/40 p-3.5 space-y-2 text-xs">
+                <p className="font-semibold text-neutral-100">
+                  {aiSummary.aiGenerated ? d.aiSummaryAi : d.aiSummaryLocal} :
+                </p>
+                <p className="text-neutral-300 leading-relaxed">{aiSummary.text}</p>
+                {aiSummary.bullets && aiSummary.bullets.length > 0 && (
+                  <ul className="list-disc list-inside text-neutral-300 space-y-1 pt-1">
+                    {aiSummary.bullets.map((b, i) => (
+                      <li key={i}>{b}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Right Column: Supporting Info + Prominent Bottom-Right Analytics Chart (5 cols on desktop) */}
-        <div className="lg:col-span-5 space-y-5">
+        {/* Right column: level distribution + compact activity chart */}
+        <div className="lg:col-span-5 space-y-4">
           {/* Level Distribution Card */}
-          <div className="bg-black border border-white/10 rounded-2xl p-5 space-y-3.5">
+          <div className="odak-glass rounded-2xl p-5 space-y-3.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">
-                Répartition par niveau
+              <h3 className="text-xs font-bold text-neutral-200 uppercase tracking-wider">
+                {d.levelTitle}
               </h3>
-              <span className="text-xs text-neutral-500 tabular-nums">
-                {stats.total} total
+              <span className="text-xs text-neutral-400 tabular-nums">
+                {d.levelTotal.replace('{total}', String(stats.total))}
               </span>
             </div>
             {stats.byLevel.length === 0 ? (
-              <p className="text-xs text-neutral-500 py-2">Aucune donnée disponible.</p>
+              <p className="text-xs text-neutral-400 py-2">{d.levelEmpty}</p>
             ) : (
               <div className="space-y-2.5">
                 {stats.byLevel.map((entry) => {
@@ -623,7 +689,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   return (
                     <div key={entry.level} className="space-y-1">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-neutral-200">Niveau {entry.level}</span>
+                        <span className="font-semibold text-neutral-100">{d.levelName.replace('{level}', entry.level)}</span>
                         <span className="text-neutral-400 tabular-nums font-mono text-[11px]">{entry.count} ({pct}%)</span>
                       </div>
                       <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -639,50 +705,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {/* PROMINENT ANALYTICS CHART — BOTTOM-RIGHT DESKTOP POSITION (Reference B style) */}
-          <div className="bg-black border border-white/10 rounded-2xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
+          {/* Compact activity chart */}
+          <div className="odak-glass rounded-2xl p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-red-500" />
-                  Activité des demandes
+                <h3 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
+                  <TrendingUp className="w-4 h-4 text-red-400" />
+                  {d.chartTitle}
                 </h3>
-                <p className="text-xs text-neutral-400 mt-0.5">Volume chronologique réel</p>
+                <p className="text-xs text-neutral-400 mt-0.5">{d.chartSub}</p>
               </div>
 
               {/* Time window selector tabs */}
-              <div className="flex items-center gap-1 bg-black p-1 rounded-lg border border-white/10 self-start sm:self-auto">
+              <div className="flex items-center gap-1 bg-black/50 p-1 rounded-lg border border-white/10 self-start sm:self-auto">
                 {[7, 14, 21, 30].map((days) => (
                   <button
                     key={days}
                     onClick={() => setChartDays(days)}
-                    className={`px-2 py-1 text-[11px] font-semibold rounded transition cursor-pointer ${
+                    className={`px-2 py-1 text-[11px] font-semibold rounded transition cursor-pointer active:scale-95 ${
                       chartDays === days
-                        ? 'bg-neutral-800 text-white'
+                        ? 'bg-white/10 text-white'
                         : 'text-neutral-400 hover:text-white'
                     }`}
                   >
-                    {days}J
+                    {days}{d.chartDaysSuffix}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="flex items-baseline gap-4 text-xs text-neutral-400 pb-1">
-              <span>Demandes reçues : <strong className="text-white font-bold">{seriesTotal}</strong></span>
-              <span>Pic journalier : <strong className="text-white font-bold">{maxBucket}</strong></span>
+            <div className="flex items-baseline gap-4 text-xs text-neutral-400">
+              <span>{d.chartReceived} <strong className="text-white font-bold">{seriesTotal}</strong></span>
+              <span>{d.chartPeak} <strong className="text-white font-bold">{maxBucket}</strong></span>
             </div>
 
             {seriesTotal === 0 ? (
-              <div className="h-48 border border-dashed border-neutral-800 rounded-xl flex flex-col items-center justify-center p-4 text-center">
-                <TrendingUp className="w-6 h-6 text-neutral-700 mb-2" />
-                <p className="text-xs font-semibold text-neutral-400">Aucune demande sur les {chartDays} derniers jours</p>
-                <p className="text-[11px] text-neutral-600 max-w-xs mt-1">
-                  Les demandes enregistrées avec date de soumission s’afficheront ici.
+              <div className="h-44 border border-dashed border-white/15 rounded-xl flex flex-col items-center justify-center p-4 text-center">
+                <TrendingUp className="w-6 h-6 text-neutral-600 mb-2" />
+                <p className="text-xs font-semibold text-neutral-300">{d.chartEmpty.replace('{days}', String(chartDays))}</p>
+                <p className="text-[11px] text-neutral-500 max-w-xs mt-1">
+                  {d.chartEmptySub}
                 </p>
               </div>
             ) : (
-              <div className="h-52 w-full pt-2">
+              <div className="h-44 w-full pt-2">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={series} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                     <defs>
@@ -691,27 +757,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <stop offset="100%" stopColor="#DC2626" stopOpacity={0.0} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#71717a' }} tickLine={false} axisLine={false} interval={Math.floor(chartDays / 6)} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#71717a' }} tickLine={false} axisLine={false} domain={[0, maxBucket + 1]} />
+                    <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#a3a3a3' }} tickLine={false} axisLine={false} interval={Math.floor(chartDays / 6)} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#a3a3a3' }} tickLine={false} axisLine={false} domain={[0, maxBucket + 1]} />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#09090b',
-                        border: '1px solid #27272a',
+                        backgroundColor: '#0b0b0d',
+                        border: '1px solid rgba(255,255,255,0.12)',
                         borderRadius: '10px',
                         color: '#ffffff',
                         fontSize: '12px',
                         boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
                       }}
                       labelFormatter={(label, payload) => {
-                        const point = payload?.[0]?.payload;
+                        const point = payload?.[0]?.payload as { date?: string } | undefined;
                         return point?.date || String(label ?? '');
                       }}
                     />
                     <Area
                       type="monotone"
                       dataKey="count"
-                      name="Demandes"
+                      name={d.chartTitle}
                       stroke="#EF4444"
                       strokeWidth={2}
                       fill="url(#odakChartArea)"
@@ -722,68 +788,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
         </div>
-      </PageSection>
-
-      {/* 5. OPTIONAL AI WORKLOAD SYNTHESIS */}
-      <PageSection className="bg-black border border-white/10 rounded-2xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-red-500" />
-              Synthèse intelligente de charge de travail
-            </h2>
-            <p className="text-xs text-neutral-400 mt-0.5">
-              Analyse automatique basée sur les demandes réelles de la session
-            </p>
-          </div>
-          <button
-            onClick={handleGenerateSummary}
-            disabled={aiLoading || !activeSession}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 text-white font-semibold text-xs transition cursor-pointer shrink-0"
-          >
-            {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            <span>{aiLoading ? 'Génération…' : 'Générer le rapport'}</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-center">
-          {[
-            { label: 'À vérifier', value: intel.needsReviewCount, onClick: () => onNavigate('requests', 'READY_FOR_REVIEW') },
-            { label: 'Infos incomplètes', value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
-            { label: 'Propositions validées', value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
-          ].map((item) => (
-            <button
-              key={item.label}
-              onClick={item.onClick}
-              className="p-3 rounded-xl bg-white/5 border border-white/10 hover:border-white/20 transition cursor-pointer"
-            >
-              <span className="text-xl font-bold text-white tabular-nums">{item.value}</span>
-              <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
-            </button>
-          ))}
-        </div>
-
-        {aiError && (
-          <p className="text-xs text-red-300 bg-red-950/50 border border-red-800/80 rounded-lg px-3 py-2">
-            {aiError}
-          </p>
-        )}
-
-        {aiSummary && (
-          <div className="rounded-xl border border-white/10 bg-black p-4 space-y-2 text-xs">
-            <p className="font-semibold text-neutral-200">
-              {aiSummary.aiGenerated ? 'Synthèse générée' : 'Synthèse locale'} :
-            </p>
-            <p className="text-neutral-400 leading-relaxed">{aiSummary.text}</p>
-            {aiSummary.bullets && aiSummary.bullets.length > 0 && (
-              <ul className="list-disc list-inside text-neutral-400 space-y-1 pt-1">
-                {aiSummary.bullets.map((b, i) => (
-                  <li key={i}>{b}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
       </PageSection>
     </PageContainer>
   );
