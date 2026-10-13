@@ -26,6 +26,7 @@ import {
 import { createAIRouter } from '../src/server/aiRoutes.ts';
 import { createTimetableRouter } from '../src/server/timetableRoutes.ts';
 import { createSheetsRouter } from '../src/server/sheetsRoutes.ts';
+import { getHealth } from '../src/server/health.ts';
 
 const app = express();
 // Planning imports persist ~1200 lessons per PUT (~0.5MB); the Express
@@ -245,5 +246,23 @@ app.use('/api/sheets', createSheetsRouter(requireAuth));
 // Gemini AI intelligence (server-side only, authenticated)
 app.use('/api/ai', createAIRouter(requireAuth));
 app.use('/api/timetable', createTimetableRouter(requireAuth));
+
+/**
+ * GET /api/health — live integration health (Google Sheets + Neon).
+ * Public (no secrets in response). 200 when all verified, 503 otherwise.
+ */
+app.get('/api/health', async (req, res) => {
+  try {
+    const report = await getHealth();
+    res.status(report.status === 'ok' ? 200 : 503).json(report);
+  } catch {
+    res.status(503).json({
+      status: 'degraded',
+      revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
+      checks: { google: null, neon: null },
+      checkedAt: new Date().toISOString(),
+    });
+  }
+});
 
 export default app;

@@ -33,6 +33,7 @@ import {
 import { createAIRouter } from './src/server/aiRoutes.ts';
 import { createTimetableRouter } from './src/server/timetableRoutes.ts';
 import { createSheetsRouter } from './src/server/sheetsRoutes.ts';
+import { getHealth } from './src/server/health.ts';
 
 dotenv.config();
 
@@ -370,6 +371,24 @@ app.use('/api/sheets', createSheetsRouter(requireAuth));
 // ==========================================
 app.use('/api/ai', createAIRouter(requireAuth));
 app.use('/api/timetable', createTimetableRouter(requireAuth));
+
+/**
+ * GET /api/health — live integration health (Google Sheets + Neon).
+ * Public (no secrets in response). 200 when all verified, 503 otherwise.
+ */
+app.get('/api/health', async (req, res) => {
+  try {
+    const report = await getHealth();
+    res.status(report.status === 'ok' ? 200 : 503).json(report);
+  } catch (err: any) {
+    res.status(503).json({
+      status: 'degraded',
+      revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
+      checks: { google: null, neon: null },
+      checkedAt: new Date().toISOString(),
+    });
+  }
+});
 
 // Mount Vite in development mode or serve dist in production
 async function startServer() {
