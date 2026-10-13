@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Sliders,
-  MessageSquare,
   Globe,
   UserCheck,
   RotateCcw,
@@ -14,16 +13,13 @@ import {
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
-import { TelegramTemplate } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
 
 interface SettingsViewProps {
   schedulingConfig: SchedulingRuleConfig;
-  telegramTemplates?: TelegramTemplate[];
   currentUser: AuthenticatedUser | null;
   onSaveSchedulingConfig: (config: SchedulingRuleConfig) => void;
-  onSaveTelegramTemplates?: (templates: TelegramTemplate[]) => void;
   onLoadDevFixture: () => void;
   onClearAllData: () => void;
 }
@@ -215,7 +211,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Form: Algorithm weights and Telegram templates */}
+      {/* Form: Algorithm weights */}
       <form onSubmit={handleSaveAll} className="space-y-6">
         {/* SECTION 4: SCHEDULING RULES CONFIG */}
         <div className="bg-white rounded-xl border border-neutral-200 p-5 shadow-2xs space-y-4">

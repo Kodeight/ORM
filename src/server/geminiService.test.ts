@@ -17,7 +17,6 @@ import {
   type GenerateFn,
 } from './geminiService.ts';
 import {
-  buildContactQueue,
   computeIntelligenceCounts,
   computeRequestSourceHash,
   isAnalysisStale,
@@ -263,11 +262,6 @@ export async function runGeminiTests(): Promise<GeminiTestSummary> {
   );
   const scoped = computeIntelligenceCounts(rows, 'sess-other');
   check('Session filter isolates counts', scoped.total === 0);
-  const queue = buildContactQueue(rows);
-  check(
-    'Contact queue excludes cancelled/confirmed',
-    queue.length === 2 && queue.every((q) => q.request.id !== 'c' && q.request.id !== 'd') && queue[0].reasons.length > 0
-  );
 
   const rule = buildRuleBasedSummary('Session X (SX)', counts);
   check('Rule-based fallback summary always available', rule.summary.length > 0 && rule.bullets.length > 0);

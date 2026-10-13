@@ -81,14 +81,10 @@ export const SlotRecommendationModal: React.FC<SlotRecommendationModalProps> = (
         </div>
 
         {/* Student Context Summary Bar */}
-        <div className="px-5 py-3 bg-neutral-50 border-b border-neutral-200 text-xs grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="px-5 py-3 bg-neutral-50 border-b border-neutral-200 text-xs grid grid-cols-2 sm:grid-cols-3 gap-2">
           <div>
             <span className="text-neutral-500 block text-[10px] uppercase font-bold">{t.requests.regularSchedule}</span>
-            <span className="font-semibold text-neutral-800">{request.regularSchedule}</span>
-          </div>
-          <div>
-            <span className="text-neutral-500 block text-[10px] uppercase font-bold">{t.requests.regularTeacher}</span>
-            <span className="font-semibold text-neutral-800">{request.regularTeacherName}</span>
+            <span className="font-semibold text-neutral-800">{request.regularSchedule || 'Non vérifié'}</span>
           </div>
           <div>
             <span className="text-neutral-500 block text-[10px] uppercase font-bold">{t.requests.missedCourseTitle}</span>

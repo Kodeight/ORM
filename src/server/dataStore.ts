@@ -9,14 +9,12 @@ import fs from 'fs';
 import path from 'path';
 import pg from 'pg';
 import {
-  DEFAULT_TELEGRAM_TEMPLATES,
   ExceptionItem,
   MakeUpRequest,
   MakeUpSlot,
   SchoolSession,
   Student,
   Teacher,
-  TelegramTemplate,
   TimetableSlot,
 } from '../types/index.ts';
 import {
@@ -44,7 +42,6 @@ export interface AppDataPayload {
   requests: MakeUpRequest[];
   exceptions: ExceptionItem[];
   schedulingConfig: SchedulingRuleConfig;
-  telegramTemplates: TelegramTemplate[];
   updatedAt: string;
 }
 
@@ -85,7 +82,6 @@ export function getCleanEmptyData(): AppDataPayload {
     requests: [],
     exceptions: [],
     schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
-    telegramTemplates: DEFAULT_TELEGRAM_TEMPLATES,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -327,7 +323,6 @@ export function loadDevFixture(): AppDataPayload {
     requests: INITIAL_REQUESTS,
     exceptions: INITIAL_EXCEPTIONS,
     schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
-    telegramTemplates: DEFAULT_TELEGRAM_TEMPLATES,
     updatedAt: new Date().toISOString(),
   };
 
@@ -356,7 +351,6 @@ export async function loadDevFixtureAsync(): Promise<AppDataPayload> {
     requests: INITIAL_REQUESTS,
     exceptions: INITIAL_EXCEPTIONS,
     schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
-    telegramTemplates: DEFAULT_TELEGRAM_TEMPLATES,
     updatedAt: new Date().toISOString(),
   };
 

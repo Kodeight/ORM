@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { NavSection, Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { MobileNav } from './components/layout/MobileNav';
@@ -23,15 +23,13 @@ import {
   SchoolSessionStatus,
   Student,
   Teacher,
-  TelegramTemplate,
   TimetableSlot,
-  DEFAULT_TELEGRAM_TEMPLATES,
 } from './types';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { isAwaitingTreatment, reconcileImport } from './services/planningManage';
+import { isAwaitingTreatment, reconcileImport, resolveTeachers } from './services/planningManage';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { Logo } from './components/layout/Logo';
@@ -56,7 +54,6 @@ export default function App() {
   const [requests, setRequests] = useState<MakeUpRequest[]>([]);
   const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
   const [schedulingConfig, setSchedulingConfig] = useState<SchedulingRuleConfig>(DEFAULT_SCHEDULING_CONFIG);
-  const [telegramTemplates, setTelegramTemplates] = useState<TelegramTemplate[]>(DEFAULT_TELEGRAM_TEMPLATES);
 
   // Navigation State
   const [currentSection, setCurrentSection] = useState<NavSection>('dashboard');
@@ -179,7 +176,6 @@ export default function App() {
       setRequests(data.requests || []);
       setExceptions(data.exceptions || []);
       if (data.schedulingConfig) setSchedulingConfig(data.schedulingConfig);
-      if (data.telegramTemplates) setTelegramTemplates(data.telegramTemplates);
       loadFailuresRef.current = 0;
       if (pollPaused) setPollPaused(false);
       setDataError(null);
@@ -223,6 +219,11 @@ export default function App() {
 
   // Active Session Object
   const activeSession = schoolSessions.find((s) => s.id === activeSessionId) || schoolSessions[0];
+
+  // Single source of truth for teacher lists: authoritative records merged
+  // with real Planning-derived names. Teachers page, slot dropdowns, and
+  // planning filters all read this — never separate datasets.
+  const resolvedTeachers = useMemo(() => resolveTeachers(teachers, timetable), [teachers, timetable]);
 
   // Derived Counts for Badges
   const pendingRequestsCount = requests.filter(
@@ -560,7 +561,6 @@ export default function App() {
                 timetable={timetable}
                 activeSession={activeSession}
                 schedulingConfig={schedulingConfig}
-                telegramTemplates={telegramTemplates}
                 initialFilter={requestsInitialFilter}
                 onUpdateRequest={handleUpdateRequest}
               />
@@ -620,7 +620,7 @@ export default function App() {
               <MakeUpSlotsView
                 key="slots"
                 slots={slots}
-                teachers={teachers}
+                teachers={resolvedTeachers}
                 activeSession={activeSession}
                 onAddSlot={handleAddSlot}
                 onToggleSlotActive={handleToggleSlotActive}
@@ -639,7 +639,8 @@ export default function App() {
             {currentSection === 'teachers' && (
               <TeachersView
                 key="teachers"
-                teachers={teachers}
+                teachers={resolvedTeachers}
+                loadError={dataError}
                 onUpdateTeacherZoom={handleUpdateTeacherZoom}
               />
             )}
@@ -675,15 +676,10 @@ export default function App() {
               <SettingsView
                 key="settings"
                 schedulingConfig={schedulingConfig}
-                telegramTemplates={telegramTemplates}
                 currentUser={currentUser}
                 onSaveSchedulingConfig={(c) => {
                   setSchedulingConfig(c);
                   syncToServer({ schedulingConfig: c });
-                }}
-                onSaveTelegramTemplates={(t) => {
-                  setTelegramTemplates(t);
-                  syncToServer({ telegramTemplates: t });
                 }}
                 onLoadDevFixture={handleLoadDevFixture}
                 onClearAllData={handleClearAllData}

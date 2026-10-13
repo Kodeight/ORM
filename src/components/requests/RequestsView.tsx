@@ -15,7 +15,6 @@ import {
   MakeUpSlot,
   RequestStatus,
   SchoolSession,
-  TelegramTemplate,
   TimetableSlot,
   ZoomLinkStatus,
 } from '../../types';
@@ -33,7 +32,6 @@ interface RequestsViewProps {
   timetable: TimetableSlot[];
   activeSession: SchoolSession | undefined;
   schedulingConfig: SchedulingRuleConfig;
-  telegramTemplates: TelegramTemplate[];
   onUpdateRequest: (updated: MakeUpRequest) => void;
   initialFilter?: string;
 }
@@ -44,7 +42,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   timetable,
   activeSession,
   schedulingConfig,
-  telegramTemplates,
   onUpdateRequest,
   initialFilter,
 }) => {
@@ -54,7 +51,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
   const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>('ALL');
-  const [contactFilter, setContactFilter] = useState<'ALL' | 'CONTACT'>('ALL');
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
 
@@ -75,19 +71,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     setAiError(null);
   }, [selectedRequest?.id]);
 
-  const CONTACT_PENDING = ['NOT_CHECKED', 'CONTACT_ATTEMPTED', 'ALTERNATIVE_REQUESTED'];
-
   // Filter requests by active school session, status, level and search text
   const filteredRequests = requests.filter((req) => {
     // School Session isolation
     if (activeSession && req.schoolSessionId !== activeSession.id) {
       return false;
-    }
-    // Manual contact queue filter
-    if (contactFilter === 'CONTACT') {
-      if (req.status === 'CANCELLED' || req.status === 'COMPLETED') return false;
-      const pending = req.availabilityStatus && CONTACT_PENDING.includes(req.availabilityStatus);
-      if (!pending && req.aiAnalysis?.needsManualContact !== true) return false;
     }
     // Status filter
     if (statusFilter !== 'ALL' && req.status !== statusFilter) {
@@ -383,9 +371,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   return (
     <PageContainer className="space-y-4 max-w-7xl mx-auto">
       {/* Control Bar: Search, Filters, Add Request */}
-      <PageSection className="bg-white p-4 rounded-xl border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+      <PageSection className="bg-white p-4 rounded-xl border border-neutral-200 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
         {/* Search */}
-        <div className="relative flex-1 min-w-[240px]">
+        <div className="relative flex-1 min-w-0">
           <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -397,7 +385,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
 
         {/* Filters */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           {/* Status Filter */}
           <div className="flex items-center gap-1.5 text-xs">
             <span className="text-neutral-500 text-[11px] font-medium hidden sm:inline">{t.common.status}:</span>
@@ -405,7 +393,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -424,7 +412,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1.1">A1.1</option>
@@ -443,7 +431,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">Tous statuts source</option>
               <option value="planned_today">Planifié aujourd'hui (Vert)</option>
@@ -461,7 +449,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="text-xs px-2.5 py-2 max-w-full rounded-lg border border-neutral-200 bg-neutral-50 font-medium text-neutral-800 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">Tous traitements</option>
               {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
@@ -471,27 +459,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               ))}
             </select>
           </div>
-
-          {/* Manual contact queue toggle */}
-          <button
-            onClick={() => setContactFilter((f) => (f === 'CONTACT' ? 'ALL' : 'CONTACT'))}
-            title="File de contact manuel : qui contacter et pourquoi"
-            className={`flex items-center gap-1.5 text-xs px-2.5 py-2 rounded-lg border font-bold transition cursor-pointer ${
-              contactFilter === 'CONTACT'
-                ? 'bg-orange-600 text-white border-orange-600'
-                : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:border-orange-400'
-            }`}
-          >
-            <UserCheck className="w-3.5 h-3.5" />
-            <span>À contacter</span>
-          </button>
         </div>
       </PageSection>
 
       {/* Main Content Layout: Table/List and Selected Request Drawer */}
       <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Side: Requests Table */}
-        <div className={`${selectedRequest ? 'lg:col-span-7' : 'lg:col-span-12'} bg-white rounded-xl border border-neutral-200 shadow-2xs overflow-hidden transition-all`}>
+        <div className={`${selectedRequest ? 'lg:col-span-7' : 'lg:col-span-12'} min-w-0 bg-white rounded-xl border border-neutral-200 shadow-2xs overflow-hidden transition-all`}>
           <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between text-xs text-neutral-500">
             <span className="font-semibold text-neutral-800">
               {t.requests.displayedCount.replace('{count}', filteredRequests.length.toString())}
@@ -534,9 +508,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                           </span>
                           <span className="text-neutral-700 truncate max-w-[160px]">{req.missedLessonTitle}</span>
                         </div>
-                        <div className="text-[11px] text-neutral-500 mt-0.5">
-                          {t.common.teacher}: {req.regularTeacherName}
-                        </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {getStatusBadge(req.status)}
@@ -575,7 +546,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
                 {filteredRequests.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-12 text-center text-neutral-400 text-xs">
+                    <td colSpan={6} className="py-12 text-center text-neutral-400 text-xs">
                       {t.requests.emptyRequests}
                     </td>
                   </tr>
@@ -587,7 +558,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
         {/* Right Side: Detailed Request Inspector Drawer */}
         {selectedRequest && (
-          <div className="lg:col-span-5 bg-white rounded-xl border border-neutral-200 shadow-lg p-5 space-y-5 sticky top-20">
+          <div className="lg:col-span-5 min-w-0 bg-white rounded-xl border border-neutral-200 shadow-lg p-5 space-y-5 lg:sticky lg:top-20">
             {/* Drawer Header */}
             <div className="flex items-start justify-between pb-3 border-b border-neutral-100">
               <div>
@@ -614,30 +585,26 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
             {/* Context Card */}
             <div className="bg-neutral-50 rounded-lg p-3 text-xs space-y-1.5 border border-neutral-200/80">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-3">
                 <span className="text-neutral-500">{t.requests.regularGroup}</span>
-                <span className="font-semibold text-neutral-800">{selectedRequest.regularGroupId} ({selectedRequest.level})</span>
+                <span className="font-semibold text-neutral-800 text-right">{selectedRequest.regularGroupId ? `${selectedRequest.regularGroupId} (${selectedRequest.level})` : `${selectedRequest.level} · groupe non vérifié`}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-3">
                 <span className="text-neutral-500">{t.requests.regularSchedule}</span>
-                <span className="font-semibold text-neutral-800">{selectedRequest.regularSchedule}</span>
+                <span className="font-semibold text-neutral-800 text-right">{selectedRequest.regularSchedule || 'Horaire non vérifié'}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-neutral-500">{t.requests.regularTeacher}</span>
-                <span className="font-semibold text-neutral-800">{selectedRequest.regularTeacherName}</span>
-              </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-3">
                 <span className="text-neutral-500">{t.requests.absenceReason}</span>
                 <span className="italic text-neutral-700">{selectedRequest.reason}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-3">
                 <span className="text-neutral-500">Soumis le</span>
                 <span className="font-semibold text-neutral-800" title="Horodateur original du formulaire">
                   {selectedRequest.submittedAtRaw || selectedRequest.submissionDate}
                 </span>
               </div>
               {selectedRequest.scheduledDate && (
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-3">
                   <span className="text-neutral-500">Séance planifiée</span>
                   <span className="font-semibold text-neutral-800 font-mono">{selectedRequest.scheduledDate}</span>
                 </div>
@@ -723,7 +690,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               ) : (
                 <div className="space-y-2 text-xs">
                   <p className="text-neutral-600 leading-relaxed">
-                    Aucune analyse pour l’instant. L’analyse résume la demande, détecte les informations manquantes et alimente la file de contact — sans jamais modifier les données source.
+                    Aucune analyse pour l’instant. L’analyse résume la demande et détecte les informations manquantes pour l’arbitrage interne — sans jamais modifier les données source.
                   </p>
                   <button
                     onClick={() => handleAnalyze(selectedRequest)}

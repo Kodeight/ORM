@@ -414,10 +414,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
         studentName: r.studentName,
         studentPhone: r.phone,
         level: r.level,
-        regularGroupId: `GRP-${r.level}-SOIR`,
-        regularSchedule: 'Mardi & Jeudi 18:00 - 20:00',
-        regularTeacherId: 't-weber',
-        regularTeacherName: 'Herr Lukas Weber',
+        // The Google Form does not supply group, schedule, or teacher.
+        // These stay empty until verified against Planning — never invented.
+        regularGroupId: '',
+        regularSchedule: '',
+        regularTeacherId: '',
+        regularTeacherName: '',
         missedLessonNumber: 5,
         missedLessonTitle: r.missedLesson,
         missedDate: r.missedDate,
@@ -847,7 +849,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
               <div className="pt-4 border-t border-neutral-100 space-y-2">
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
                   <span className="text-xs text-neutral-500">
-                    Analyse IA {aiReady === false ? '(non configurée côté serveur)' : 'optionnelle'} : résumés, infos manquantes, file de contact.
+                    Analyse IA {aiReady === false ? '(non configurée côté serveur)' : 'optionnelle'} : résumés, infos manquantes, aide à l’arbitrage interne.
                   </span>
                   <button
                     onClick={handleAnalyzeImported}

@@ -719,12 +719,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-center">
           {[
             { label: 'À vérifier', value: intel.needsReviewCount, onClick: () => onNavigate('requests', 'READY_FOR_REVIEW') },
             { label: 'Infos incomplètes', value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
             { label: 'Propositions validées', value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
-            { label: 'À contacter', value: intel.awaitingContactCount, onClick: () => onNavigate('requests') },
           ].map((item) => (
             <button
               key={item.label}

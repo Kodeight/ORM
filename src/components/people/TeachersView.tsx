@@ -4,17 +4,20 @@ import {
   Mail,
   Calendar,
   Layers,
+  AlertTriangle,
 } from 'lucide-react';
-import { Teacher } from '../../types';
+import type { ResolvedTeacher } from '../../services/planningManage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface TeachersViewProps {
-  teachers: Teacher[];
+  teachers: ResolvedTeacher[];
+  /** Non-auth load failure: shown as an error, never as a fake empty list. */
+  loadError?: string | null;
   onUpdateTeacherZoom?: (teacherId: string, zoomLink: string) => void;
 }
 
-export const TeachersView: React.FC<TeachersViewProps> = ({ teachers }) => {
+export const TeachersView: React.FC<TeachersViewProps> = ({ teachers, loadError }) => {
   const { t } = useLanguage();
 
   return (
@@ -34,6 +37,17 @@ export const TeachersView: React.FC<TeachersViewProps> = ({ teachers }) => {
         </span>
       </PageSection>
 
+      {/* Load failure is an error, never an empty success */}
+      {loadError && (
+        <PageSection className="flex items-start gap-2.5 bg-red-50 border border-red-200 rounded-2xl p-4 text-xs">
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-red-800">Échec du chargement des enseignants</p>
+            <p className="text-red-700 mt-0.5">{loadError}</p>
+          </div>
+        </PageSection>
+      )}
+
       {/* Grid of Teacher Cards */}
       <PageSection className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {teachers.map((teacher) => (
@@ -49,9 +63,16 @@ export const TeachersView: React.FC<TeachersViewProps> = ({ teachers }) => {
                   </div>
                   <div className="min-w-0">
                     <h3 className="font-bold text-sm text-neutral-900 truncate">{teacher.fullName}</h3>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      {teacher.fromPlanning && (
+                        <span className="text-[10px] font-bold px-1.5 py-px rounded bg-amber-100 text-amber-800" title="Nom issu de l'emploi du temps importé — aucun dossier enseignant enregistré">
+                          Planning
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1.5 text-neutral-500 text-[11px] font-mono mt-0.5">
                       <Mail className="w-3 h-3 text-neutral-400" />
-                      <span className="truncate">{teacher.email}</span>
+                      <span className="truncate">{teacher.email || 'E-mail non renseigné'}</span>
                     </div>
                   </div>
                 </div>

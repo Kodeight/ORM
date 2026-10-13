@@ -91,16 +91,16 @@ export function buildRuleBasedSummary(
   if (counts.newCount > 0) parts.push(`${counts.newCount} nouvelle(s) demande(s) à qualifier`);
   if (counts.needsReviewCount > 0) parts.push(`${counts.needsReviewCount} à vérifier`);
   if (counts.withProposalsCount > 0) parts.push(`${counts.withProposalsCount} avec proposition validée`);
-  if (counts.awaitingContactCount > 0) parts.push(`${counts.awaitingContactCount} en attente de contact élève`);
+  if (counts.awaitingContactCount > 0) parts.push(`${counts.awaitingContactCount} en attente de vérification interne`);
   const summary =
     counts.total === 0
       ? `Aucune demande enregistrée pour ${sessionLabel}.`
       : `${counts.total} demande(s) pour ${sessionLabel} : ${parts.join(', ') || 'aucune action urgente'}.`;
   const bullets: string[] = [];
   if (counts.needsReviewCount > 0) bullets.push('Ouvrir la file « À vérifier » et arbitrer les demandes.');
-  if (counts.missingInfoCount > 0) bullets.push('Compléter les informations manquantes ou contacter les élèves.');
+  if (counts.missingInfoCount > 0) bullets.push('Compléter ou vérifier les informations manquantes en interne.');
   if (counts.withProposalsCount > 0) bullets.push('Approuver les propositions validées par le moteur.');
-  if (counts.awaitingContactCount > 0) bullets.push('Consulter la file de contact manuel.');
+  if (counts.awaitingContactCount > 0) bullets.push('Passer en revue les demandes en attente de vérification interne.');
   return { summary, bullets: bullets.slice(0, 5) };
 }
 

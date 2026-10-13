@@ -17,6 +17,7 @@ import {
   mergePlanningLessons,
   reconcileImport,
   replacePlanningLessons,
+  resolveTeachers,
   validateLessonPatch,
 } from './planningManage.ts';
 import type { TimetableSlot } from '../types/index.ts';
@@ -318,6 +319,48 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check('Green row never awaits treatment', isAwaitingTreatment(req({ status: 'READY_FOR_REVIEW', sourceStatus: 'planned_today' })) === false);
   check('Red row never awaits treatment', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'rejected' })) === false);
   check('Ambiguous color never awaits treatment (goes to review)', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'needs_review' })) === false);
+
+  // --- Single teacher source: records + Planning names, nothing invented ---
+  const recs = [
+    { id: 't-1', fullName: 'Dr. Aymen', email: 'a@odak.dz', levels: ['A1'], activeSessions: ['sess-sept-2026'] },
+  ];
+  const planRows = [
+    slot({ id: 'tt-1', teacherName: 'Dr. Aymen', level: 'A1' }),
+    slot({ id: 'tt-2', teacherName: 'Dr. Amani', level: 'A1' }),
+    slot({ id: 'tt-3', teacherName: 'Dr Romaissa', level: 'A2', schoolSessionId: 'sess-jan-2027' }),
+    slot({ id: 'tt-4', teacherName: 'Non assigné', level: 'B1' }),
+    slot({ id: 'tt-5', teacherName: '', level: 'B1' }),
+  ];
+  const resolved = resolveTeachers(recs, planRows);
+  check(
+    'Authoritative record wins and gains planning levels',
+    resolved.some((t) => t.id === 't-1' && t.fromPlanning === false)
+  );
+  check(
+    'Planning-only name appears once, flagged, with derived level+session',
+    (() => {
+      const amani = resolved.find((t) => t.fullName === 'Dr. Amani');
+      return !!amani && amani.fromPlanning === true && amani.id.startsWith('t-planning-') &&
+        amani.levels.includes('A1') && amani.activeSessions.includes('sess-sept-2026');
+    })()
+  );
+  check(
+    'Unassigned/blank planning names are never teachers',
+    !resolved.some((t) => t.fullName === 'Non assigné' || t.fullName === '')
+  );
+  check(
+    'Session scope isolates planning names',
+    resolveTeachers([], planRows, 'sess-sept-2026').length === 2 &&
+      resolveTeachers([], planRows, 'sess-jan-2027').length === 1
+  );
+  check(
+    'Empty records + empty planning yields empty list, never fallbacks',
+    resolveTeachers([], []).length === 0
+  );
+  check(
+    'Absent teacher is not invented',
+    !resolveTeachers(recs, planRows).some((t) => t.fullName === 'Herr Lukas Weber')
+  );
 
   // --- Import reconciliation: decisions survive re-imports ---
   const stored = [

@@ -4,13 +4,14 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { MakeUpSlot, SchoolSession, Teacher } from '../../types';
+import { MakeUpSlot, SchoolSession } from '../../types';
+import type { ResolvedTeacher } from '../../services/planningManage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface MakeUpSlotsViewProps {
   slots: MakeUpSlot[];
-  teachers: Teacher[];
+  teachers: ResolvedTeacher[];
   activeSession: SchoolSession | undefined;
   onAddSlot: (newSlot: MakeUpSlot) => void;
   onToggleSlotActive: (slotId: string) => void;
@@ -30,7 +31,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   // Form State
   const [lessonTitle, setLessonTitle] = useState('');
   const [level, setLevel] = useState('A1.2');
-  const [teacherId, setTeacherId] = useState(teachers[0]?.id || 't-weber');
+  const [teacherId, setTeacherId] = useState(teachers[0]?.id || '');
   const [date, setDate] = useState('2026-10-18');
   const [dayOfWeek, setDayOfWeek] = useState('Dimanche');
   const [startTime, setStartTime] = useState('18:00');
@@ -57,7 +58,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
       lessonTitle: lessonTitle || `Leçon de rattrapage ${level}`,
       level,
       teacherId,
-      teacherName: teacher ? teacher.fullName : 'Enseignant ODAK',
+      teacherName: teacher ? teacher.fullName : 'Non assigné',
       date,
       dayOfWeek,
       startTime,
@@ -246,8 +247,11 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
                     onChange={(e) => setTeacherId(e.target.value)}
                     className="w-full p-2 border border-neutral-300 rounded-lg cursor-pointer"
                   >
+                    {teachers.length === 0 && (
+                      <option value="">Aucun enseignant — importez un planning</option>
+                    )}
                     {teachers.map((t) => (
-                      <option key={t.id} value={t.id}>{t.fullName}</option>
+                      <option key={t.id} value={t.id}>{t.fullName}{t.fromPlanning ? ' (Planning)' : ''}</option>
                     ))}
                   </select>
                 </div>
@@ -314,7 +318,8 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer"
+                  disabled={!teacherId}
+                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                 >
                   {t.slots.createSlotSubmit}
                 </button>

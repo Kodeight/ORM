@@ -1,12 +1,10 @@
 import {
-  DEFAULT_TELEGRAM_TEMPLATES,
   ExceptionItem,
   MakeUpRequest,
   MakeUpSlot,
   SchoolSession,
   Student,
   Teacher,
-  TelegramTemplate,
   TimetableSlot,
 } from '../types/index.ts';
 import {
@@ -20,9 +18,6 @@ import {
 } from './mockData.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './schedulingEngine.ts';
 import { enrichSessionsWithComputedStatus } from './sessionService.ts';
-
-export type { TelegramTemplate };
-export { DEFAULT_TELEGRAM_TEMPLATES };
 
 const STORAGE_KEY_PREFIX = 'odak_rattrapage_';
 
@@ -106,14 +101,6 @@ export class AppState {
     setStored('schedulingConfig', config);
   }
 
-  static getTelegramTemplates(): TelegramTemplate[] {
-    return getStored<TelegramTemplate[]>('telegramTemplates', DEFAULT_TELEGRAM_TEMPLATES);
-  }
-
-  static saveTelegramTemplates(templates: TelegramTemplate[]): void {
-    setStored('telegramTemplates', templates);
-  }
-
   static getAuth(): { isAuthenticated: boolean; user: { name: string; email: string; role: string } | null } {    return getStored('auth', {
       isAuthenticated: true,
       user: {
@@ -147,6 +134,5 @@ export class AppState {
     localStorage.removeItem(STORAGE_KEY_PREFIX + 'requests');
     localStorage.removeItem(STORAGE_KEY_PREFIX + 'exceptions');
     localStorage.removeItem(STORAGE_KEY_PREFIX + 'schedulingConfig');
-    localStorage.removeItem(STORAGE_KEY_PREFIX + 'telegramTemplates');
   }
 }

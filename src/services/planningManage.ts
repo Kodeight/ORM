@@ -90,6 +90,78 @@ export function distinctTeachers(slots: TimetableSlot[]): string[] {
   return [...set].sort((a, b) => a.localeCompare(b, 'fr'));
 }
 
+/** A teacher record plus its provenance. `fromPlanning` entries are real
+ * names parsed from imported Planning lessons — never invented. */
+export interface ResolvedTeacher {
+  id: string;
+  fullName: string;
+  email: string;
+  levels: string[];
+  activeSessions: string[];
+  fromPlanning: boolean;
+}
+
+function teacherSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+/**
+ * Single source of truth for teacher lists. Authoritative `teachers`
+ * records win; names found only in Planning lessons are appended as
+ * planning-derived entries (stable `t-planning-<slug>` ids) with levels
+ * and sessions derived from those lessons. Nothing is invented: an
+ * absent name stays absent.
+ */
+export function resolveTeachers(
+  teachers: Array<{ id: string; fullName: string; email?: string; levels?: string[]; activeSessions?: string[] }>,
+  timetable: TimetableSlot[],
+  sessionId?: string
+): ResolvedTeacher[] {
+  const byName = new Map<string, ResolvedTeacher>();
+  for (const t of teachers || []) {
+    const key = (t.fullName || '').trim().toLowerCase();
+    if (!key) continue;
+    byName.set(key, {
+      id: t.id,
+      fullName: t.fullName,
+      email: t.email || '',
+      levels: [...(t.levels || [])],
+      activeSessions: [...(t.activeSessions || [])],
+      fromPlanning: false,
+    });
+  }
+  const scoped = sessionId ? timetable.filter((s) => s.schoolSessionId === sessionId) : timetable || [];
+  for (const s of scoped) {
+    const name = (s.teacherName || '').trim();
+    if (!name || name === 'Non assigné') continue;
+    const key = name.toLowerCase();
+    const levelPrefix = (s.level || '').toUpperCase().slice(0, 2);
+    const existing = byName.get(key);
+    if (existing) {
+      if (levelPrefix && !existing.levels.includes(levelPrefix)) existing.levels.push(levelPrefix);
+      if (s.schoolSessionId && !existing.activeSessions.includes(s.schoolSessionId)) {
+        existing.activeSessions.push(s.schoolSessionId);
+      }
+    } else {
+      byName.set(key, {
+        id: `t-planning-${teacherSlug(name) || 'sans-nom'}`,
+        fullName: name,
+        email: '',
+        levels: levelPrefix ? [levelPrefix] : [],
+        activeSessions: s.schoolSessionId ? [s.schoolSessionId] : [],
+        fromPlanning: true,
+      });
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.fullName.localeCompare(b.fullName, 'fr'));
+}
+
 /** Distinct group names in scope, sorted. */
 export function distinctGroups(slots: TimetableSlot[]): string[] {
   const set = new Set<string>();
