@@ -767,6 +767,9 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </p>
               <p className="text-[11px] text-neutral-500 tabular-nums">
                 {weekLessonCount} séance{weekLessonCount > 1 ? 's' : ''} affichée{weekLessonCount > 1 ? 's' : ''}
+                {weekLessonCount === 0 && filteredSlots.length > 0 && (
+                  <> — {filteredSlots.length} hors de cette semaine, naviguez avec ‹ ›</>
+                )}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
