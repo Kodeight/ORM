@@ -139,6 +139,28 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   const availableGroups = useMemo(() => distinctGroups(sessionTimetable), [sessionTimetable]);
   const availableTeachers = useMemo(() => distinctTeachers(sessionTimetable), [sessionTimetable]);
 
+  // A group/teacher selected under another level would silently empty the
+  // calendar: reset each when the new level has no such value.
+  React.useEffect(() => {
+    if (selectedGroup !== 'ALL') {
+      const groupValid = sessionTimetable.some(
+        (s) =>
+          (selectedLevel === 'ALL' || (s.level || '').toUpperCase().startsWith(selectedLevel)) &&
+          s.groupName === selectedGroup
+      );
+      if (!groupValid) setSelectedGroup('ALL');
+    }
+    if (selectedTeacher !== 'ALL') {
+      const teacherValid = sessionTimetable.some(
+        (s) =>
+          (selectedLevel === 'ALL' || (s.level || '').toUpperCase().startsWith(selectedLevel)) &&
+          s.teacherName === selectedTeacher
+      );
+      if (!teacherValid) setSelectedTeacher('ALL');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLevel, sessionTimetable]);
+
   // Filtered timetable (shared pure filter: session + level + group +
   // teacher + date range + changed flag + text query)
   const filteredSlots = useMemo(() => {
@@ -162,6 +184,15 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     changedOnly ||
     searchQuery.trim() !== '';
 
+  // Badge count excludes the text query (shown separately in results line).
+  const activeFilterCount =
+    (selectedLevel !== 'ALL' ? 1 : 0) +
+    (selectedGroup !== 'ALL' ? 1 : 0) +
+    (selectedTeacher !== 'ALL' ? 1 : 0) +
+    (dateFrom !== '' ? 1 : 0) +
+    (dateTo !== '' ? 1 : 0) +
+    (changedOnly ? 1 : 0);
+
   const clearAllFilters = () => {
     setSelectedLevel('ALL');
     setSelectedGroup('ALL');
@@ -173,6 +204,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     setNlQuery('');
     setNlNotice(null);
   };
+
+  // Single search experience: keywords (instant) or AI (explicit submit).
+  const [searchMode, setSearchMode] = useState<'keywords' | 'ai'>('keywords');
+  const [showFilters, setShowFilters] = useState(false);
 
   // Natural-language search → validated params applied to real filters.
   const handleNlSearch = async () => {
@@ -390,30 +425,34 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
         </div>
       )}
 
-      {/* Primary Header Card (Apple Precision & High Density) */}
-      <PageSection className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 text-white shadow-xl">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-xs text-neutral-400 mb-1">
-              <span>ODAK Akademie</span>
-              <span>·</span>
-              <span className="text-red-400 font-medium">Session: {activeSession?.name || 'Septembre 2026'}</span>
-              <span>·</span>
-              <span className="tabular-nums font-mono text-neutral-300">{sessionTimetable.length} séances enregistrées</span>
+      {/* Header Card */}
+      <PageSection className="bg-white border border-neutral-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-500 mb-1">
+              <span className="font-semibold text-neutral-700">ODAK Akademie</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-red-600 font-semibold truncate">
+                {activeSession?.name || 'Septembre 2026'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums font-mono bg-neutral-100 px-1.5 py-px rounded">
+                {sessionTimetable.length} séances
+              </span>
             </div>
-            <h1 className="text-xl font-bold tracking-tight text-white">
-              Emploi du Temps & Planning Pédagogique
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900">
+              Emploi du Temps
             </h1>
-            <p className="text-xs text-neutral-400 mt-0.5">
-              Gestion centralisée des plannings officiels par niveau (A1, A2, B1, B2) et synchronisation des groupes.
+            <p className="text-xs text-neutral-500 mt-0.5">
+              Plannings A1, A2, B1, B2 — recherche, filtres et modification des séances.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center bg-neutral-800/80 p-1 rounded-xl border border-neutral-700/60">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center bg-neutral-100 p-1 rounded-xl border border-neutral-200">
               <button
                 onClick={() => handleDownloadTemplate('json')}
-                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-neutral-700 transition flex items-center gap-1.5"
+                className="px-2.5 py-1.5 text-xs text-neutral-600 hover:text-neutral-900 rounded-lg hover:bg-white transition flex items-center gap-1.5"
                 title="Télécharger modèle JSON"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -421,7 +460,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
               <button
                 onClick={() => handleDownloadTemplate('csv')}
-                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-neutral-700 transition flex items-center gap-1.5"
+                className="px-2.5 py-1.5 text-xs text-neutral-600 hover:text-neutral-900 rounded-lg hover:bg-white transition flex items-center gap-1.5"
                 title="Télécharger modèle CSV"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -443,29 +482,33 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
         </div>
 
         {/* Level Selector Tabs & View Controls */}
-        <div className="mt-5 pt-4 border-t border-neutral-800/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="mt-4 pt-4 border-t border-neutral-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Level Filter Tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
+          <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0" role="tablist" aria-label="Niveaux">
             <button
               onClick={() => setSelectedLevel('ALL')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition ${
+              role="tab"
+              aria-selected={selectedLevel === 'ALL'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap ${
                 selectedLevel === 'ALL'
-                  ? 'bg-white text-neutral-900 shadow-sm font-semibold'
-                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
+                  ? 'bg-neutral-900 text-white shadow-sm font-semibold'
+                  : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100'
               }`}
             >
-              Tous les niveaux
+              Tous
             </button>
             {SUPPORTED_LEVELS.map((lvl) => {
               const count = sessionTimetable.filter((s) => (s.level || '').toUpperCase().startsWith(lvl)).length;
               return (
                 <button
                   key={lvl}
+                  role="tab"
+                  aria-selected={selectedLevel === lvl}
                   onClick={() => setSelectedLevel(lvl)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5 whitespace-nowrap ${
                     selectedLevel === lvl
                       ? 'bg-red-600 text-white shadow-sm font-semibold'
-                      : 'text-neutral-400 hover:text-white hover:bg-neutral-800'
+                      : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100'
                   }`}
                 >
                   <span>{lvl}</span>
@@ -475,14 +518,135 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             })}
           </div>
 
-          {/* Group Selector & Search */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Filters toggle with active count */}
+            <button
+              onClick={() => setShowFilters((v) => !v)}
+              aria-expanded={showFilters}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
+                showFilters || activeFilterCount > 0
+                  ? 'bg-neutral-900 text-white border-neutral-900'
+                  : 'text-neutral-700 border-neutral-300 hover:border-neutral-500'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              <span>Filtres</span>
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-px text-[10px] font-bold rounded-full bg-red-600 text-white tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+
+            {/* View toggle */}
+            <div className="flex items-center bg-neutral-100 p-0.5 rounded-lg border border-neutral-200">
+              <button
+                onClick={() => setViewMode('WEEK')}
+                className={`px-2 py-1 text-xs rounded transition ${
+                  viewMode === 'WEEK' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500 hover:text-neutral-900'
+                }`}
+                title="Vue Semaine"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setViewMode('LIST')}
+                className={`px-2 py-1 text-xs rounded transition ${
+                  viewMode === 'LIST' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500 hover:text-neutral-900'
+                }`}
+                title="Vue Liste"
+              >
+                <Layers className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Single search: keywords (instant) or natural language (explicit AI submit) */}
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="flex bg-neutral-100 p-0.5 rounded-lg border border-neutral-200 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
+            {(['keywords', 'ai'] as const).map((mode) => (
+              <button
+                key={mode}
+                role="tab"
+                aria-selected={searchMode === mode}
+                onClick={() => {
+                  setSearchMode(mode);
+                  setNlNotice(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                  searchMode === mode ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500 hover:text-neutral-900'
+                }`}
+              >
+                {mode === 'keywords' ? 'Mots-clés' : 'IA'}
+              </button>
+            ))}
+          </div>
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchMode === 'keywords' ? searchQuery : nlQuery}
+              onChange={(e) => {
+                if (searchMode === 'keywords') setSearchQuery(e.target.value);
+                else setNlQuery(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchMode === 'ai') handleNlSearch();
+              }}
+              placeholder={
+                searchMode === 'keywords'
+                  ? 'Rechercher : titre, prof, groupe, niveau, date…'
+                  : 'Question : ex. cours reportés de B1 la semaine prochaine…'
+              }
+              aria-label={searchMode === 'keywords' ? 'Recherche par mots-clés' : 'Recherche en langage naturel'}
+              className="w-full bg-white text-neutral-900 border border-neutral-300 rounded-lg pl-8 pr-8 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-400"
+            />
+            {(searchQuery.trim() || nlQuery.trim()) && (
+              <button
+                onClick={() => {
+                  setSearchQuery('');
+                  setNlQuery('');
+                  setNlNotice(null);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                aria-label="Effacer la recherche"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          {searchMode === 'ai' && (
+            <button
+              onClick={handleNlSearch}
+              disabled={nlLoading || !nlQuery.trim()}
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white transition cursor-pointer shrink-0"
+            >
+              {nlLoading ? 'Interprétation…' : 'Interpréter'}
+            </button>
+          )}
+        </div>
+        {nlNotice && (
+          <p className="mt-2 text-[11px] text-neutral-500">{nlNotice}</p>
+        )}
+        {searchMode === 'keywords' && searchQuery.trim() && filteredSlots.length > 0 && (
+          <p className="mt-2 text-[11px] text-neutral-500 tabular-nums">
+            {filteredSlots.length} résultat{filteredSlots.length > 1 ? 's' : ''} —{' '}
+            <button onClick={() => handleJumpToLesson(filteredSlots[0])} className="font-bold text-red-700 hover:underline cursor-pointer">
+              aller au premier
+            </button>
+          </p>
+        )}
+
+        {/* Collapsible filter panel (group, teacher, dates, changed) */}
+        {showFilters && (
+          <div className="mt-3 p-3 bg-neutral-50 rounded-xl border border-neutral-200 flex flex-wrap items-center gap-2">
             {availableGroups.length > 0 && (
               <select
                 value={selectedGroup}
                 onChange={(e) => setSelectedGroup(e.target.value)}
                 aria-label="Filtrer par groupe"
-                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+                className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
               >
                 <option value="ALL">Tous les groupes ({availableGroups.length})</option>
                 {availableGroups.map((grp) => (
@@ -498,7 +662,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 value={selectedTeacher}
                 onChange={(e) => setSelectedTeacher(e.target.value)}
                 aria-label="Filtrer par enseignant"
-                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[160px]"
+                className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[170px]"
               >
                 <option value="ALL">Tous les enseignants</option>
                 {availableTeachers.map((name) => (
@@ -515,7 +679,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               onChange={(e) => setDateFrom(e.target.value)}
               aria-label="Date de début"
               title="Date de début"
-              className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+              className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
             />
             <input
               type="date"
@@ -523,7 +687,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               onChange={(e) => setDateTo(e.target.value)}
               aria-label="Date de fin"
               title="Date de fin"
-              className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
+              className="bg-white text-neutral-800 border border-neutral-300 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
             />
 
             <button
@@ -533,83 +697,21 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
                 changedOnly
                   ? 'bg-amber-500 text-white border-amber-500'
-                  : 'text-neutral-400 border-neutral-700 hover:text-white'
+                  : 'text-neutral-600 border-neutral-300 hover:border-neutral-500'
               }`}
             >
               Modifiées
             </button>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Rechercher séance, prof..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Recherche textuelle"
-                className="bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg pl-8 pr-3 py-1.5 text-xs w-48 sm:w-56 focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-500"
-              />
-            </div>
-
             {hasActiveFilters && (
               <button
                 onClick={clearAllFilters}
-                className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-300 hover:text-white hover:bg-neutral-800 transition cursor-pointer"
+                className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60 transition cursor-pointer"
               >
-                Effacer les filtres
+                Tout effacer
               </button>
             )}
-
-            {/* View toggle */}
-            <div className="flex items-center bg-neutral-800 p-0.5 rounded-lg border border-neutral-700">
-              <button
-                onClick={() => setViewMode('WEEK')}
-                className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'WEEK' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'
-                }`}
-                title="Vue Semaine"
-              >
-                <Calendar className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setViewMode('LIST')}
-                className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'LIST' ? 'bg-neutral-700 text-white' : 'text-neutral-400 hover:text-white'
-                }`}
-                title="Vue Liste"
-              >
-                <Layers className="w-3.5 h-3.5" />
-              </button>
-            </div>
           </div>
-        </div>
-
-        {/* Natural-language search row (explicit submit; optional AI layer) */}
-        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={nlQuery}
-              onChange={(e) => setNlQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleNlSearch();
-              }}
-              placeholder="Question en langage naturel : ex. cours reportés de B1 la semaine prochaine…"
-              aria-label="Recherche en langage naturel"
-              className="w-full bg-neutral-800 text-neutral-200 border border-neutral-700 rounded-lg pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-500"
-            />
-          </div>
-          <button
-            onClick={handleNlSearch}
-            disabled={nlLoading || !nlQuery.trim()}
-            className="px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-700 hover:bg-neutral-600 disabled:opacity-50 text-white transition cursor-pointer shrink-0"
-          >
-            {nlLoading ? 'Interprétation…' : 'Recherche IA'}
-          </button>
-        </div>
-        {nlNotice && (
-          <p className="mt-2 text-[11px] text-neutral-400">{nlNotice}</p>
         )}
       </PageSection>
 

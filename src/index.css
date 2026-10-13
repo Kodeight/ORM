@@ -54,8 +54,9 @@
     user-select: none;
   }
 
-  /* Visible but restrained halo: stronger core than v1 (screenshot showed
-     no perceptible glow), still fading to transparent inside its own box. */
+  /* Visible but restrained halo: production screenshots showed no
+     perceptible glow at lower alphas, so the core is strengthened while
+     the closest-side fade still ends transparent inside its own box. */
   .odak-logo-glow {
     position: absolute;
     left: 50%;
@@ -66,8 +67,8 @@
     border-radius: 9999px;
     background: radial-gradient(
       closest-side,
-      rgba(var(--odak-glow-red), 0.22),
-      rgba(var(--odak-glow-amber), 0.09) 52%,
+      rgba(var(--odak-glow-red), 0.28),
+      rgba(var(--odak-glow-amber), 0.12) 52%,
       transparent 72%
     );
     pointer-events: none;
