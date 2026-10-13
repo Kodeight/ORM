@@ -423,6 +423,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
         missedDate: r.missedDate,
         reason: 'Google Sheets Import (Read-only)',
         submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || new Date().toISOString().split('T')[0],
+        // Full original Horodateur, preserved verbatim and separate from
+        // the normalized submission date used by the scheduling engine.
+        submittedAtRaw: r.horodateur || '',
         status: mappedStatus,
         priority: 'NORMAL',
         availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
@@ -781,7 +784,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                             <td className="p-2.5 text-neutral-600 max-w-xs truncate">{row.missedLesson}</td>
                             <td className="p-2.5">
                               {row.isTreated ? (
-                                <span className="inline-flex items-center gap-1 text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-semibold text-[10px]">
+                                <span className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded font-semibold text-[10px]">
                                   Traité dans la feuille
                                 </span>
                               ) : (

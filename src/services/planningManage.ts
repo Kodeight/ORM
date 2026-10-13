@@ -10,6 +10,8 @@
  */
 import {
   AuditEvent,
+  ExceptionItem,
+  MakeUpRequest,
   TimetableSlot,
 } from '../types/index.ts';
 import {
@@ -517,4 +519,136 @@ export function countManualEdits(
       (s.level || '').toUpperCase().startsWith(prefix) &&
       s.manualEdit
   ).length;
+}
+
+// ---------------------------------------------------------------------------
+// Treatment categories (single shared interpretation for list, badges,
+// filters, and dashboard — derived from source formatting first)
+// ---------------------------------------------------------------------------
+
+export type TreatmentCategory =
+  | 'UNTREATED'
+  | 'REJECTED'
+  | 'PLANNED_TODAY'
+  | 'PLANNED_OTHER'
+  | 'NEEDS_REVIEW';
+
+export const TREATMENT_CATEGORY_LABELS: Record<TreatmentCategory, string> = {
+  UNTREATED: 'Non traitée',
+  REJECTED: 'Refusée',
+  PLANNED_TODAY: 'Planifiée aujourd’hui',
+  PLANNED_OTHER: 'Planifiée autre jour',
+  NEEDS_REVIEW: 'À vérifier',
+};
+
+/**
+ * Derives one display category per request. Truthful precedence:
+ * 1. Cancelled workflow status or rejected source → REJECTED.
+ * 2. Planned source colors → their day scope.
+ * 3. Terminal COMPLETED → PLANNED_OTHER (resolved history, never untreated).
+ * 4. A resolved assignment (confirmed slot date or scheduled date):
+ *    today → PLANNED_TODAY, future → PLANNED_OTHER, past → NEEDS_REVIEW.
+ * 5. Ambiguous source/review status → NEEDS_REVIEW.
+ * 6. Everything else → UNTREATED (never invents scheduled/rejected).
+ */
+export function categorizeRequest(
+  req: MakeUpRequest,
+  slots: TimetableSlot[] = [],
+  todayISO = ''
+): TreatmentCategory {
+  if (req.status === 'CANCELLED' || req.sourceStatus === 'rejected') return 'REJECTED';
+  if (req.sourceStatus === 'planned_today') return 'PLANNED_TODAY';
+  if (req.sourceStatus === 'planned_other_day') return 'PLANNED_OTHER';
+  if (req.status === 'COMPLETED') return 'PLANNED_OTHER';
+
+  let assignedDate = '';
+  if (req.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(req.scheduledDate)) {
+    assignedDate = req.scheduledDate;
+  } else if (req.confirmedSlotId) {
+    const slot = slots.find((s) => s.id === req.confirmedSlotId);
+    if (slot?.date && /^\d{4}-\d{2}-\d{2}$/.test(slot.date)) assignedDate = slot.date;
+  }
+  if (assignedDate && todayISO) {
+    if (assignedDate === todayISO) return 'PLANNED_TODAY';
+    if (assignedDate > todayISO) return 'PLANNED_OTHER';
+    return 'NEEDS_REVIEW';
+  }
+
+  if (req.sourceStatus === 'needs_review' || req.status === 'NEEDS_REVIEW') return 'NEEDS_REVIEW';
+  return 'UNTREATED';
+}
+
+// ---------------------------------------------------------------------------
+// Import reconciliation (pure): re-imports never overwrite ORM decisions
+// ---------------------------------------------------------------------------
+
+export interface ImportReconciliation {
+  /** Full next request list (fresh prepended, conflicts updated in place). */
+  nextRequests: MakeUpRequest[];
+  /** Full next exception list (new conflicts prepended). */
+  nextExceptions: ExceptionItem[];
+  freshCount: number;
+  conflictCount: number;
+}
+
+/**
+ * Reconciles an import batch against existing records. Rules:
+ * - Unknown stable IDs → created as-is.
+ * - Known IDs with unchanged source color → skipped (idempotent retry).
+ * - Known IDs with a changed source color → ORM status, session assignment,
+ *   and workflow fields are preserved; only the stored source color moves
+ *   forward, and one unresolved SOURCE_CONFLICT exception is recorded
+ *   (existing open conflicts are refreshed, never duplicated).
+ * - A failed save is the caller's concern: this function never deletes.
+ */
+export function reconcileImport(
+  existingRequests: MakeUpRequest[],
+  incomingScoped: MakeUpRequest[],
+  existingExceptions: ExceptionItem[]
+): ImportReconciliation {
+  const byId = new Map(existingRequests.map((r) => [r.id, r]));
+  const fresh: MakeUpRequest[] = [];
+  const updatedById = new Map<string, MakeUpRequest>();
+  const newExceptions: ExceptionItem[] = [];
+
+  for (const incoming of incomingScoped) {
+    const existing = byId.get(incoming.id);
+    if (!existing) {
+      fresh.push(incoming);
+      continue;
+    }
+    const prevSource = existing.sourceStatus || 'untreated';
+    const nextSource = incoming.sourceStatus || 'untreated';
+    if (prevSource === nextSource) continue;
+    updatedById.set(existing.id, { ...existing, sourceStatus: incoming.sourceStatus });
+    const alreadyOpen = existingExceptions.some(
+      (e) => e.requestId === existing.id && e.type === 'SOURCE_CONFLICT' && !e.resolved
+    );
+    if (!alreadyOpen) {
+      newExceptions.push({
+        id: `exc-${Date.now()}-${existing.id}`,
+        requestId: existing.id,
+        schoolSessionId: existing.schoolSessionId,
+        studentName: existing.studentName,
+        type: 'SOURCE_CONFLICT',
+        severity: 'WARNING',
+        explanation: `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
+        submittedInfo: {
+          rawStudentName: existing.studentName,
+          rawLesson: existing.missedLessonTitle,
+          rawDate: existing.missedDate,
+          rawPhone: existing.studentPhone,
+        },
+        suggestedAction: 'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.',
+        resolved: false,
+      });
+    }
+  }
+
+  return {
+    nextRequests: [...fresh, ...existingRequests.map((r) => updatedById.get(r.id) || r)],
+    nextExceptions: [...newExceptions, ...existingExceptions],
+    freshCount: fresh.length,
+    conflictCount: updatedById.size,
+  };
 }

@@ -31,6 +31,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
+import { reconcileImport } from './services/planningManage';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { Logo } from './components/layout/Logo';
@@ -391,24 +392,32 @@ export default function App() {
     const scoped = activeSession
       ? newRequests.filter((r) => r.schoolSessionId === activeSession.id)
       : newRequests;
-    // Idempotency: stable source IDs (REQ-<shortCode>-<row>) never duplicate.
-    const existingIds = new Set(requests.map((r) => r.id));
-    const nonDuplicates = scoped.filter((r) => !existingIds.has(r.id));
-    if (nonDuplicates.length === 0) {
+    // Reconciliation (pure helper): fresh rows pass, identical re-imports
+    // are skipped, source-color changes preserve ORM decisions and open
+    // reviewable conflicts instead of overwriting.
+    const { nextRequests, nextExceptions, freshCount, conflictCount } = reconcileImport(
+      requests,
+      scoped,
+      exceptions
+    );
+    if (freshCount === 0 && conflictCount === 0) {
       showToast('Aucune nouvelle demande : doublons ignorés.', 'info');
       setCurrentSection('requests');
       return;
     }
-    const nextRequests = [...nonDuplicates, ...requests];
     setRequests(nextRequests);
-    syncToServer({ requests: nextRequests }).then(async (ok) => {
+    setExceptions(nextExceptions);
+    syncToServer({ requests: nextRequests, exceptions: nextExceptions }).then(async (ok) => {
       if (!ok) {
         setRequests(requests);
+        setExceptions(exceptions);
         showToast('Échec de l’import : données existantes préservées.', 'error');
         return;
       }
       await loadPersistedData();
-      showToast(`${nonDuplicates.length} demandes importées avec succès.`);
+      const parts = [`${freshCount} nouvelle(s)`];
+      if (conflictCount > 0) parts.push(`${conflictCount} conflit(s) de couleur à vérifier`);
+      showToast(`Import : ${parts.join(', ')}.`);
     });
     setCurrentSection('requests');
   };

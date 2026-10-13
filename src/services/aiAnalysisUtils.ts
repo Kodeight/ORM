@@ -204,21 +204,3 @@ export function buildContactQueue(
       return { request: r, reasons };
     });
 }
-
-/** Clipboard text for manual outreach. No message is ever sent automatically. */
-export function buildContactClipboardText(
-  req: MakeUpRequest,
-  proposalSummary?: string
-): string {
-  const lines = [
-    `Demande ${req.id} — ${req.studentName} (${req.level})`,
-    `Groupe : ${req.regularGroupId} — ${req.regularSchedule}`,
-    `Cours manqué : ${req.missedLessonTitle} (n°${req.missedLessonNumber}) le ${req.missedDate}`,
-    `Téléphone : ${req.studentPhone || 'non renseigné'}`,
-  ];
-  if (proposalSummary) lines.push(`Proposition validée : ${proposalSummary}`);
-  if (req.aiAnalysis?.missingInformation.length) {
-    lines.push(`À clarifier : ${req.aiAnalysis.missingInformation.join(' ; ')}`);
-  }
-  return lines.join('\n');
-}

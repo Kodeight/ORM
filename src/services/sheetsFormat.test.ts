@@ -8,6 +8,7 @@ import {
   extractSpreadsheetId,
   isPlaceholderSpreadsheetId,
   normalizeSheetsConfigInput,
+  classifySourceRow,
   GOOGLE_SAMPLE_SPREADSHEET_ID,
 } from './sheetsFormat.ts';
 import {
@@ -101,6 +102,84 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     samples.every((s) => serverIsPlaceholder(s) === isPlaceholderSpreadsheetId(s))
   );
   check('Sample constant identical on both sides', serverSample === GOOGLE_SAMPLE_SPREADSHEET_ID);
+
+  // Source-color classification (business rules, exact).
+  const noFill = classifySourceRow([{}, { userEnteredFormat: {} }]);
+  check(
+    'Uncolored cells → untreated, fill none',
+    noFill.sourceStatus === 'untreated' && noFill.fillKind === 'none' && noFill.isTreated === false
+  );
+
+  const whiteFill = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 1, green: 1, blue: 1 } } },
+  ]);
+  check(
+    'Explicit white fill → untreated but recorded as white',
+    whiteFill.sourceStatus === 'untreated' && whiteFill.fillKind === 'white' && whiteFill.isTreated === false
+  );
+
+  const yellow = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 1, green: 1, blue: 0.4 } } },
+  ]);
+  check(
+    'Yellow fill → planned for another day',
+    yellow.sourceStatus === 'planned_other_day' && yellow.fillKind === 'color' && yellow.isTreated === true
+  );
+
+  const green = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.3, green: 0.85, blue: 0.4 } } },
+  ]);
+  check(
+    'Green fill → planned for today',
+    green.sourceStatus === 'planned_today' && green.isTreated === true
+  );
+
+  const red = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.9, green: 0.2, blue: 0.2 } } },
+  ]);
+  check(
+    'Red fill → rejected',
+    red.sourceStatus === 'rejected' && red.isTreated === false
+  );
+
+  // Conditional formatting lives only in effectiveFormat — must win.
+  const conditional = classifySourceRow([
+    { effectiveFormat: { backgroundColor: { red: 1, green: 1, blue: 0.4 } } },
+  ]);
+  check(
+    'Conditional (effective-only) yellow is interpreted',
+    conditional.sourceStatus === 'planned_other_day'
+  );
+
+  // Displayed color wins over a conflicting user-entered fill.
+  const conflict = classifySourceRow([
+    {
+      userEnteredFormat: { backgroundColor: { red: 0.9, green: 0.2, blue: 0.2 } },
+      effectiveFormat: { backgroundColor: { red: 0.3, green: 0.85, blue: 0.4 } },
+    },
+  ]);
+  check(
+    'Effective displayed color overrides conflicting entered fill',
+    conflict.sourceStatus === 'planned_today'
+  );
+
+  // Theme colors via backgroundColorStyle.
+  const themeRed = classifySourceRow([
+    { userEnteredFormat: { backgroundColorStyle: { rgbColor: { red: 0.9, green: 0.2, blue: 0.2 } } } },
+  ]);
+  check(
+    'Theme-color red via backgroundColorStyle → rejected',
+    themeRed.sourceStatus === 'rejected'
+  );
+
+  // Ambiguous color → review, never guessed.
+  const purple = classifySourceRow([
+    { userEnteredFormat: { backgroundColor: { red: 0.6, green: 0.3, blue: 0.8 } } },
+  ]);
+  check(
+    'Ambiguous color → needs_review',
+    purple.sourceStatus === 'needs_review' && purple.isTreated === false
+  );
 
   return { passed, failed, logs };
 }

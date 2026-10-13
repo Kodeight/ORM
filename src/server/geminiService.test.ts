@@ -17,7 +17,6 @@ import {
   type GenerateFn,
 } from './geminiService.ts';
 import {
-  buildContactClipboardText,
   buildContactQueue,
   computeIntelligenceCounts,
   computeRequestSourceHash,
@@ -269,8 +268,6 @@ export async function runGeminiTests(): Promise<GeminiTestSummary> {
     'Contact queue excludes cancelled/confirmed',
     queue.length === 2 && queue.every((q) => q.request.id !== 'c' && q.request.id !== 'd') && queue[0].reasons.length > 0
   );
-  const clip = buildContactClipboardText(rows[1], 'Mercredi 18:00 (Weber)');
-  check('Clipboard text is copy-only (pure string)', clip.includes('REQ-') === false && clip.includes('b') && clip.includes('0555000000'));
 
   const rule = buildRuleBasedSummary('Session X (SX)', counts);
   check('Rule-based fallback summary always available', rule.summary.length > 0 && rule.bullets.length > 0);

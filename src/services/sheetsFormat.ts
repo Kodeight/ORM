@@ -95,3 +95,111 @@ export function normalizeSheetsConfigInput(
       (typeof worksheetInput === 'string' ? worksheetInput.trim() : '') || fallbackWorksheet,
   };
 }
+
+export type SourceStatusValue =
+  | 'planned_other_day'
+  | 'planned_today'
+  | 'rejected'
+  | 'untreated'
+  | 'needs_review';
+
+export type SourceFillKind = 'none' | 'white' | 'color';
+
+export interface SourceRgb {
+  red?: number;
+  green?: number;
+  blue?: number;
+}
+
+export interface SourceCellFormat {
+  userEnteredFormat?: {
+    backgroundColor?: SourceRgb;
+    backgroundColorStyle?: { rgbColor?: SourceRgb };
+  };
+  effectiveFormat?: {
+    backgroundColor?: SourceRgb;
+    backgroundColorStyle?: { rgbColor?: SourceRgb };
+  };
+}
+
+export interface SourceColorClassification {
+  sourceStatus: SourceStatusValue;
+  fillKind: SourceFillKind;
+  isTreated: boolean;
+}
+
+function pickDisplayedBg(cell: SourceCellFormat): { rgb: SourceRgb | undefined; explicit: boolean } {
+  const eff = cell.effectiveFormat;
+  const entered = cell.userEnteredFormat;
+  const effBg = eff?.backgroundColor || eff?.backgroundColorStyle?.rgbColor;
+  if (effBg) return { rgb: effBg, explicit: Boolean(entered?.backgroundColor || entered?.backgroundColorStyle?.rgbColor) };
+  const enteredBg = entered?.backgroundColor || entered?.backgroundColorStyle?.rgbColor;
+  if (enteredBg) return { rgb: enteredBg, explicit: true };
+  return { rgb: undefined, explicit: false };
+}
+
+function isWhite(rgb: SourceRgb): boolean {
+  const r = rgb.red ?? 1;
+  const g = rgb.green ?? 1;
+  const b = rgb.blue ?? 1;
+  return r >= 0.98 && g >= 0.98 && b >= 0.98;
+}
+
+/**
+ * Classifies one source row's treatment status from actual cell formatting.
+ * Business rules (exact):
+ * - Displayed color wins: effectiveFormat (includes conditional-formatting
+ *   results) is preferred, then user-entered fills, including theme colors
+ *   exposed as backgroundColorStyle.rgbColor.
+ * - No fill → untreated. Explicit white fill → untreated, recorded as white.
+ * - Yellow → planned_other_day; green → planned_today; red → rejected.
+ * - Anything else colored → needs_review (never guessed).
+ */
+export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassification {
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let colorCount = 0;
+  let whiteExplicit = false;
+
+  for (const cell of cells) {
+    const { rgb, explicit } = pickDisplayedBg(cell || {});
+    if (!rgb) continue;
+    const r = rgb.red ?? 1;
+    const g = rgb.green ?? 1;
+    const b = rgb.blue ?? 1;
+    if (r < 0.98 || g < 0.98 || b < 0.98) {
+      rSum += r;
+      gSum += g;
+      bSum += b;
+      colorCount++;
+    } else if (explicit) {
+      whiteExplicit = true;
+    }
+  }
+
+  if (colorCount === 0) {
+    return {
+      sourceStatus: 'untreated',
+      fillKind: whiteExplicit ? 'white' : 'none',
+      isTreated: false,
+    };
+  }
+
+  const avgR = rSum / colorCount;
+  const avgG = gSum / colorCount;
+  const avgB = bSum / colorCount;
+
+  let sourceStatus: SourceStatusValue;
+  if (avgR > 0.8 && avgG > 0.8 && avgB < 0.6) {
+    sourceStatus = 'planned_other_day';
+  } else if (avgG > avgR && avgG > avgB && avgG > 0.6) {
+    sourceStatus = 'planned_today';
+  } else if (avgR > 0.7 && avgG < 0.5 && avgB < 0.5) {
+    sourceStatus = 'rejected';
+  } else {
+    sourceStatus = 'needs_review';
+  }
+
+  return { sourceStatus, fillKind: 'color', isTreated: sourceStatus === 'planned_other_day' || sourceStatus === 'planned_today' };
+}

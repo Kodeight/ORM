@@ -229,6 +229,8 @@ export interface MakeUpRequest {
   missedDate: string;
   reason: string;
   submissionDate: string;
+  /** Full original Google Forms Horodateur (date + time as submitted). */
+  submittedAtRaw?: string;
 
   // Statuses
   status: RequestStatus;
@@ -236,6 +238,8 @@ export interface MakeUpRequest {
   availabilityStatus: AvailabilityStatus;
   availabilityNotes?: string;
   sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
+  /** Assigned makeup-session date from a treatment decision (YYYY-MM-DD). */
+  scheduledDate?: string;
 
   // AI analysis (Gemini) — optional intelligence layer, stored separately
   // from authoritative fields. Never the source of truth.
@@ -262,7 +266,8 @@ export type ExceptionType =
   | 'TIMETABLE_CONFLICT'
   | 'CAPACITY_FULL'
   | 'DUPLICATE_REQUEST'
-  | 'NO_SLOTS_AVAILABLE';
+  | 'NO_SLOTS_AVAILABLE'
+  | 'SOURCE_CONFLICT';
 
 export interface ExceptionItem {
   id: string;

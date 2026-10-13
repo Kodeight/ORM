@@ -37,6 +37,11 @@ import {
   filterDashboardRequests,
   teacherOptionsForLevel,
 } from '../../services/dashboardStats';
+import {
+  categorizeRequest,
+  TREATMENT_CATEGORY_LABELS,
+  type TreatmentCategory,
+} from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import type { AuthenticatedUser } from '../../server/auth';
 
@@ -66,6 +71,14 @@ const STATUS_META: Record<string, { label: string; dot: string; text: string }> 
   TREATED: { label: 'Traitée', dot: 'bg-emerald-500', text: 'text-emerald-400' },
   COMPLETED: { label: 'Terminée', dot: 'bg-neutral-500', text: 'text-neutral-400' },
   CANCELLED: { label: 'Annulée', dot: 'bg-neutral-600', text: 'text-neutral-500' },
+};
+
+const TREATMENT_DOT_CLASSES: Record<TreatmentCategory, string> = {
+  UNTREATED: 'bg-neutral-400',
+  REJECTED: 'bg-red-500',
+  PLANNED_TODAY: 'bg-emerald-400',
+  PLANNED_OTHER: 'bg-amber-400',
+  NEEDS_REVIEW: 'bg-rose-400',
 };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -321,10 +334,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-neutral-400">À traiter</span>
-            <span className="w-2 h-2 rounded-full bg-amber-400" />
+            <span className="w-2 h-2 rounded-full bg-neutral-500" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-amber-300 tabular-nums tracking-tight">{stats.pending}</span>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.pending}</span>
             <span className="text-[11px] text-neutral-500 block mt-0.5">En attente d’attribution</span>
           </div>
         </button>
@@ -351,10 +364,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-neutral-400">Confirmées</span>
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="w-2 h-2 rounded-full bg-neutral-500" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-emerald-400 tabular-nums tracking-tight">{stats.confirmed}</span>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.confirmed}</span>
             <span className="text-[11px] text-neutral-500 block mt-0.5">Placées ou traitées</span>
           </div>
         </button>
@@ -366,10 +379,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-neutral-400">Exceptions</span>
-            <span className="w-2 h-2 rounded-full bg-red-500" />
+            <span className="w-2 h-2 rounded-full bg-neutral-500" />
           </div>
           <div>
-            <span className="text-2xl font-bold text-red-400 tabular-nums tracking-tight">{stats.exceptions}</span>
+            <span className="text-2xl font-bold text-white tabular-nums tracking-tight">{stats.exceptions}</span>
             <span className="text-[11px] text-neutral-500 block mt-0.5">Cas non résolus</span>
           </div>
         </button>
@@ -388,6 +401,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-[11px] text-neutral-500 block mt-0.5">Séances ouvertes</span>
           </div>
         </button>
+      </PageSection>
+
+      {/* Treatment categories (shared business interpretation of source colors) */}
+      <PageSection className="bg-neutral-900/80 border border-neutral-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+        <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wide">État de traitement</span>
+        {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => {
+          const count = filteredRequests.filter(
+            (r) => categorizeRequest(r, slots, todayISO) === cat
+          ).length;
+          return (
+            <button
+              key={cat}
+              onClick={() => onNavigate('requests')}
+              title="Voir les demandes"
+              className="flex items-center gap-1.5 text-xs cursor-pointer group"
+            >
+              <span className={`w-2 h-2 rounded-full ${TREATMENT_DOT_CLASSES[cat]}`} />
+              <span className="text-neutral-400 group-hover:text-neutral-200 transition">{TREATMENT_CATEGORY_LABELS[cat]}</span>
+              <span className="font-bold text-white tabular-nums">{count}</span>
+            </button>
+          );
+        })}
       </PageSection>
 
       {/* 4. MAIN OPERATIONAL PANELS & PROMINENT ANALYTICS CHART (Reference B Balanced Columns) */}

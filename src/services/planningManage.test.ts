@@ -5,6 +5,7 @@
  */
 import {
   applyLessonUpdateToState,
+  categorizeRequest,
   countManualEdits,
   distinctGroups,
   distinctTeachers,
@@ -13,10 +14,38 @@ import {
   lessonIdentityKey,
   LessonUpdateError,
   mergePlanningLessons,
+  reconcileImport,
   replacePlanningLessons,
   validateLessonPatch,
 } from './planningManage.ts';
 import type { TimetableSlot } from '../types/index.ts';
+import type { ExceptionItem, MakeUpRequest } from '../types/index.ts';
+
+function req(over: Partial<MakeUpRequest> = {}): MakeUpRequest {
+  return {
+    id: 'REQ-1',
+    schoolSessionId: 'sess-sept-2026',
+    studentId: 'stu-1',
+    studentName: 'Test Élève',
+    studentPhone: '0555000000',
+    level: 'A1.1',
+    regularGroupId: 'GRP-A1',
+    regularSchedule: 'Lun 18:00',
+    regularTeacherId: 't-1',
+    regularTeacherName: 'Dr. Aymen',
+    missedLessonNumber: 1,
+    missedLessonTitle: 'Lektion 1',
+    missedDate: '2026-10-01',
+    reason: 'Absence',
+    submissionDate: '2026-10-02',
+    status: 'NEW',
+    priority: 'NORMAL',
+    availabilityStatus: 'NOT_CHECKED',
+    zoomStatus: 'MISSING',
+    auditLog: [],
+    ...over,
+  };
+}
 
 export interface PlanningManageSummary {
   passed: number;
@@ -224,6 +253,132 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Identity key stable',
     lessonIdentityKey(slot({})) === lessonIdentityKey(slot({ id: 'other', lessonTitle: 'Different' }))
+  );
+
+  // --- Treatment categories (single shared interpretation) ---
+  check('Untreated stays untreated', categorizeRequest(req(), [], '2026-10-12') === 'UNTREATED');
+  check(
+    'Cancelled workflow status → rejected even with planned source',
+    categorizeRequest(req({ status: 'CANCELLED', sourceStatus: 'planned_today' }), [], '2026-10-12') === 'REJECTED'
+  );
+  check(
+    'Rejected source → rejected',
+    categorizeRequest(req({ status: 'READY_FOR_REVIEW', sourceStatus: 'rejected' }), [], '2026-10-12') === 'REJECTED'
+  );
+  check(
+    'Planned-today source → planned today',
+    categorizeRequest(req({ sourceStatus: 'planned_today' }), [], '2026-10-12') === 'PLANNED_TODAY'
+  );
+  check(
+    'Planned-other-day source → planned other',
+    categorizeRequest(req({ sourceStatus: 'planned_other_day' }), [], '2026-10-12') === 'PLANNED_OTHER'
+  );
+  check(
+    'Completed terminal record never untreated',
+    categorizeRequest(req({ status: 'COMPLETED' }), [], '2026-10-12') === 'PLANNED_OTHER'
+  );
+  check(
+    'Assigned date matching today → planned today (no invented slot)',
+    categorizeRequest(req({ scheduledDate: '2026-10-12' }), [], '2026-10-12') === 'PLANNED_TODAY'
+  );
+  check(
+    'Future assigned date → planned other',
+    categorizeRequest(req({ scheduledDate: '2026-10-20' }), [], '2026-10-12') === 'PLANNED_OTHER'
+  );
+  check(
+    'Overdue assignment → review, not silent',
+    categorizeRequest(req({ scheduledDate: '2026-10-01' }), [], '2026-10-12') === 'NEEDS_REVIEW'
+  );
+  check(
+    'Confirmed slot date resolves scope from real slot data',
+    categorizeRequest(
+      req({ confirmedSlotId: 'slot-today' }),
+      [slot({ id: 'slot-today', date: '2026-10-12' })],
+      '2026-10-12'
+    ) === 'PLANNED_TODAY'
+  );
+  check(
+    'Unknown slot reference is not invented',
+    categorizeRequest(req({ confirmedSlotId: 'slot-ghost' }), [], '2026-10-12') === 'UNTREATED'
+  );
+  check(
+    'Ambiguous source → review',
+    categorizeRequest(req({ sourceStatus: 'needs_review' }), [], '2026-10-12') === 'NEEDS_REVIEW'
+  );
+  check(
+    'Approved manual booking without source color stays untreated, not scheduled',
+    categorizeRequest(req({ status: 'APPROVED' }), [], '2026-10-12') === 'UNTREATED'
+  );
+
+  // --- Import reconciliation: decisions survive re-imports ---
+  const stored = [
+    req({ id: 'REQ-A', status: 'CANCELLED', sourceStatus: 'rejected', confirmedSlotId: undefined }),
+    req({ id: 'REQ-B', status: 'APPROVED', sourceStatus: 'planned_today', confirmedSlotId: 'slot-1' }),
+    req({ id: 'REQ-C', status: 'READY_FOR_REVIEW' }),
+  ];
+  // Identical re-import: pure no-op (idempotent).
+  const same = reconcileImport(
+    stored,
+    stored.map((r) => ({ ...r })),
+    []
+  );
+  check(
+    'Identical re-import changes nothing',
+    same.freshCount === 0 && same.conflictCount === 0 &&
+      same.nextRequests.length === 3 && same.nextExceptions.length === 0
+  );
+  // Rejected request re-imported: rejection + assignment preserved.
+  const stillRejected = reconcileImport(
+    stored,
+    [{ ...stored[0] }],
+    []
+  );
+  check(
+    'Existing rejection preserved on re-import',
+    stillRejected.conflictCount === 0 &&
+      stillRejected.nextRequests.find((r) => r.id === 'REQ-A')!.status === 'CANCELLED'
+  );
+  // Source color change vs ORM decision: preserved + conflict flagged.
+  const conflicted = reconcileImport(
+    stored,
+    [{ ...stored[1], sourceStatus: 'rejected' }],
+    []
+  );
+  const kept = conflicted.nextRequests.find((r) => r.id === 'REQ-B')!;
+  check(
+    'Color conflict preserves ORM status, slot, and session',
+    conflicted.conflictCount === 1 &&
+      kept.status === 'APPROVED' &&
+      kept.confirmedSlotId === 'slot-1' &&
+      kept.schoolSessionId === 'sess-sept-2026' &&
+      kept.sourceStatus === 'rejected'
+  );
+  check(
+    'Color conflict opens one reviewable exception',
+    conflicted.nextExceptions.length === 1 &&
+      conflicted.nextExceptions[0].type === 'SOURCE_CONFLICT' &&
+      conflicted.nextExceptions[0].resolved === false &&
+      conflicted.nextExceptions[0].requestId === 'REQ-B'
+  );
+  // Repeat conflict does not duplicate the open exception.
+  const again = reconcileImport(
+    conflicted.nextRequests,
+    [{ ...stored[1], sourceStatus: 'rejected' }],
+    conflicted.nextExceptions
+  );
+  check(
+    'Repeated conflict never duplicates the open exception',
+    again.conflictCount === 0 && again.nextExceptions.length === 1
+  );
+  // Fresh rows still import alongside conflicts.
+  const mixed = reconcileImport(
+    stored,
+    [{ ...stored[1], sourceStatus: 'rejected' }, req({ id: 'REQ-NEW', status: 'READY_FOR_REVIEW' })],
+    []
+  );
+  check(
+    'Fresh rows import while conflicts flag separately',
+    mixed.freshCount === 1 && mixed.conflictCount === 1 && mixed.nextRequests.length === 4
   );
 
   return { passed, failed, logs };

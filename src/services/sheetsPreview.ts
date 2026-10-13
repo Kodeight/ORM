@@ -10,6 +10,7 @@ export interface SheetApiRow {
   rowNumber: number;
   values: string[];
   isTreated: boolean;
+  fillKind?: 'none' | 'white' | 'color';
   sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
 }
 

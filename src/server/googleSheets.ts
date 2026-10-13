@@ -318,13 +318,15 @@ export async function listWorksheets(
   }
 }
 
-// Pure identifier helpers live in the client-safe services module so the
-// session modal shares identical behavior; re-exported for compatibility.
+// Pure identifier/format helpers live in the client-safe services module;
+// re-exported here for compatibility.
 import {
   extractSpreadsheetId,
   isPlaceholderSpreadsheetId,
   GOOGLE_SAMPLE_SPREADSHEET_ID,
+  classifySourceRow,
 } from '../services/sheetsFormat.ts';
+import type { SourceCellFormat } from '../services/sheetsFormat.ts';
 export { extractSpreadsheetId, isPlaceholderSpreadsheetId, GOOGLE_SAMPLE_SPREADSHEET_ID };
 
 export function assertRealSpreadsheetId(id: unknown): string {
@@ -523,13 +525,20 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
     rowNumber: number;
     values: string[];
     isTreated: boolean;
+    /** Omitted when formatting was unreadable (values fallback): unknown, never assumed. */
+    fillKind?: 'none' | 'white' | 'color';
     sourceStatus: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
   }>;
 }> {
   const sheets = getSheetsClient();
   const id = assertRealSpreadsheetId(spreadsheetId);
 
-  // Discover actual tabs from spreadsheet metadata to resolve real worksheet title
+  // Resolve the requested tab against real spreadsheet metadata.
+  // Exact match wins; a case-only difference is normalized. Anything else
+  // is an explicit SHEETS_WORKSHEET_NOT_FOUND listing the available tabs —
+  // never a silent substitution (single-tab fallback, form-tab preference,
+  // or suggestion auto-pick are all forbidden: the administrator must
+  // choose explicitly via the discovered tab list).
   let targetTab = sheetName.trim();
   try {
     const metaRes = await sheets.spreadsheets.get({
@@ -537,37 +546,20 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
       fields: 'properties.title,sheets.properties.title',
     });
     const { worksheets } = extractWorksheetTitles(metaRes.data);
-    if (worksheets.length > 0) {
-      if (worksheets.includes(targetTab)) {
-        // Exact match
+    if (worksheets.length > 0 && !worksheets.includes(targetTab)) {
+      const ciMatch = worksheets.find((w) => w.toLowerCase() === targetTab.toLowerCase());
+      if (ciMatch) {
+        targetTab = ciMatch;
       } else {
-        const ciMatch = worksheets.find((w) => w.toLowerCase() === targetTab.toLowerCase());
-        if (ciMatch) {
-          targetTab = ciMatch;
-        } else if (worksheets.length === 1) {
-          targetTab = worksheets[0];
-        } else {
-          // Check for Form Responses tab or suggestions
-          const formTab = worksheets.find((w) => /r[ée]ponses|responses|form/i.test(w));
-          if (formTab && (/sept|demande|session/i.test(targetTab) || targetTab === 'Form Responses 1')) {
-            targetTab = formTab;
-          } else {
-            const match = matchWorksheet(worksheets, targetTab);
-            if (match.found) {
-              // matched
-            } else if (match.suggestions.length > 0) {
-              targetTab = match.suggestions[0];
-            } else if (formTab) {
-              targetTab = formTab;
-            } else {
-              throw new SheetsError(
-                'SHEETS_WORKSHEET_NOT_FOUND',
-                `L’onglet "${targetTab}" est introuvable. Onglets disponibles : ${worksheets.map((w) => `"${w}"`).join(', ')}.`,
-                404
-              );
-            }
-          }
-        }
+        const match = matchWorksheet(worksheets, targetTab);
+        throw new SheetsError(
+          'SHEETS_WORKSHEET_NOT_FOUND',
+          `L’onglet "${targetTab}" est introuvable dans ce tableur.` +
+            (match.suggestions.length > 0
+              ? ` Onglet(s) proche(s) : ${match.suggestions.map((w) => `"${w}"`).join(', ')}.`
+              : ` Onglets disponibles : ${worksheets.map((w) => `"${w}"`).join(', ')}.`),
+          404
+        );
       }
     }
   } catch (metaErr: any) {
@@ -598,6 +590,7 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
       rowNumber: number;
       values: string[];
       isTreated: boolean;
+      fillKind: 'none' | 'white' | 'color';
       sourceStatus: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
     }> = [];
 
@@ -613,51 +606,17 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName 
         continue;
       }
 
-      // Check background color and classify sourceStatus
-      let sourceStatus: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review' = 'untreated';
-      let hasColor = false;
-      let rSum = 0, gSum = 0, bSum = 0, colorCount = 0;
-
-      for (const cell of cellDataList) {
-        const bg = cell.userEnteredFormat?.backgroundColor || cell.effectiveFormat?.backgroundColor;
-        if (bg) {
-          const r = bg.red ?? 1;
-          const g = bg.green ?? 1;
-          const b = bg.blue ?? 1;
-          if (r < 0.98 || g < 0.98 || b < 0.98) {
-            hasColor = true;
-            rSum += r;
-            gSum += g;
-            bSum += b;
-            colorCount++;
-          }
-        }
-      }
-
-      if (!hasColor) {
-        sourceStatus = 'untreated';
-      } else if (colorCount > 0) {
-        const avgR = rSum / colorCount;
-        const avgG = gSum / colorCount;
-        const avgB = bSum / colorCount;
-
-        if (avgR > 0.8 && avgG > 0.8 && avgB < 0.6) {
-          sourceStatus = 'planned_other_day'; // Yellow -> Planifié pour un autre jour
-        } else if (avgG > avgR && avgG > avgB && avgG > 0.6) {
-          sourceStatus = 'planned_today'; // Green -> Planifié pour aujourd'hui
-        } else if (avgR > 0.7 && avgG < 0.5 && avgB < 0.5) {
-          sourceStatus = 'rejected'; // Red -> Refusé
-        } else {
-          sourceStatus = 'needs_review'; // Ambiguous -> À vérifier
-        }
-      }
-
-      const isTreated = sourceStatus === 'planned_other_day' || sourceStatus === 'planned_today';
+      // Displayed formatting wins: effective (incl. conditional rules),
+      // then user-entered, including theme colors via backgroundColorStyle.
+      const { sourceStatus, fillKind, isTreated } = classifySourceRow(
+        cellDataList as SourceCellFormat[]
+      );
 
       parsedRows.push({
         rowNumber,
         values,
         isTreated,
+        fillKind,
         sourceStatus,
       });
     }
