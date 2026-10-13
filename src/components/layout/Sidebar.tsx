@@ -160,27 +160,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
         aria-hidden={collapsed}
       >
         {activeSession ? (
-          <div className="px-5 py-2.5 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2 truncate">
+          <div className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 truncate min-w-0">
               <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
               <span className="text-neutral-400 text-[11px] truncate">{t.common.activePeriod}</span>
               <span className="font-bold text-white text-[11px] truncate font-mono">
                 {activeSession.shortCode}
               </span>
             </div>
+            <button
+              onClick={onToggleCollapsed}
+              className="p-2 -mr-2 text-neutral-500 hover:text-neutral-100 hover:bg-neutral-800 rounded-lg transition cursor-pointer shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
+              title="Réduire"
+              aria-label="Collapse sidebar"
+              aria-expanded={true}
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
           </div>
         ) : (
-          <div className="px-5 py-2 text-[11px] text-neutral-500">
-            Aucune session active
+          <div className="px-4 py-2 flex items-center justify-between gap-2 text-[11px] text-neutral-500">
+            <span className="truncate">Aucune session active</span>
+            <button
+              onClick={onToggleCollapsed}
+              className="p-2 -mr-2 text-neutral-500 hover:text-neutral-100 hover:bg-neutral-800 rounded-lg transition cursor-pointer shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
+              title="Réduire"
+              aria-label="Collapse sidebar"
+              aria-expanded={true}
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
           </div>
         )}
       </div>
       {collapsed && (
         <div
-          className="py-2 border-b border-neutral-800/60 flex items-center justify-center"
+          className="py-1.5 border-b border-neutral-800/60 flex items-center justify-center gap-1"
           title={activeSession ? `${t.common.activePeriod} ${activeSession.shortCode}` : 'Aucune session active'}
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${activeSession ? 'bg-emerald-500' : 'bg-neutral-600'}`} />
+          <button
+            onClick={onToggleCollapsed}
+            className="p-2 text-neutral-500 hover:text-neutral-100 hover:bg-neutral-800 rounded-lg transition cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
+            title="Développer"
+            aria-label="Expand sidebar"
+            aria-expanded={false}
+          >
+            <ChevronsRight className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -252,19 +279,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         ))}
       </nav>
-
-      {/* Collapse control */}
-      <div className={`px-3 pb-2 flex ${collapsed ? 'justify-center' : 'justify-end'}`}>
-        <button
-          onClick={onToggleCollapsed}
-          className="p-1.5 text-neutral-500 hover:text-neutral-100 hover:bg-neutral-900 rounded-lg transition cursor-pointer"
-          title={collapsed ? 'Développer' : 'Réduire'}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-expanded={!collapsed}
-        >
-          {collapsed ? <ChevronsRight className="w-4 h-4" /> : <ChevronsLeft className="w-4 h-4" />}
-        </button>
-      </div>
 
       {/* Footer / Authenticated Profile & Working Logout */}
       <div className={`border-t border-neutral-800/80 bg-neutral-950/90 flex flex-col gap-2 ${collapsed ? 'p-2 items-center' : 'p-3.5'}`}>
