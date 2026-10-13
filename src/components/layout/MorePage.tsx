@@ -81,7 +81,7 @@ export const MorePage: React.FC<MorePageProps> = ({
     <PageContainer className="space-y-5 max-w-2xl mx-auto">
       {/* Session context */}
       <PageSection className="bg-neutral-900 rounded-2xl p-5 text-white flex items-center gap-3">
-        <Logo className="h-8 w-auto" />
+        <Logo className="h-9 w-9" />
         <div className="min-w-0">
           <p className="text-xs font-bold truncate">
             {activeSession ? `${t.common.session} : ${activeSession.shortCode}` : 'Aucune session active'}

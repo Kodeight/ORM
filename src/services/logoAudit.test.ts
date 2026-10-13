@@ -92,5 +92,12 @@ export function runLogoAuditTests(): LogoAuditSummary {
   }
   check('Logo placements covered (sidebar, more, login, loader)', placementsOk);
 
+  // Sidebar uses the existing favicon asset with no decorative effect.
+  const sidebarSrc = readRel('components/layout/Sidebar.tsx');
+  check(
+    'Sidebar uses the existing favicon without glow',
+    sidebarSrc.includes('src="/favicon.png"') && sidebarSrc.includes('glow={false}')
+  );
+
   return { passed, failed, logs };
 }

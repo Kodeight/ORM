@@ -18,8 +18,8 @@ interface LogoProps {
  * fades to transparent inside its own box, and sits behind the artwork.
  */
 export const Logo: React.FC<LogoProps> = ({
-  src = '/logo.png',
-  alt = 'ODAK AKADEMIE',
+  src = '/favicon.png',
+  alt = 'ODAK',
   className = 'h-12 w-auto max-w-[200px]',
   wrapClassName = '',
   glow = true,

@@ -21,12 +21,19 @@ import { parseCSVLine } from '../../services/timetableParser';
 import { getAuthHeaders } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
 import { mapSheetRowsToPreview } from '../../services/sheetsPreview';
+import { extractSpreadsheetId } from '../../services/sheetsFormat';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ImportViewProps {
   activeSession: SchoolSession | undefined;
   onImportRequests: (imported: MakeUpRequest[]) => void;
   onAnalyzeComplete?: (serverRequests: MakeUpRequest[]) => void;
+  onUpdateSessionSheets?: (
+    sessionId: string,
+    spreadsheetId: string,
+    worksheetName: string,
+    connectionStatus: 'CONNECTED' | 'CONNECTION_ERROR'
+  ) => void;
 }
 
 interface ServerSheetsStatus {
@@ -56,6 +63,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   activeSession,
   onImportRequests,
   onAnalyzeComplete,
+  onUpdateSessionSheets,
 }) => {
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
@@ -168,7 +176,36 @@ export const ImportView: React.FC<ImportViewProps> = ({
     if (activeSession?.worksheetName) {
       setSelectedSheetTab(activeSession.worksheetName);
     }
-  }, [activeSession]);
+    // Primitive deps: the session object identity changes on every poll,
+    // which must not wipe typed input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSession?.id, activeSession?.spreadsheetId, activeSession?.worksheetName]);
+
+  // Effective import source: explicit field values win over saved session
+  // config (they express deliberate intent); saved config is the fallback.
+  // Nothing is sent silently — the resolved ID is displayed below.
+  const urlSpreadsheetId = extractSpreadsheetId(sheetUrl);
+  const effectiveSpreadsheetId = urlSpreadsheetId || activeSession?.spreadsheetId || '';
+  const effectiveWorksheet = selectedSheetTab.trim() || 'Form Responses 1';
+  const differsFromSaved =
+    Boolean(activeSession) &&
+    ((Boolean(urlSpreadsheetId) &&
+      Boolean(activeSession?.spreadsheetId) &&
+      urlSpreadsheetId !== activeSession?.spreadsheetId) ||
+      (Boolean(activeSession?.worksheetName) &&
+        selectedSheetTab.trim() !== activeSession?.worksheetName));
+  const unsavedSessionConfig =
+    Boolean(activeSession) && (!activeSession?.spreadsheetId || !activeSession?.worksheetName);
+
+  const handleSaveToSession = () => {
+    if (!activeSession || !onUpdateSessionSheets || !effectiveSpreadsheetId) return;
+    onUpdateSessionSheets(
+      activeSession.id,
+      effectiveSpreadsheetId,
+      effectiveWorksheet,
+      'CONNECTED'
+    );
+  };
 
   // Safe data validation preview & live fetch per session
   const handleInspectAndValidate = async () => {
@@ -177,14 +214,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     setSyncErrorCode(null);
     setHasCommitted(false);
 
-    let targetSpreadsheetId = activeSession?.spreadsheetId;
-    if (!targetSpreadsheetId && sheetUrl) {
-      const match = sheetUrl.match(/\/d\/([a-zA-Z0-9-_]+)/);
-      if (match) {
-        targetSpreadsheetId = match[1];
-      }
-    }
-
+    const targetSpreadsheetId = effectiveSpreadsheetId;
     if (!targetSpreadsheetId) {
       setIsSimulatingSync(false);
       setSyncError('Veuillez renseigner un ID ou une URL valide de tableur Google Sheets.');
@@ -198,7 +228,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           spreadsheetId: targetSpreadsheetId,
-          worksheetName: activeSession?.worksheetName || selectedSheetTab || 'Form Responses 1',
+          worksheetName: effectiveWorksheet,
           schoolSessionId: activeSession?.id,
         }),
       });
@@ -586,6 +616,34 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   <p className="text-[11px] text-neutral-400 mt-1">
                     Onglets non chargés — vérifiez l’ID du tableur dans la session.
                   </p>
+                )}
+              </div>
+
+              {/* Effective import source: exactly what will be sent */}
+              <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-600 space-y-1.5">
+                <p className="leading-relaxed">
+                  Importera depuis l’onglet <span className="font-bold text-neutral-900">{effectiveWorksheet || '—'}</span>
+                  {effectiveSpreadsheetId ? (
+                    <> du tableur <code className="font-mono text-[10px] bg-white px-1 py-px rounded border border-neutral-200">{effectiveSpreadsheetId}</code></>
+                  ) : (
+                    <span className="font-semibold text-red-700"> — aucun tableur renseigné</span>
+                  )}
+                </p>
+                {(differsFromSaved || unsavedSessionConfig) && effectiveSpreadsheetId && onUpdateSessionSheets && activeSession && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-amber-800">
+                      {differsFromSaved
+                        ? 'Différent de la configuration enregistrée de la session.'
+                        : 'Configuration de session incomplète.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSaveToSession}
+                      className="px-2 py-1 rounded-lg bg-white border border-neutral-300 text-neutral-800 font-bold hover:border-emerald-500 transition cursor-pointer"
+                    >
+                      Enregistrer dans la session
+                    </button>
+                  </div>
                 )}
               </div>
 

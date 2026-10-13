@@ -114,23 +114,29 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     check('Validation failure performs zero Google calls', calls === 0, `calls=${calls}`);
   }
 
-  // 4. Spreadsheet/session mismatch is detected (409), Google never called.
+  // 4. Explicit request values win over saved session config (no silent
+  // substitution, no blocking): the UI shows exactly what will be used.
   {
     let calls = 0;
-    await expectSheetsError(
-      'Session spreadsheet mismatch returns 409',
+    let seenArgs: Array<[string, string]> = [];
+    const out = await runSheetsImport(
       { spreadsheetId: '9zY8xW7vU6tS5rR4qQ3pP2oO1nN0mM9lL8kK7jJ6iH5gF', worksheetName: 'Réponses au formulaire 1', schoolSessionId: 'sess-a' },
       {
-        fetchRows: async () => {
+        fetchRows: async (id, name) => {
           calls += 1;
+          seenArgs.push([id, name]);
           return OK_ROWS;
         },
         findSession: async () => ({ id: 'sess-a', spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c' }),
-      },
-      'SHEETS_CONFIG_MISMATCH',
-      'validation'
+      }
     );
-    check('Mismatch performs zero Google calls', calls === 0, `calls=${calls}`);
+    check(
+      'Explicit request values are used as-is (session mismatch is diagnostic)',
+      calls === 1 &&
+        seenArgs[0][0] === '9zY8xW7vU6tS5rR4qQ3pP2oO1nN0mM9lL8kK7jJ6iH5gF' &&
+        out.rows.length === 2 &&
+        out.requestId.startsWith('shr-')
+    );
   }
 
   // 5. Unknown session → 404.

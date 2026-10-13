@@ -196,21 +196,20 @@ export async function runSheetsImport(
   }
   const sheetName = worksheetName.trim();
 
-  // Session cross-check: the requested spreadsheet must match the session's
-  // saved configuration when both are present (detects stale/URL overrides).
+  // Session cross-check is diagnostic only: the request carries explicit,
+  // validated spreadsheetId + worksheetName (the UI shows exactly what will
+  // be used and offers to save it to the session). A saved config that
+  // differs is reported in logs and UI — never a silent substitution, and
+  // no longer a blocking error now that intent is explicit.
+  let sessionNote = '';
   if (typeof schoolSessionId === 'string' && schoolSessionId && deps.findSession) {
     const session = await deps.findSession(schoolSessionId).catch(() => null);
     if (!session) {
       throw failImport('SESSION_NOT_FOUND', 'Session scolaire introuvable pour cet import.', 404, requestId, 'validation');
     }
-    if (session.spreadsheetId && extractSpreadsheetId(session.spreadsheetId) !== sheetId) {
-      throw failImport(
-        'SHEETS_CONFIG_MISMATCH',
-        'L’ID du tableur demandé ne correspond pas à celui enregistré pour cette session. Vérifiez la configuration de la session.',
-        409,
-        requestId,
-        'validation'
-      );
+    const savedId = extractSpreadsheetId(session.spreadsheetId || '');
+    if (savedId && savedId !== sheetId) {
+      sessionNote = ` (differs from saved session config)`;
     }
   }
 
@@ -226,6 +225,10 @@ export async function runSheetsImport(
 
   try {
     const result = await deps.fetchRows(sheetId, sheetName);
+    // Resolved-IDs diagnostic (identifiers only, never rows or secrets).
+    console.log(
+      `[sheets:${requestId}] fetch sheet="${sheetId}" tab="${sheetName}" session="${typeof schoolSessionId === 'string' ? schoolSessionId : 'none'}"${sessionNote}`
+    );
     return {
       rows: result.rows,
       source: extractSourceInfo(result.rows, result.sheetTitle),
