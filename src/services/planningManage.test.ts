@@ -13,12 +13,14 @@ import {
   filterPlanningLessons,
   isAwaitingTreatment,
   isChangedLesson,
+  isFabricatedImportRecord,
   lessonIdentityKey,
   LessonUpdateError,
   matchSubmittedGroup,
   mergePlanningLessons,
   normalizeGroupName,
   reconcileImport,
+  repairFabricatedImportFields,
   replacePlanningLessons,
   resolveTeachers,
   sortRequests,
@@ -550,6 +552,40 @@ export function runPlanningManageTests(): PlanningManageSummary {
         slot({ id: 'g3', groupName: 'NoDate', date: '' }),
       ])
     ) === JSON.stringify(['Alpha', 'Zulu', 'NoDate'])
+  );
+
+  // --- Legacy fabrication repair: full signature only, audited ---
+  const fabricated = req({
+    id: 'REQ-OLD',
+    regularTeacherId: 't-weber',
+    regularTeacherName: 'Herr Lukas Weber',
+    regularSchedule: 'Mardi & Jeudi 18:00 - 20:00',
+    regularGroupId: 'GRP-A2-SOIR',
+    level: 'A2',
+    status: 'APPROVED',
+  });
+  check(
+    'Full fabrication signature detected',
+    isFabricatedImportRecord(fabricated) === true
+  );
+  check(
+    'Partial match (group only) is never flagged',
+    isFabricatedImportRecord(req({ regularGroupId: 'GRP-A2-SOIR', level: 'A2' })) === false
+  );
+  const repaired = repairFabricatedImportFields([fabricated, req({ id: 'REQ-OK' })]);
+  const repairedRec = repaired.requests.find((r) => r.id === 'REQ-OLD')!;
+  check(
+    'Repair clears fabricated fields, preserves decisions',
+    repaired.repairedCount === 1 &&
+      repairedRec.regularGroupId === '' &&
+      repairedRec.regularTeacherName === '' &&
+      repairedRec.regularSchedule === '' &&
+      repairedRec.status === 'APPROVED' &&
+      repairedRec.auditLog.some((a) => a.action === 'REPAIR_FABRICATED_DEFAULTS')
+  );
+  check(
+    'Clean records pass through untouched',
+    repaired.requests.find((r) => r.id === 'REQ-OK')!.auditLog.length === 0
   );
 
   return { passed, failed, logs };

@@ -66,12 +66,20 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
 
-  // Scroll the details panel into view on selection (mobile + desktop).
+  // Centered popup behavior: Escape closes, background page stays fixed
+  // while the dialog is open so it scrolls independently to the bottom.
   useEffect(() => {
-    if (selectedRequest && detailsRef.current) {
-      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      detailsRef.current.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
-    }
+    if (!selectedRequest) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedRequest(null);
+    };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [selectedRequest?.id]);
 
   // AI analysis state (per selected request — no auto-fetch on render)
@@ -150,8 +158,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   // Column order + widths (desktop table), persisted locally. Mobile cards
   // use a fixed sensible order.
-  type ReqColumn = 'num' | 'student' | 'submitted' | 'level' | 'group' | 'lesson' | 'session' | 'treatment' | 'availability' | 'actions';
-  const DEFAULT_COL_ORDER: ReqColumn[] = ['num', 'student', 'submitted', 'level', 'group', 'lesson', 'session', 'treatment', 'availability', 'actions'];
+  type ReqColumn = 'num' | 'student' | 'submitted' | 'level' | 'group' | 'lesson' | 'treatment' | 'availability' | 'actions';
+  const DEFAULT_COL_ORDER: ReqColumn[] = ['num', 'student', 'submitted', 'level', 'group', 'lesson', 'treatment', 'availability', 'actions'];
   const [colOrder, setColOrder] = useState<ReqColumn[]>(() => {
     try {
       const saved = AppState.getRequestsTableLayout()?.order || [];
@@ -506,7 +514,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       case 'level': return t.requests.colLevel;
       case 'group': return t.requests.colGroup;
       case 'lesson': return t.requests.colLesson;
-      case 'session': return t.requests.colSession;
       case 'treatment': return t.requests.colTreatment;
       case 'availability': return t.requests.colAvailability;
       case 'actions': return t.requests.colAction;
@@ -617,12 +624,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             <div className="text-xs text-neutral-100 truncate" title={req.missedLessonTitle}>{req.missedLessonTitle}</div>
             <div className="text-[11px] text-neutral-400 font-mono">{req.missedDate}</div>
           </div>
-        );
-      case 'session':
-        return req.scheduledDate ? (
-          <span className="text-[11px] text-neutral-100 font-mono whitespace-nowrap">{req.scheduledDate}</span>
-        ) : (
-          <span className="text-[11px] text-neutral-500">—</span>
         );
       case 'treatment':
         return renderTreatmentBadge(req);
@@ -752,10 +753,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
       </PageSection>
 
-      {/* Main Content Layout: Table/List and Selected Request Drawer */}
-      <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Side: Requests Table */}
-        <div className={`${selectedRequest ? 'lg:col-span-7' : 'lg:col-span-12'} min-w-0 bg-[#0B0B0D] rounded-xl border border-white/10 shadow-2xs overflow-hidden transition-all`}>
+      {/* Main Content: request table (full width) + details popup */}
+      <PageSection>
+        {/* Request table — always full width; details open as a popup */}
+        <div className="min-w-0 bg-[#0B0B0D] rounded-xl border border-white/10 shadow-2xs overflow-hidden transition-all">
           <div className="px-5 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400">
             <span className="font-semibold text-neutral-100">
               {t.requests.displayedCount.replace('{count}', filteredRequests.length.toString())}
@@ -916,12 +917,22 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
         </div>
 
-        {/* Right Side: Detailed Request Inspector Drawer (independent scroll) */}
+        {/* Request details popup — centered, equal margins, scrolls to bottom */}
         {selectedRequest && (
           <div
-            ref={detailsRef}
-            className="lg:col-span-5 min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-xl border border-white/10 shadow-lg p-5 space-y-5 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-7rem)] lg:overflow-y-auto max-h-[85dvh] overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedRequest.studentName}
           >
+            <div
+              className="absolute inset-0 bg-black/70"
+              onClick={() => setSelectedRequest(null)}
+            />
+            <div
+              ref={detailsRef}
+              className="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-5"
+            >
             {/* Drawer Header */}
             <div className="flex items-start justify-between pb-3 border-b border-white/10">
               <div>
@@ -1256,10 +1267,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
         )}
       </PageSection>
-
-      {/* Engine Modal Component */}
       {isRecommendationModalOpen && selectedRequest && (
         <SlotRecommendationModal
           request={selectedRequest}
@@ -1272,7 +1282,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         />
       )}
 
-      {/* Manual Create Modal Component */}
     </PageContainer>
   );
 };

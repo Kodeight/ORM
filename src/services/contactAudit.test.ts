@@ -102,11 +102,19 @@ export function runContactAuditTests(): ContactAuditSummary {
     leaked.map((f) => path.relative(SRC, f).replace(/\\/g, '/')).join(', ')
   );
 
+  // Hardcoded fabrication signatures are allowed ONLY as detection constants
+  // (FABRICATED_*) for the legacy repair scanner — never as assigned values.
+  // Comments are stripped before matching.
   const invented = files.filter((f) => {
     const rel = path.relative(SRC, f).replace(/\\/g, '/');
     if (isFixtureFile(rel)) return false;
-    const text = fs.readFileSync(f, 'utf-8');
-    return /t-weber|Herr Lukas Weber|Enseignant ODAK/.test(text);
+    const lines = fs.readFileSync(f, 'utf-8').split(/\r?\n/);
+    return lines.some((line) => {
+      const code = line.replace(/\/\/.*$/, '').replace(/^\s*\*.*$/, '');
+      if (!/t-weber|Herr Lukas Weber|Enseignant ODAK/.test(code)) return false;
+      if (/FABRICATED_/.test(code)) return false;
+      return true;
+    });
   });
   check(
     'No hardcoded teacher identity in production code paths',

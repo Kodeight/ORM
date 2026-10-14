@@ -36,6 +36,8 @@ interface ImportViewProps {
   ) => void;
   /** Known request IDs for honest duplicate preview before commit. */
   existingRequestIds?: string[];
+  /** Called after a server-side sync so the parent reloads records. */
+  onSyncCompleted?: () => void;
 }
 
 interface ServerSheetsStatus {
@@ -67,6 +69,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   onAnalyzeComplete,
   onUpdateSessionSheets,
   existingRequestIds = [],
+  onSyncCompleted,
 }) => {
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
@@ -106,6 +109,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
   const [discoveredTabs, setDiscoveredTabs] = useState<string[]>([]);
   const [isLoadingTabs, setIsLoadingTabs] = useState(false);
+  const [tabFallbackNote, setTabFallbackNote] = useState<string | null>(null);
+  const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+  const [autoSyncResult, setAutoSyncResult] = useState<string | null>(null);
 
   const fetchServerSheetsStatus = async (spreadsheetId?: string) => {
     setIsCheckingServer(true);
@@ -264,6 +270,16 @@ export const ImportView: React.FC<ImportViewProps> = ({
       }
 
       const data = await res.json();
+      // Honest tab resolution: the server reports which tab was actually read.
+      if (data.worksheetFallback && data.worksheetResolved) {
+        const asked = data.worksheetRequested ? `« ${data.worksheetRequested} »` : 'aucun onglet précisé';
+        setTabFallbackNote(`Onglet ${asked} introuvable ou non précisé — lecture de « ${data.worksheetResolved} » (premier onglet).`);
+        if (data.worksheetResolved && data.worksheetResolved !== selectedSheetTab) {
+          setSelectedSheetTab(data.worksheetResolved);
+        }
+      } else {
+        setTabFallbackNote(null);
+      }
       const apiRows: Array<{
         rowNumber: number;
         values: string[];
@@ -328,6 +344,40 @@ export const ImportView: React.FC<ImportViewProps> = ({
     } catch (err: any) {
       setIsSimulatingSync(false);
       setSyncError(`Erreur réseau ou indisponibilité du service Google Sheets : ${err.message || 'Inconnu'}`);
+    }
+  };
+
+  // Manual trigger of the server-side automatic sync (same pipeline as cron).
+  // The server persists; the parent reloads records into the UI.
+  const handleAutoSync = async () => {
+    setIsAutoSyncing(true);
+    setAutoSyncResult(null);
+    try {
+      const res = await fetch('/api/sheets/sync', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        setAutoSyncResult(
+          `Synchronisation impossible (${data?.error || `HTTP_${res.status}`}).`
+        );
+        return;
+      }
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      const fresh = sessions.reduce((n: number, s: any) => n + (s.fresh || 0), 0);
+      const conflicts = sessions.reduce((n: number, s: any) => n + (s.conflicts || 0), 0);
+      const failed = sessions.filter((s: any) => s.outcome === 'failed');
+      setAutoSyncResult(
+        `Synchronisation terminée : ${fresh} nouvelle(s), ${conflicts} conflit(s)` +
+          (failed.length > 0 ? `, ${failed.length} session(s) en échec.` : '.')
+      );
+      onSyncCompleted?.();
+    } catch (err: any) {
+      setAutoSyncResult(`Synchronisation impossible (${err.message || 'réseau'}).`);
+    } finally {
+      setIsAutoSyncing(false);
     }
   };
 
@@ -633,12 +683,17 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     </button>
                   </div>
                 )}
+                {tabFallbackNote && (
+                  <p className="text-[11px] text-amber-200 leading-relaxed">
+                    {tabFallbackNote}
+                  </p>
+                )}
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 space-y-2">
                 <button
                   onClick={handleInspectAndValidate}
-                  disabled={isSimulatingSync}
+                  disabled={isSimulatingSync || isAutoSyncing}
                   className="w-full py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {isSimulatingSync ? (
@@ -648,6 +703,21 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   )}
                   <span>Inspecter & Valider les lignes</span>
                 </button>
+                <button
+                  onClick={handleAutoSync}
+                  disabled={isSimulatingSync || isAutoSyncing}
+                  className="w-full py-2.5 px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-100 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  {isAutoSyncing ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4 text-emerald-400" />
+                  )}
+                  <span>Synchroniser maintenant (serveur)</span>
+                </button>
+                {autoSyncResult && (
+                  <p className="text-[11px] text-neutral-300 leading-relaxed">{autoSyncResult}</p>
+                )}
               </div>
             </div>
 

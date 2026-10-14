@@ -213,6 +213,62 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     'validation'
   );
 
+  // 10. Worksheet name is optional: blank tab resolves the first tab via
+  // inventory and reports the fallback honestly (no invented names).
+  {
+    const out = await runSheetsImport(
+      { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: '   ' },
+      {
+        fetchRows: async (_id, name) => {
+          if (name !== 'Premier Onglet') throw new Error('wrong tab: ' + name);
+          return OK_ROWS;
+        },
+        listTabs: async () => ({ worksheets: ['Premier Onglet', 'Second'] }),
+      }
+    );
+    check(
+      'Blank worksheet falls back to first tab with honest flag',
+      out.rows.length === 2 &&
+        out.worksheetRequested === '' &&
+        out.worksheetResolved === 'Réponses au formulaire 1' &&
+        out.worksheetFallback === true,
+      JSON.stringify({ req: out.worksheetRequested, res: out.worksheetResolved, fb: out.worksheetFallback })
+    );
+  }
+
+  // 11. Requested tab that fails to read retries the first tab once.
+  {
+    let calls = 0;
+    const out = await runSheetsImport(
+      { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: 'Ancien Nom' },
+      {
+        fetchRows: async (_id, name) => {
+          calls += 1;
+          if (name === 'Ancien Nom') throw { code: 400, message: 'Unable to parse range: Ancien Nom' };
+          return OK_ROWS;
+        },
+        listTabs: async () => ({ worksheets: ['Réponses au formulaire 1', 'Ancien Nom'] }),
+      }
+    );
+    check(
+      'Unreadable tab falls back to first readable tab',
+      calls === 2 && out.worksheetFallback === true && out.rows.length === 2,
+      `calls=${calls}`
+    );
+  }
+
+  // 12. Empty inventory still fails honestly (no tabs to fall back to).
+  await expectSheetsError(
+    'Spreadsheet with zero tabs reports honestly',
+    { spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c', worksheetName: '' },
+    {
+      fetchRows: async () => OK_ROWS,
+      listTabs: async () => ({ worksheets: [] }),
+    },
+    'MISSING_WORKSHEET',
+    'validation'
+  );
+
   return { passed, failed, logs };
 }
 

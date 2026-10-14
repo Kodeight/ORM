@@ -811,6 +811,64 @@ export function reconcileImport(
 }
 
 // ---------------------------------------------------------------------------
+// One-time repair of historically fabricated import defaults (audited)
+// ---------------------------------------------------------------------------
+
+const FABRICATED_TEACHER_ID = 't-weber';
+const FABRICATED_TEACHER_NAME = 'Herr Lukas Weber';
+const FABRICATED_SCHEDULE = 'Mardi & Jeudi 18:00 - 20:00';
+const FABRICATED_GROUP_PATTERN = /^GRP-[A-Z0-9]+-SOIR$/;
+
+/**
+ * Detects records stamped with the old hardcoded import defaults
+ * (t-weber + default schedule + GRP-<LEVEL>-SOIR group). The full
+ * four-field signature is required — a merely similar group name alone
+ * is never touched, since a student may legitimately submit it.
+ */
+export function isFabricatedImportRecord(r: MakeUpRequest): boolean {
+  return (
+    r.regularTeacherId === FABRICATED_TEACHER_ID &&
+    r.regularTeacherName === FABRICATED_TEACHER_NAME &&
+    r.regularSchedule === FABRICATED_SCHEDULE &&
+    FABRICATED_GROUP_PATTERN.test((r.regularGroupId || '').trim())
+  );
+}
+
+/**
+ * Clears fabricated teacher/schedule/group fields, preserving everything
+ * else (status, decisions, assignments, timestamps). Each repaired record
+ * gains an audit entry. Pure — callers persist the result.
+ */
+export function repairFabricatedImportFields(
+  requests: MakeUpRequest[]
+): { requests: MakeUpRequest[]; repairedCount: number; repairedIds: string[] } {
+  const repairedIds: string[] = [];
+  const next = requests.map((r) => {
+    if (!isFabricatedImportRecord(r)) return r;
+    repairedIds.push(r.id);
+    return {
+      ...r,
+      regularTeacherId: '',
+      regularTeacherName: '',
+      regularSchedule: '',
+      regularGroupId: '',
+      auditLog: [
+        {
+          id: `aud-repair-${Date.now().toString(36)}-${r.id}`,
+          timestamp: new Date().toLocaleString(),
+          action: 'REPAIR_FABRICATED_DEFAULTS',
+          performedBy: 'Pipeline ODAK',
+          details:
+            'Champs enseignant/horaire/groupe issus des valeurs codées en dur historiques effacés ; décisions et assignations conservées.',
+        },
+        ...r.auditLog,
+      ],
+    };
+  });
+  return { requests: next, repairedCount: repairedIds.length, repairedIds };
+}
+
+// ---------------------------------------------------------------------------
 // Request sorting (pure; operates on ISO submission dates, never rewrites)
 // ---------------------------------------------------------------------------
 

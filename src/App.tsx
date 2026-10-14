@@ -29,7 +29,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { isAwaitingTreatment, reconcileImport, resolveTeachers } from './services/planningManage';
+import { isAwaitingTreatment, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { Logo } from './components/layout/Logo';
@@ -179,12 +179,23 @@ export default function App() {
       setStudents(data.students || []);
       setTimetable(data.timetable || []);
       setSlots(data.slots || []);
-      setRequests(data.requests || []);
+      // One-time audited repair: records stamped with historically hardcoded
+      // import defaults (t-weber + default schedule + GRP-*-SOIR) get those
+      // fields cleared. Runs once — repaired records no longer match.
+      const repaired = repairFabricatedImportFields(data.requests || []);
+      setRequests(repaired.requests);
       setExceptions(data.exceptions || []);
       if (data.schedulingConfig) setSchedulingConfig(data.schedulingConfig);
       loadFailuresRef.current = 0;
       if (pollPaused) setPollPaused(false);
       setDataError(null);
+      if (repaired.repairedCount > 0) {
+        syncToServer({ requests: repaired.requests });
+        showToast(
+          `${repaired.repairedCount} demande(s) historique(s) nettoyée(s) : valeurs codées en dur effacées, décisions conservées.`,
+          'info'
+        );
+      }
       return true;
     } catch (err: any) {
       if (!aliveRef.current) return false;
@@ -658,6 +669,9 @@ export default function App() {
                 activeSession={activeSession}
                 onImportRequests={handleImportRequests}
                 existingRequestIds={requests.map((r) => r.id)}
+                onSyncCompleted={() => {
+                  loadPersistedData();
+                }}
                 onUpdateSessionSheets={handleUpdateSessionSheets}
                 onAnalyzeComplete={(serverRequests) => {
                   // Server already persisted analyses — merge into local state only.

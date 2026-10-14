@@ -290,7 +290,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ];
 
   return (
-    <PageContainer className="odak-stage min-h-full px-4 py-4 sm:px-5 space-y-4 max-w-7xl mx-auto">
+    <PageContainer className="odak-stage min-h-full w-full px-4 py-4 sm:px-6 lg:px-8 space-y-4">
       <div className="odak-stage-glow" aria-hidden="true" />
 
       {/* Load error banner with retry */}

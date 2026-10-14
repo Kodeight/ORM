@@ -137,11 +137,20 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
           const data = await getAppDataAsync('shr-session');
           return data.schoolSessions.find((s) => s.id === id) || null;
         },
+        listTabs: async (id: string) => listWorksheets(id),
       });
       console.log(
         `[sheets:${out.requestId}] ok (${out.rows.length} rows from "${out.source.sheetTitle}")`
       );
-      res.json({ success: true, rows: out.rows, source: out.source, requestId: out.requestId });
+      res.json({
+        success: true,
+        rows: out.rows,
+        source: out.source,
+        requestId: out.requestId,
+        worksheetRequested: out.worksheetRequested,
+        worksheetResolved: out.worksheetResolved,
+        worksheetFallback: out.worksheetFallback,
+      });
     } catch (err: any) {
       const classified = err instanceof SheetsError ? err : classifySheetsError(err);
       // Safe diagnostics: identifiers + stage, never credentials or rows.
@@ -195,12 +204,20 @@ export interface SheetsImportDeps {
     worksheetName: string
   ) => Promise<{ sheetTitle: string | null; rows: Array<{ rowNumber: number; values: string[]; isTreated: boolean; sourceStatus: any }> }>;
   findSession?: (id: string) => Promise<{ id: string; spreadsheetId?: string } | null>;
+  /** Worksheet inventory for optional-tab fallback. Absent in unit tests (no network). */
+  listTabs?: (spreadsheetId: string) => Promise<{ worksheets: string[] }>;
 }
 
 export interface SheetsImportOutput {
   rows: Array<{ rowNumber: number; values: string[]; isTreated: boolean; sourceStatus: any }>;
   source: { sheetTitle: string | null; headers: string[]; totalRows: number; dataRows: number };
   requestId: string;
+  /** Tab the caller asked for (may be ''). */
+  worksheetRequested: string;
+  /** Tab actually read. */
+  worksheetResolved: string;
+  /** True when the resolved tab differs (empty request or missing tab fell back to first tab). */
+  worksheetFallback: boolean;
 }
 
 function failImport(code: string, message: string, httpStatus: number, requestId: string, stage: string): SheetsError {
@@ -259,10 +276,36 @@ export async function runSheetsImport(
     ? worksheetName.trim()
     : (sessionRecord?.worksheetName ? sessionRecord.worksheetName.trim() : '');
 
-  if (!rawWorksheet) {
-    throw failImport('MISSING_WORKSHEET', 'Nom de l’onglet requis.', 400, requestId, 'validation');
+  // Worksheet name is OPTIONAL: any valid spreadsheet link/ID is accepted.
+  // Empty request → first available tab (reported honestly). A requested tab
+  // that fails to read falls back to the first tab (reported honestly).
+  // Only a spreadsheet with zero tabs still fails as MISSING_WORKSHEET.
+  let sheetName = rawWorksheet;
+  let worksheetFallback = false;
+
+  const readInventory = async (): Promise<string[]> => {
+    if (!deps.listTabs) {
+      throw failImport('MISSING_WORKSHEET', 'Nom de l’onglet requis.', 400, requestId, 'validation');
+    }
+    try {
+      const inv = await deps.listTabs(sheetId);
+      return inv?.worksheets || [];
+    } catch (err: any) {
+      const classified = err instanceof SheetsError ? err : classifySheetsError(err);
+      classified.requestId = requestId;
+      classified.stage = 'validation';
+      throw classified;
+    }
+  };
+
+  if (!sheetName) {
+    const tabs = await readInventory();
+    if (tabs.length === 0) {
+      throw failImport('MISSING_WORKSHEET', 'Aucun onglet lisible dans ce tableur.', 400, requestId, 'validation');
+    }
+    sheetName = tabs[0];
+    worksheetFallback = true;
   }
-  const sheetName = rawWorksheet;
 
   if (sessionRecord && sessionRecord.spreadsheetId) {
     const savedId = extractSpreadsheetId(sessionRecord.spreadsheetId);
@@ -291,9 +334,40 @@ export async function runSheetsImport(
       rows: result.rows,
       source: extractSourceInfo(result.rows, result.sheetTitle),
       requestId,
+      worksheetRequested: rawWorksheet,
+      worksheetResolved: result.sheetTitle || sheetName,
+      worksheetFallback,
     };
   } catch (err: any) {
     const classified = err instanceof SheetsError ? err : classifySheetsError(err);
+    // Missing/unreadable tab with inventory available → retry once on the
+    // first tab instead of failing on the name. Reported via fallback flag.
+    if (
+      (classified.code === 'SHEETS_INVALID_RANGE' || classified.code === 'SHEETS_WORKSHEET_NOT_FOUND') &&
+      deps.listTabs &&
+      !worksheetFallback
+    ) {
+      try {
+        const tabs = await deps.listTabs(sheetId);
+        const fallbackTab = (tabs?.worksheets || []).find((t) => t !== sheetName) || (tabs?.worksheets || [])[0];
+        if (fallbackTab) {
+          const retry = await deps.fetchRows(sheetId, fallbackTab);
+          console.log(
+            `[sheets:${requestId}] tab fallback "${sheetName}" → "${fallbackTab}"`
+          );
+          return {
+            rows: retry.rows,
+            source: extractSourceInfo(retry.rows, retry.sheetTitle),
+            requestId,
+            worksheetRequested: rawWorksheet,
+            worksheetResolved: retry.sheetTitle || fallbackTab,
+            worksheetFallback: true,
+          };
+        }
+      } catch {
+        // Fall through to the original classified error below.
+      }
+    }
     classified.requestId = requestId;
     classified.stage = 'google-fetch';
     // Server-side diagnostic: identifiers + range, never rows or secrets.

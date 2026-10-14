@@ -12,7 +12,7 @@
  */
 import { fetchSheetRowsWithColors } from './googleSheets.ts';
 import { mapSheetRowsToPreview, previewRowToRequest } from '../services/sheetsPreview.ts';
-import { reconcileImport } from '../services/planningManage.ts';
+import { reconcileImport, repairFabricatedImportFields } from '../services/planningManage.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 
 if (typeof window !== 'undefined') {
@@ -105,9 +105,11 @@ export async function syncSessionFromSheet(
     const scopedIds = new Set(scoped.map((r) => r.id));
     const mergedScoped = nextRequests.filter((rq) => scopedIds.has(rq.id) || incomingIds.has(rq.id));
     const otherExceptions = current.exceptions.filter((e) => e.schoolSessionId !== session.id);
+    // Same audited legacy repair as the client load path.
+    const repaired = repairFabricatedImportFields([...untouched, ...mergedScoped]);
 
     await saveAppDataAsync(
-      { requests: [...untouched, ...mergedScoped], exceptions: [...otherExceptions, ...nextExceptions] },
+      { requests: repaired.requests, exceptions: [...otherExceptions, ...nextExceptions] },
       'sheets-sync:write'
     );
 
