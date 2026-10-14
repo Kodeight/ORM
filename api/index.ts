@@ -26,6 +26,7 @@ import {
   saveAppDataAsync,
 } from '../src/server/dataStore.ts';
 import { createAIRouter } from '../src/server/aiRoutes.ts';
+import { createTreatmentRouter } from '../src/server/treatmentRoutes.ts';
 import { createTimetableRouter } from '../src/server/timetableRoutes.ts';
 import { createSheetsRouter } from '../src/server/sheetsRoutes.ts';
 import { getHealth } from '../src/server/health.ts';
@@ -303,6 +304,8 @@ app.get('/api/cron/sheets-sync', async (req, res) => {
 
 // Gemini AI intelligence (server-side only, authenticated)
 app.use('/api/ai', createAIRouter(requireAuth));
+// Real request-treatment workflow (server-side validation + persistence)
+app.use('/api/treatment', createTreatmentRouter(requireAuth));
 app.use('/api/timetable', createTimetableRouter(requireAuth));
 
 /**
@@ -317,7 +320,7 @@ app.get('/api/health', async (req, res) => {
     res.status(503).json({
       status: 'degraded',
       revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
-      checks: { google: null, neon: null },
+      checks: { google: null, neon: null, gemini: null },
       checkedAt: new Date().toISOString(),
     });
   }

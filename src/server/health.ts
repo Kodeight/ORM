@@ -39,12 +39,20 @@ export interface NeonHealth {
   errorCode: string | null;
 }
 
+export interface GeminiHealth {
+  configured: boolean;
+  model: string;
+  /** Why AI analysis is unavailable, null when configured. No secrets. */
+  errorCode: 'GEMINI_NOT_CONFIGURED' | null;
+}
+
 export interface HealthReport {
   status: 'ok' | 'degraded';
   revision: string;
   checks: {
     google: GoogleHealth;
     neon: NeonHealth;
+    gemini: GeminiHealth;
   };
   checkedAt: string;
 }
@@ -129,16 +137,32 @@ async function checkGoogle(): Promise<GoogleHealth> {
   }
 }
 
+function checkGemini(): GeminiHealth {
+  // Synchronous config probe only — never calls the provider, never leaks
+  // the key. Live analysis success/failure is reported per-request by
+  // /api/ai/* with coded errors (GEMINI_AUTH_FAILED, GEMINI_QUOTA_EXHAUSTED…).
+  const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const model = (process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash').slice(0, 80);
+  return {
+    configured,
+    model,
+    errorCode: configured ? null : 'GEMINI_NOT_CONFIGURED',
+  };
+}
+
 export async function getHealth(): Promise<HealthReport> {
   const [google, neon] = await Promise.all([checkGoogle(), checkNeon()]);
+  const gemini = checkGemini();
   // Unconfigured counts as degraded: without credentials/connectivity the
   // integrations cannot be verified (null fields say why, not just "down").
+  // Gemini is advisory-only (imports + manual treatment work without it),
+  // so it is reported honestly without dragging the overall status down.
   const googleOk = google.configured && Boolean(google.sheetsAccess);
   const neonOk = neon.configured && Boolean(neon.connected && neon.readOk);
   return {
     status: googleOk && neonOk ? 'ok' : 'degraded',
     revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
-    checks: { google, neon },
+    checks: { google, neon, gemini },
     checkedAt: new Date().toISOString(),
   };
 }

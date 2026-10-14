@@ -799,9 +799,18 @@ export function reconcileImport(
   for (const incoming of incomingScoped) {
     let existing = byId.get(incoming.id);
     if (!existing) {
-      const dup = existingByComposite.get(compositeKey(incoming));
-      if (dup) {
-        existing = dup;
+      // Composite backstop for shifted row-number IDs: merge ONLY on a
+      // verified immutable source field (the form Horodateur). Two distinct
+      // submissions may share student/date/lesson (resubmissions), so the
+      // composite alone must never merge them. Rows without a Horodateur
+      // stay unmatched by ID and import as fresh (reviewable) rather than
+      // merging into an unrelated record.
+      const incomingStamp = (incoming.submittedAtRaw || '').trim();
+      if (incomingStamp) {
+        const dup = existingByComposite.get(compositeKey(incoming));
+        if (dup && (dup.submittedAtRaw || '').trim() === incomingStamp) {
+          existing = dup;
+        }
       }
     }
     if (!existing) {

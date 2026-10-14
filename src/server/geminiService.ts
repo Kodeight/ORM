@@ -229,8 +229,11 @@ async function defaultGenerate(args: {
   }
   const ai = new GoogleGenAI({ apiKey });
   const candidateModels = [args.model];
+  // Fallbacks use documented stable model IDs (2.0-flash was shut down
+  // 2026-06-01; preview IDs may not exist — 404s fall through to the next).
   if (!candidateModels.includes('gemini-3.5-flash')) candidateModels.push('gemini-3.5-flash');
-  if (!candidateModels.includes('gemini-3.1-flash-lite-preview')) candidateModels.push('gemini-3.1-flash-lite-preview');
+  if (!candidateModels.includes('gemini-3.1-flash-lite')) candidateModels.push('gemini-3.1-flash-lite');
+  if (!candidateModels.includes('gemini-2.5-flash-lite')) candidateModels.push('gemini-2.5-flash-lite');
 
   let lastError: any = null;
   for (const modelToTry of candidateModels) {

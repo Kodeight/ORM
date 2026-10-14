@@ -1,0 +1,253 @@
+import React, { useEffect, useState } from 'react';
+import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'lucide-react';
+import { MakeUpRequest } from '../../types';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
+
+interface TreatmentWorkflowModalProps {
+  request: MakeUpRequest;
+  onClose: () => void;
+  onTreated: (updated: MakeUpRequest) => void;
+}
+
+/**
+ * Real individual-treatment workflow (Phase 3):
+ * 1. loads the original submission + group verbatim, 2. server resolves the
+ * session + Planning candidates, 3. Gemini interprets the request
+ * best-effort, 4. candidates are validated + ranked with student-preference
+ * priority, 5. admin reviews and confirms, 6. decision persists idempotently.
+ */
+export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
+  request,
+  onClose,
+  onTreated,
+}) => {
+  const { t } = useLanguage();
+  const [data, setData] = useState<RecommendResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedSlotId, setSelectedSlotId] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [done, setDone] = useState<MakeUpRequest | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    TreatmentClient.recommend(request.id)
+      .then((res) => {
+        if (!alive) return;
+        setData(res);
+        const first = res.candidates.find((c) => c.eligible);
+        setSelectedSlotId(first?.slotId || '');
+        if (res.alreadyTreated) setDone(res.request);
+      })
+      .catch((err: any) => {
+        if (!alive) return;
+        setError(err.serverMessage || t.treatment.loadFailed);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [request.id]);
+
+  const handleConfirm = async (decision: 'scheduled' | 'rejected') => {
+    if (confirming) return;
+    if (decision === 'scheduled' && !selectedSlotId) {
+      setConfirmError(t.treatment.chooseSlotFirst);
+      return;
+    }
+    setConfirming(true);
+    setConfirmError(null);
+    try {
+      const cand = data?.candidates.find((c) => c.slotId === selectedSlotId);
+      const res = await TreatmentClient.confirm(
+        request.id,
+        decision,
+        decision === 'scheduled' ? selectedSlotId : undefined,
+        decision === 'scheduled' ? cand?.date : undefined
+      );
+      setDone(res.request);
+      onTreated(res.request);
+    } catch (err: any) {
+      setConfirmError(err.serverMessage || t.treatment.confirmFailed);
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const contactLine = (r: MakeUpRequest) => {
+    const bits = [r.studentName, r.studentPhone || r.studentEmail || '', r.scheduledDate || '', r.level].filter(Boolean);
+    return bits.join(' · ');
+  };
+
+  const copyContact = async () => {
+    if (!done) return;
+    try {
+      await navigator.clipboard.writeText(contactLine(done));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* clipboard unavailable */
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true">
+      <div className="absolute inset-0 bg-black/70" onClick={onClose} />
+      <div className="relative w-full max-w-2xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
+        <div className="flex items-start justify-between pb-3 border-b border-white/10">
+          <div>
+            <h2 className="text-base font-bold text-white">{t.treatment.title}</h2>
+            <p className="text-xs text-neutral-400">
+              {request.studentName} · {request.level} · {request.missedLessonTitle}
+            </p>
+          </div>
+          <button onClick={onClose} className="p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 cursor-pointer" aria-label={t.common.close}>
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Original submission — verbatim, never rewritten */}
+        <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
+          <div className="flex justify-between gap-3">
+            <span className="text-neutral-400">{t.requests.submittedGroup}</span>
+            <span className="font-semibold text-neutral-100 text-right">{request.regularGroupId || t.requests.groupMissing}</span>
+          </div>
+          <div className="flex justify-between gap-3">
+            <span className="text-neutral-400">{t.treatment.missedLesson}</span>
+            <span className="font-semibold text-neutral-100 text-right">{request.missedLessonTitle} · {request.missedDate}</span>
+          </div>
+          {request.reason && (
+            <div className="flex justify-between gap-3">
+              <span className="text-neutral-400">{t.requests.absenceReason}</span>
+              <span className="italic text-neutral-300 text-right">{request.reason}</span>
+            </div>
+          )}
+        </div>
+
+        {loading && (
+          <div className="flex items-center justify-center gap-2 py-8 text-sm text-neutral-300">
+            <Loader2 className="w-5 h-5 animate-spin" /> {t.treatment.analyzing}
+          </div>
+        )}
+
+        {error && !loading && (
+          <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" /> {error}
+            <button onClick={onClose} className="ml-auto underline cursor-pointer">{t.common.close}</button>
+          </div>
+        )}
+
+        {!loading && data && !done && (
+          <>
+            {data.alreadyTreated && (
+              <p className="text-xs text-emerald-300 font-bold">{t.treatment.alreadyTreated}</p>
+            )}
+            {/* AI interpretation — advisory, honest about unavailability */}
+            {data.aiAnalysis && (
+              <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-neutral-300 space-y-1">
+                <p className="font-bold text-violet-200 flex items-center gap-1.5">
+                  <ClipboardList className="w-3.5 h-3.5" /> {t.treatment.aiInterpretation}
+                </p>
+                <p className="leading-relaxed">{data.aiAnalysis.summary}</p>
+              </div>
+            )}
+            {data.aiUnavailable && (
+              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                {t.treatment.aiUnavailable} ({data.aiUnavailable})
+              </p>
+            )}
+            {data.preferredDate && (
+              <p className="text-[11px] text-neutral-300">
+                {t.treatment.studentPreference} <span className="font-bold text-white font-mono">{data.preferredDate}</span>
+              </p>
+            )}
+
+            {/* Proposed sessions */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">{t.treatment.proposedSessions}</h3>
+              {data.candidates.filter((c) => c.eligible).length === 0 ? (
+                <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs text-center">
+                  <p className="font-bold">{t.treatment.noSession}</p>
+                </div>
+              ) : (
+                data.candidates.filter((c) => c.eligible).map((c) => (
+                  <label
+                    key={c.slotId}
+                    className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                      selectedSlotId === c.slotId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="treat-slot"
+                      checked={selectedSlotId === c.slotId}
+                      onChange={() => setSelectedSlotId(c.slotId)}
+                      className="mt-1 cursor-pointer"
+                    />
+                    <div className="text-xs space-y-0.5">
+                      <p className="font-bold text-white">
+                        {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
+                        {c.matchesPreference && (
+                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                        )}
+                      </p>
+                      <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
+                      <p className="text-neutral-400">{c.explanation}</p>
+                    </div>
+                  </label>
+                ))
+              )}
+            </div>
+
+            {confirmError && (
+              <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">{confirmError}</p>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                onClick={() => handleConfirm('scheduled')}
+                disabled={confirming || data.candidates.filter((c) => c.eligible).length === 0}
+                className="flex-1 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                {t.treatment.confirm}
+              </button>
+              <button
+                onClick={() => handleConfirm('rejected')}
+                disabled={confirming}
+                className="flex-1 py-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-neutral-100 font-bold text-xs transition cursor-pointer"
+              >
+                {t.treatment.reject}
+              </button>
+            </div>
+          </>
+        )}
+
+        {done && (
+          <div className="space-y-3">
+            <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs text-center space-y-1">
+              <CheckCircle className="w-6 h-6 mx-auto" />
+              <p className="font-bold text-sm">{t.treatment.done}</p>
+              <p className="font-mono">{contactLine(done)}</p>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={copyContact} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
+                <Copy className="w-3.5 h-3.5" /> {copied ? t.common.copied : t.common.copy}
+              </button>
+              <button onClick={onClose} className="flex-1 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
+                {t.common.close}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

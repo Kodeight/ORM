@@ -689,17 +689,24 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   </p>
                 )}
                 <p className="leading-relaxed">
-                  {activeSession?.lastSyncedAt ? (
+                  <span className="font-bold text-neutral-200">{t.sync.autoTitle}</span>
+                  {' — '}
+                  {isAutoSyncing ? (
+                    <span className="text-neutral-300">{t.sync.running}…</span>
+                  ) : activeSession?.lastSyncedAt ? (
                     <>
-                      Dernière synchronisation :{' '}
+                      {t.sync.lastOk} :{' '}
                       <span className="font-semibold text-neutral-200">
                         {new Date(activeSession.lastSyncedAt).toLocaleString('fr-FR')}
                       </span>
                       {activeSession.lastSyncResult ? ` — ${activeSession.lastSyncResult}` : ''}
                     </>
                   ) : (
-                    <span className="text-neutral-500">Aucune synchronisation automatique enregistrée pour cette session.</span>
+                    <span className="text-neutral-500">—</span>
                   )}
+                </p>
+                <p className="leading-relaxed text-neutral-500">
+                  {t.sync.noDataLoss}
                 </p>
               </div>
 
@@ -726,7 +733,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   ) : (
                     <RefreshCw className="w-4 h-4 text-emerald-400" />
                   )}
-                  <span>Synchroniser maintenant (serveur)</span>
+                  <span>{isAutoSyncing ? `${t.sync.running}…` : t.sync.trigger}</span>
                 </button>
                 {autoSyncResult && (
                   <p className="text-[11px] text-neutral-300 leading-relaxed">{autoSyncResult}</p>

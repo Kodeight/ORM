@@ -41,8 +41,17 @@ export async function runHealthTests(): Promise<HealthTestSummary> {
     'Health report has the documented shape',
     (report.status === 'ok' || report.status === 'degraded') &&
       typeof report.revision === 'string' &&
-      Boolean(report.checks && report.checks.google && report.checks.neon) &&
+      Boolean(report.checks && report.checks.google && report.checks.neon && report.checks.gemini) &&
       typeof report.checkedAt === 'string'
+  );
+
+  check(
+    'Gemini health reports configuration honestly without secrets',
+    typeof report.checks.gemini.configured === 'boolean' &&
+      typeof report.checks.gemini.model === 'string' &&
+      (report.checks.gemini.configured
+        ? report.checks.gemini.errorCode === null
+        : report.checks.gemini.errorCode === 'GEMINI_NOT_CONFIGURED')
   );
 
   const serialized = JSON.stringify(report);

@@ -5,6 +5,7 @@ import { runSheetsPreviewTests } from './src/services/sheetsPreview.test.ts';
 import { runDashboardStatsTests } from './src/services/dashboardStats.test.ts';
 import { runSessionServiceTests } from './src/services/sessionService.test.ts';
 import { runPersistenceIntegrityTests } from './src/services/persistenceIntegrity.test.ts';
+import { runTreatmentTests } from './src/server/treatmentRoutes.test.ts';
 
 async function main() {
   console.log('--- Running Complete ORM Test Suite ---');
@@ -45,6 +46,11 @@ async function main() {
   console.log(`sheetsRoutes: ${srRes.passed} passed, ${srRes.failed} failed`);
   totalPassed += srRes.passed;
   totalFailed += srRes.failed;
+
+  const trRes = runTreatmentTests();
+  console.log(`treatment: ${trRes.passed} passed, ${trRes.failed} failed`);
+  totalPassed += trRes.passed;
+  totalFailed += trRes.failed;
 
   console.log(`\n========================================`);
   console.log(`TOTAL SUITE RESULTS: ${totalPassed} passed, ${totalFailed} failed`);

@@ -292,21 +292,45 @@ export default function App() {
   const handleUpdateRequest = (updated: MakeUpRequest) => {
     // AI analysis refers to source fields — stale it when they changed.
     const withStaleCheck = markAnalysisStaleIfChanged(updated);
+    const prev = requests.find((r) => r.id === withStaleCheck.id);
     const nextRequests = requests.map((r) => (r.id === withStaleCheck.id ? withStaleCheck : r));
-    // If request has a confirmed slot, update bookedCount
+    // Move seat counters ONLY on slot change (server-side treatment commits
+    // already persist their own booking — recounting them here would double
+    // book). Manual client-side approvals still move the counter.
     let nextSlots = slots;
-    if (updated.confirmedSlotId && updated.status === 'APPROVED') {
+    const prevSlot = prev?.confirmedSlotId;
+    const nextSlot = withStaleCheck.confirmedSlotId;
+    if (nextSlot && withStaleCheck.status === 'APPROVED' && prevSlot !== nextSlot) {
       nextSlots = slots.map((s) => {
-        if (s.id === updated.confirmedSlotId) {
+        if (s.id === nextSlot) {
           return { ...s, bookedCount: Math.min(s.maxCapacity, s.bookedCount + 1) };
+        }
+        if (prevSlot && s.id === prevSlot) {
+          return { ...s, bookedCount: Math.max(0, s.bookedCount - 1) };
         }
         return s;
       });
+      setSlots(nextSlots);
+    } else if (!nextSlot && prevSlot && withStaleCheck.status === 'CANCELLED') {
+      nextSlots = slots.map((s) =>
+        s.id === prevSlot ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s
+      );
       setSlots(nextSlots);
     }
     setRequests(nextRequests);
     syncToServer({ requests: nextRequests, slots: nextSlots });
     showToast(`${updated.id} mise à jour avec succès.`);
+  };
+
+  /**
+   * Applies server-committed bulk-treatment results wholesale (the server
+   * already persisted decisions + seat counters — never recount locally),
+   * then reloads to refresh slot counters and derived views.
+   */
+  const handleBulkRequests = (serverRequests: MakeUpRequest[]) => {
+    const byId = new Map(serverRequests.map((r) => [r.id, markAnalysisStaleIfChanged(r)]));
+    setRequests((prev) => prev.map((r) => byId.get(r.id) || r));
+    void loadPersistedData();
   };
 
   const handleResolveException = (exceptionId: string, resolutionAction: string) => {
@@ -580,6 +604,7 @@ export default function App() {
                 schedulingConfig={schedulingConfig}
                 initialFilter={requestsInitialFilter}
                 onUpdateRequest={handleUpdateRequest}
+                onBulkUpdate={handleBulkRequests}
                 onNavigateToImports={() => setCurrentSection('imports')}
               />
             )}
