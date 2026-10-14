@@ -412,6 +412,16 @@ export const translations = {
       failed: 'Échec de la reconstruction',
       report: 'Reconstruction terminée : {removed} retirée(s), {imported} importée(s), {restored} décision(s) restaurée(s), {duplicates} doublon(s) ignoré(s), {errors} erreur(s).',
     },
+    deleteAll: {
+      action: 'Supprimer toutes les demandes',
+      confirmTitle: 'Suppression totale des demandes',
+      explainer: 'Toutes les {count} demande(s) de la base seront supprimées (toutes sessions). Sessions, Planning, créneaux, enseignants et comptes sont conservés. Vous réimporterez ensuite vos demandes depuis cette page.',
+      noDemo: 'Aucune donnée de démonstration ne sera ajoutée — la liste restera vide jusqu’au prochain import.',
+      ack: 'Je comprends que cette suppression est définitive.',
+      confirmBtn: 'Tout supprimer',
+      failed: 'Échec de la suppression',
+      report: '{count} demande(s) supprimée(s). Liste vide — prête pour un nouvel import.',
+    },
     exceptions: {
       title: "File d'Attente d'Exceptions Pédagogiques",
       subtitle: 'Traitez les formulaires incomplets, ambiguïtés de leçons et conflits d\'emploi du temps sans jamais deviner d\'informations.',
@@ -1060,6 +1070,16 @@ export const translations = {
       confirmBtn: 'Rebuild import',
       failed: 'Rebuild failed',
       report: 'Rebuild complete: {removed} removed, {imported} imported, {restored} decision(s) restored, {duplicates} duplicate(s) skipped, {errors} error(s).',
+    },
+    deleteAll: {
+      action: 'Delete all requests',
+      confirmTitle: 'Delete every request',
+      explainer: 'All {count} request(s) in the database will be deleted (every session). Sessions, Planning, slots, teachers, and accounts are kept. You will then re-import your requests from this page.',
+      noDemo: 'No demo data will be added — the list stays empty until the next import.',
+      ack: 'I understand this deletion is permanent.',
+      confirmBtn: 'Delete everything',
+      failed: 'Deletion failed',
+      report: '{count} request(s) deleted. List empty — ready for a fresh import.',
     },
     exceptions: {
       title: 'Pedagogical Exception Review Queue',

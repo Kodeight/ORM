@@ -25,6 +25,7 @@ import {
 import {
   clearAllData,
   clearAllDataAsync,
+  clearRequestsAsync,
   getAppData,
   getAppDataAsync,
   loadDevFixture,
@@ -377,6 +378,39 @@ app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
     res.status(500).json({
       error: 'CLEAR_DATA_FAILED',
       message: 'Échec de la réinitialisation.',
+    });
+  }
+});
+
+/**
+ * POST /api/dev/clear-requests { confirm: true }
+ * Deletes EVERY request (all sessions) without seeding anything in return.
+ * Administrator-only with explicit confirmation. Sessions, Planning, slots
+ * definitions, teachers, users, and manual exceptions are preserved; seat
+ * counters are recomputed. STRICTLY PROTECTED by requireAuth.
+ */
+app.post('/api/dev/clear-requests', requireAuth, async (req, res) => {
+  try {
+    if (!canManageUsers((req as any).user?.role)) {
+      return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Suppression réservée à l’administrateur.' });
+    }
+    if ((req.body || {}).confirm !== true) {
+      return res.status(400).json({ error: 'CONFIRM_REQUIRED', message: 'Confirmation explicite requise.' });
+    }
+    const before = await getAppDataAsync('clear-requests:count');
+    const cleared = await clearRequestsAsync();
+    res.json({
+      success: true,
+      message: `${before.requests.length} demande(s) supprimée(s). Aucune donnée de démonstration ajoutée.`,
+      removed: before.requests.length,
+      keptManualExceptions: cleared.exceptions.length,
+      data: cleared,
+    });
+  } catch (err: any) {
+    console.error('[api/dev/clear-requests] failed:', err);
+    res.status(500).json({
+      error: 'CLEAR_REQUESTS_FAILED',
+      message: 'Échec de la suppression des demandes.',
     });
   }
 });

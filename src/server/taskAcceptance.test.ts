@@ -14,6 +14,7 @@ import {
   resolveRegularSchedule,
 } from './treatmentRoutes.ts';
 import { backupHadDecision, isImportedRecord } from './sheetsRoutes.ts';
+import { clearRequestsData } from './dataStore.ts';
 import {
   categorizeRequest,
   isManualQueueCase,
@@ -267,10 +268,31 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   }
   check('User-facing screens display no internal REQ-/SESS- identifiers', idLeaks.length === 0, idLeaks.join('; '));
 
+  // Delete-ALL: every request removed, nothing seeded, scope preserved
+  const wipeBase: any = {
+    schoolSessions: [{ id: 'sess-acc', name: 'Session Test' }],
+    teachers: [{ id: 't1' }],
+    students: [],
+    timetable: [lesson()],
+    slots: [slot({ bookedCount: 2 })],
+    requests: [req(), req({ id: 'REQ-W2' })],
+    exceptions: [
+      { id: 'e-sys', requestId: 'REQ-ACC-0001', schoolSessionId: 'sess-acc', manual: false, resolved: false },
+      { id: 'e-man', requestId: 'REQ-ACC-0001', schoolSessionId: 'sess-acc', manual: true, resolved: false },
+    ],
+    schedulingConfig: {},
+  };
+  const wiped = clearRequestsData(wipeBase);
+  check('Wipe removes every request', wiped.requests.length === 0);
+  check('Wipe seeds no demo requests', Array.isArray(wiped.requests) && wiped.requests.length === 0);
+  check('Wipe preserves sessions, planning, teachers, slots definitions', wiped.schoolSessions.length === 1 && wiped.timetable.length === 1 && wiped.teachers.length === 1 && wiped.slots.length === 1);
+  check('Wipe prunes system exceptions, keeps manual cases', wiped.exceptions.length === 1 && wiped.exceptions[0].id === 'e-man');
+  check('Wipe recomputes seat counters to zero', wiped.slots[0].bookedCount === 0);
+
   // §8 — translation parity for every new string
   const fr: any = (translations.fr as any);
   const en: any = (translations.en as any);
-  for (const ns of ['treatment', 'bulk', 'sync', 'reset']) {
+  for (const ns of ['treatment', 'bulk', 'sync', 'reset', 'deleteAll']) {
     for (const key of Object.keys(fr[ns] || {})) {
       check(`${ns}.${key} translated (fr→en)`, typeof en[ns]?.[key] === 'string' && en[ns][key].length > 0);
     }

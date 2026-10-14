@@ -364,3 +364,33 @@ export async function loadDevFixtureAsync(): Promise<AppDataPayload> {
 export async function clearAllDataAsync(): Promise<AppDataPayload> {
   return saveAppDataAsync(getCleanEmptyData(), 'clear-data');
 }
+
+/**
+ * Pure wipe of EVERY request (all sessions). Never seeds demo data:
+ * requests become [], non-manual exceptions tied to deleted requests are
+ * pruned, manual cases are preserved for audit, seat counters recomputed
+ * from the (empty) remainder. Sessions, Planning, teachers, users, slots
+ * definitions, and config are untouched.
+ */
+export function clearRequestsData(data: AppDataPayload): AppDataPayload {
+  const holds = new Map<string, number>();
+  return {
+    ...data,
+    requests: [],
+    exceptions: (data.exceptions || []).filter((e) => (e as { manual?: boolean }).manual === true),
+    slots: (data.slots || []).map((s) => ({ ...s, bookedCount: Math.min(s.maxCapacity, holds.get(s.id) || 0) })),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** Sync wipe of all requests (disk/local). */
+export function clearRequests(): AppDataPayload {
+  const current = readDiskData() || getCleanEmptyData();
+  return saveAppData({ ...clearRequestsData(current) });
+}
+
+/** Async wipe of all requests (awaits PG commit). */
+export async function clearRequestsAsync(): Promise<AppDataPayload> {
+  const current = await getAppDataAsync('clear-requests:base');
+  return saveAppDataAsync({ ...clearRequestsData(current) }, 'clear-requests');
+}
