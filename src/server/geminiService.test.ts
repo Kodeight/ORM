@@ -9,10 +9,13 @@ import {
   checkAIRateLimit,
   explainSchedulingOutcome,
   GeminiError,
+  GROUP_MATCH_CONFIRM_THRESHOLD,
   parseSearchQuery,
   resetAIRateLimits,
+  suggestGroupMatch,
   summarizeWorkload,
   validateAnalysisPayload,
+  validateGroupMatchSuggestion,
   validateSearchParams,
   type GenerateFn,
 } from './geminiService.ts';
@@ -316,6 +319,59 @@ export async function runGeminiTests(): Promise<GeminiTestSummary> {
     'GEMINI_BAD_RESPONSE'
   );
   check('Empty query performs zero provider calls', searchCalls === 0);
+
+  // --- AI group-match suggestion: validated against the real list only ---
+  const groupCandidates = ['A1-A', 'A1-B', 'B2B - Sept2016'];
+  const validMatch = validateGroupMatchSuggestion(
+    { candidate: 'a1-a', confidence: 0.92, explanation: 'Variante de casse.' },
+    groupCandidates
+  );
+  check(
+    'Group suggestion accepts verbatim list member (case-insensitive)',
+    validMatch.candidate === 'A1-A' && validMatch.confidence === 0.92
+  );
+  const invented = validateGroupMatchSuggestion(
+    { candidate: 'GRP A2 SWAR', confidence: 0.99, explanation: 'Deviné.' },
+    groupCandidates
+  );
+  check(
+    'Invented group candidate rejected, never stored',
+    invented.candidate === null && invented.confidence === 0
+  );
+  const emptyCand = validateGroupMatchSuggestion(
+    { candidate: '', confidence: 0.2, explanation: 'Rien.' },
+    groupCandidates
+  );
+  check(
+    'Empty candidate stays null (review)',
+    emptyCand.candidate === null
+  );
+  const overConf = validateGroupMatchSuggestion(
+    { candidate: 'A1-B', confidence: 7, explanation: 'OK.' },
+    groupCandidates
+  );
+  check('Confidence clamped to [0,1]', overConf.confidence === 1);
+  await expectCode(
+    'Malformed suggestion payload rejected',
+    async () => {
+      validateGroupMatchSuggestion(null, groupCandidates);
+    },
+    'GEMINI_BAD_RESPONSE'
+  );
+  const mocked = await suggestGroupMatch(
+    { submittedGroup: 'a1 a', level: 'A1', sessionLabel: 'SEPT-26' },
+    groupCandidates,
+    {
+      generate: mockGenerate(
+        JSON.stringify({ candidate: 'A1-A', confidence: 0.9, explanation: 'Variante espace.' })
+      ),
+    }
+  );
+  check(
+    'Mocked suggestion returns validated list member',
+    mocked.candidate === 'A1-A' && mocked.confidence >= GROUP_MATCH_CONFIRM_THRESHOLD
+  );
+  check('Confirm threshold is sane', GROUP_MATCH_CONFIRM_THRESHOLD >= 0.8 && GROUP_MATCH_CONFIRM_THRESHOLD <= 1);
 
   // --- Live provider test (only with configured key) ---
   if (savedKey && savedKey.trim()) {

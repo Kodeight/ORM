@@ -6,11 +6,14 @@
  * `POST /api/sheets/sync`, independent of whether ORM is open in a browser.
  * The client's existing 30s polling picks up synced records without refresh.
  *
- * Uses the SAME pure pipeline as manual import (header mapping +
- * request builder + reconciliation), so automatic and manual imports
- * produce identical records. Read-only on the sheet. Decisions preserved.
+ * Uses the SAME pipeline as manual import (runSheetsImport with tab
+ * fallback + header mapping + request builder + reconciliation), so
+ * automatic and manual imports produce identical records. Read-only on the
+ * sheet. Decisions preserved. Transient Google failures are retried.
  */
 import { fetchSheetRowsWithColors } from './googleSheets.ts';
+import { runSheetsImport } from './sheetsRoutes.ts';
+import { listWorksheets } from './googleSheets.ts';
 import { mapSheetRowsToPreview, previewRowToRequest } from '../services/sheetsPreview.ts';
 import { reconcileImport, repairFabricatedImportFields } from '../services/planningManage.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
@@ -45,6 +48,52 @@ export interface SheetsSyncSummary {
   sessions: SessionSyncResult[];
 }
 
+const TRANSIENT_CODES = new Set([
+  'SHEETS_RATE_LIMITED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'fetch failed',
+]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** True for retryable transient failures (rate limits, network blips). Exported for tests. */
+export function isSyncErrorTransient(err: any): boolean {
+  const code = String(err?.code || err?.cause?.code || '');
+  const msg = String(err?.message || '');
+  if (TRANSIENT_CODES.has(code)) return true;
+  return /rate limit|quota exceeded|too many requests|timeout|timed out|temporar|network|fetch failed|econnreset|enotfound|eai_again/i.test(
+    msg
+  );
+}
+
+function isTransient(err: any): boolean {
+  return isSyncErrorTransient(err);
+}
+
+/** Retries transient Google fetch failures (2 retries, backoff). */
+async function fetchWithRetry(
+  sheetId: string,
+  tab: string,
+  attempts = 3
+): Promise<Awaited<ReturnType<typeof fetchSheetRowsWithColors>>> {
+  let lastErr: any = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await fetchSheetRowsWithColors(sheetId, tab);
+    } catch (err: any) {
+      lastErr = err;
+      if (!isTransient(err) || attempt === attempts) throw err;
+      await sleep(1000 * attempt);
+    }
+  }
+  throw lastErr;
+}
+
 /**
  * Syncs one configured session. Never throws: failures are reported per
  * session so one broken spreadsheet cannot block the others.
@@ -64,8 +113,7 @@ export async function syncSessionFromSheet(
   };
 
   const spreadsheetId = (session.spreadsheetId || '').trim();
-  const worksheetName = (session.worksheetName || '').trim();
-  if (!spreadsheetId || !worksheetName) {
+  if (!spreadsheetId) {
     return {
       ...base,
       outcome: 'skipped',
@@ -74,8 +122,23 @@ export async function syncSessionFromSheet(
   }
 
   try {
-    const fetched = await fetchSheetRowsWithColors(spreadsheetId, worksheetName);
-    const report = mapSheetRowsToPreview(fetched.rows, session.shortCode);
+    // Same core as manual import: tab optional with honest fallback.
+    const imported = await runSheetsImport(
+      {
+        spreadsheetId,
+        worksheetName: (session.worksheetName || '').trim(),
+        schoolSessionId: session.id,
+      },
+      {
+        fetchRows: (id, tab) => fetchWithRetry(id, tab),
+        findSession: async (id: string) =>
+          id === session.id
+            ? { id: session.id, spreadsheetId: session.spreadsheetId }
+            : null,
+        listTabs: async (id: string) => listWorksheets(id),
+      }
+    );
+    const report = mapSheetRowsToPreview(imported.rows, session.shortCode);
     const validRows = report.rows.filter((r) => r.isValid);
     const rejectedRows = report.rows.filter((r) => !r.isValid);
 
@@ -84,7 +147,7 @@ export async function syncSessionFromSheet(
         sessionId: session.id,
         sessionShortCode: session.shortCode,
         performedBy: 'Synchronisation automatique',
-        tabLabel: fetched.sheetTitle || worksheetName,
+        tabLabel: imported.worksheetResolved || imported.source.sheetTitle || session.worksheetName || '',
       })
     );
 
@@ -133,6 +196,7 @@ export async function syncSessionFromSheet(
 /**
  * Syncs every school session that has a spreadsheet configured.
  * Sessions without configuration are reported as skipped, never failed.
+ * Persists per-session last-sync status for the UI status display.
  */
 export async function syncAllSessionsFromSheets(): Promise<SheetsSyncSummary> {
   const data = await getAppDataAsync('sheets-sync:list');
@@ -147,5 +211,24 @@ export async function syncAllSessionsFromSheets(): Promise<SheetsSyncSummary> {
       })
     );
   }
-  return { completedAt: new Date().toISOString(), sessions };
+  const completedAt = new Date().toISOString();
+  try {
+    const latest = await getAppDataAsync('sheets-sync:stamp');
+    const byId = new Map(sessions.map((r) => [r.sessionId, r]));
+    const stamped = (latest.schoolSessions || []).map((s) => {
+      const r = byId.get(s.id);
+      if (!r) return s;
+      const summary =
+        r.outcome === 'synced'
+          ? `OK ${r.fresh} nouvelles, ${r.conflicts} conflit(s), ${r.skippedRows} ignorée(s) sur ${r.inspected}`
+          : r.outcome === 'skipped'
+            ? `Ignorée (${r.skipReason || 'non configurée'})`
+            : `Échec (${r.errorCode || 'SYNC_FAILED'})`;
+      return { ...s, lastSyncedAt: completedAt, lastSyncResult: summary };
+    });
+    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:stamp');
+  } catch {
+    // Status stamping is best-effort; record sync already persisted.
+  }
+  return { completedAt, sessions };
 }

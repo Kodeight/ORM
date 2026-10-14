@@ -246,6 +246,17 @@ export interface MakeUpRequest {
   // AI analysis (Gemini) — optional intelligence layer, stored separately
   // from authoritative fields. Never the source of truth.
   aiAnalysis?: RequestAIAnalysis;
+  /**
+   * AI group-match suggestion, stored separately from the submitted group.
+   * Advisory only: never overwrites regularGroupId, never confirms anything.
+   */
+  groupMatchSuggestion?: {
+    candidate: string;
+    confidence: number;
+    explanation: string;
+    suggestedAt: string;
+    source: 'deterministic' | 'ai';
+  };
   
   // Matched / Proposed Booking
   proposedSlotId?: string;

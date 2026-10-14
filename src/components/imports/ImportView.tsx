@@ -688,6 +688,19 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     {tabFallbackNote}
                   </p>
                 )}
+                <p className="leading-relaxed">
+                  {activeSession?.lastSyncedAt ? (
+                    <>
+                      Dernière synchronisation :{' '}
+                      <span className="font-semibold text-neutral-200">
+                        {new Date(activeSession.lastSyncedAt).toLocaleString('fr-FR')}
+                      </span>
+                      {activeSession.lastSyncResult ? ` — ${activeSession.lastSyncResult}` : ''}
+                    </>
+                  ) : (
+                    <span className="text-neutral-500">Aucune synchronisation automatique enregistrée pour cette session.</span>
+                  )}
+                </p>
               </div>
 
               <div className="pt-2 space-y-2">

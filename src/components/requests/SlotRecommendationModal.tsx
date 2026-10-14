@@ -6,7 +6,7 @@ import {
   Clock,
   User,
   Users,
-  Sparkles,
+  ClipboardList,
   Info,
 } from 'lucide-react';
 import { MakeUpRequest, MakeUpSlot, SlotRecommendation, TimetableSlot } from '../../types';
@@ -61,7 +61,7 @@ export const SlotRecommendationModal: React.FC<SlotRecommendationModalProps> = (
         <div className="px-5 py-4 bg-neutral-900 text-white flex items-center justify-between border-b border-neutral-800">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-red-600/30 border border-red-500/50 flex items-center justify-center text-red-400">
-              <Sparkles className="w-4 h-4" />
+              <ClipboardList className="w-4 h-4" />
             </div>
             <div>
               <h2 className="text-sm font-bold tracking-tight">
@@ -135,7 +135,7 @@ export const SlotRecommendationModal: React.FC<SlotRecommendationModalProps> = (
                       {/* Top Rank Badge */}
                       {isBestMatch && (
                         <span className="absolute top-3 right-3 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-600 text-white flex items-center gap-1 shadow-2xs">
-                          <Sparkles className="w-2.5 h-2.5" /> {t.recommendations.topRanked}
+                          <ClipboardList className="w-2.5 h-2.5" /> {t.recommendations.topRanked}
                         </span>
                       )}
 

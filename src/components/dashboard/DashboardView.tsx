@@ -7,10 +7,9 @@ import {
   ShieldCheck,
   FileSpreadsheet,
   Inbox,
-  Sparkles,
+  ClipboardList,
   RefreshCw,
   RotateCcw,
-  Users,
   CalendarDays,
   Filter,
 } from 'lucide-react';
@@ -331,16 +330,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
 
-        {/* Overview indicators */}
+        {/* Overview indicator: open make-up slots only (request total lives
+            on the Total card — never duplicated here). Zero is genuine when
+            no rattrapage slots were opened for the session. */}
         <div className="flex items-center gap-3 text-xs text-neutral-300 shrink-0">
-          <span className="flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-neutral-400" />
-            <strong className="text-white font-semibold">{filteredRequests.length}</strong>
-            <span>{d.filteredRequests.replace('{count}', String(filteredRequests.length))}</span>
-          </span>
-          <span className="text-neutral-600" aria-hidden="true">|</span>
-          <span className="flex items-center gap-1.5">
-            <CalendarDays className="w-3.5 h-3.5 text-neutral-400" />
+          <span
+            className="flex items-center gap-1.5"
+            title={sessionSlots.length === 0 ? d.slotsEmptyHint : d.slotsHint}
+          >
+            <CalendarDays className={`w-3.5 h-3.5 ${sessionSlots.length === 0 ? 'text-amber-300' : 'text-neutral-400'}`} />
             <strong className="text-white font-semibold">{sessionSlots.length}</strong>
             <span>{d.openSlots.replace('{count}', String(sessionSlots.length))}</span>
           </span>
@@ -612,7 +610,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <h2 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
-                  <Sparkles className="w-4 h-4 text-red-400" />
+                  <ClipboardList className="w-4 h-4 text-red-400" />
                   {d.aiTitle}
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
@@ -624,7 +622,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 disabled={aiLoading || !activeSession}
                 className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 active:scale-95 disabled:opacity-50 text-white font-semibold text-xs transition cursor-pointer shrink-0"
               >
-                {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ClipboardList className="w-3.5 h-3.5" />}
                 <span>{aiLoading ? d.aiGenerating : d.aiGenerate}</span>
               </button>
             </div>

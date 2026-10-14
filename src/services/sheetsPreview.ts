@@ -45,7 +45,7 @@ export interface PreviewReport {
  */
 export const HEADER_ALIASES: Record<string, string[]> = {
   horodateur: ['horodateur', 'horodatage', 'timestamp', 'submission', 'date de soumission'],
-  name: ['nom', 'name', 'full name', 'élève', 'eleve', "nom de l'élève", 'nom complet', 'student'],
+  name: ['nom', 'name', 'full name', 'élève', 'eleve', "nom de l'élève", 'nom complet', 'student', 'nom et prenom', 'nom et prénom', 'prenom et nom', 'prénom et nom'],
   email: ['email', 'e-mail', 'adresse e-mail', 'adresse email', 'adresse mail', 'courriel', 'mail'],
   phone: [
     'téléphone',
@@ -58,9 +58,17 @@ export const HEADER_ALIASES: Record<string, string[]> = {
     'numero de telephone',
     'numéro',
     'numero',
+    'contact',
   ],
   level: ['niveau', 'level'],
-  group: ['groupe', 'group'],
+  group: [
+    'groupe',
+    'group',
+    'nom du groupe',
+    'votre groupe',
+    'groupe d etude',
+    'nom de votre groupe d etude',
+  ],
   lesson: [
     'cours manqué',
     'cours manque',
@@ -86,6 +94,8 @@ export const HEADER_ALIASES: Record<string, string[]> = {
     'date demandee',
     'date du cours manqué',
     'date du cours manque',
+    'date du cours raté',
+    'date du cours rate',
     'date du cours',
     'date de la séance manquée',
     'date de la seance manquee',
@@ -183,15 +193,23 @@ export function resolvePreviewRow(
 
   // Header alias wins; legacy positional index applies ONLY when the alias
   // is absent from the header (fields with no legacy index stay '').
-  const take = (field: string): string => {
+  // The flag is set only when a legacy position actually supplies the value.
+  const headerVal = (field: string): string | undefined => {
     const headerIdx = headerMap[field];
-    if (headerIdx !== undefined) return cellAt(cells, headerIdx);
+    if (headerIdx === undefined) return undefined;
+    return cellAt(cells, headerIdx);
+  };
+  const take = (field: string): string => {
+    const hv = headerVal(field);
+    if (hv !== undefined) return hv;
     const legacy = LEGACY_INDEX[field];
     if (!legacy || legacy.length === 0) return '';
-    usedPositionalFallback = true;
     for (const li of legacy) {
       const v = cellAt(cells, li);
-      if (v) return v;
+      if (v) {
+        usedPositionalFallback = true;
+        return v;
+      }
     }
     return '';
   };
@@ -199,8 +217,11 @@ export function resolvePreviewRow(
   const horodateur = take('horodateur');
   const studentName = take('name');
   const level = take('level');
-  const lessonVal = take('lesson');
   const dateVal = take('date');
+  // A form with a date column but no separate lesson column is fully
+  // header-mapped: the lesson label derives from the mapped date value.
+  const lessonHeader = headerVal('lesson');
+  const lessonVal = lessonHeader !== undefined ? lessonHeader : dateVal || take('lesson');
   const phone = take('phone');
   const studentEmail = take('email');
   const submittedGroup = take('group');

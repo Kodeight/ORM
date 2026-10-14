@@ -76,6 +76,16 @@ html[data-theme="light"] {
   display: block;
 }
 
+/* Scrollable without a visible scrollbar (modal bodies): keeps wheel,
+   trackpad, keyboard and touch scrolling; header/close stay accessible. */
+.odak-noscrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.odak-noscrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @layer base {
   :root {
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

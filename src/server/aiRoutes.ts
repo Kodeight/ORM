@@ -17,7 +17,9 @@ import {
   getGeminiConfigState,
   getGeminiModel,
   GeminiError,
+  GROUP_MATCH_CONFIRM_THRESHOLD,
   parseSearchQuery,
+  suggestGroupMatch,
   summarizeWorkload,
   ValidatedProposalInput,
 } from './geminiService.ts';
@@ -28,6 +30,7 @@ import {
   computeRequestSourceHash,
   needsAnalysis,
 } from '../services/aiAnalysisUtils.ts';
+import { distinctGroups, matchSubmittedGroup } from '../services/planningManage.ts';
 import { AI_ANALYSIS_SCHEMA_VERSION, MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
 
 if (typeof window !== 'undefined') {
@@ -418,6 +421,102 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
     } catch (err: any) {
       console.error('[ai/parse-search] failed:', err?.message);
       return res.status(500).json({ error: 'AI_SEARCH_FAILED', message: 'Échec de la recherche IA.' });
+    }
+  });
+
+  /**
+   * POST /api/ai/match-group { requestId } — interpretation aid for a
+   * student-entered group name. Deterministic matching runs first (no AI
+   * call); Gemini is only a fallback, validated against the real candidate
+   * list. Stores an advisory `groupMatchSuggestion` — never rewrites the
+   * submitted group, never confirms decisions, never changes status.
+   */
+  router.post('/match-group', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`match:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({ error: 'AI_RATE_LIMITED', message: 'Trop de requêtes IA. Réessayez dans un instant.' });
+    }
+    const { requestId } = req.body || {};
+    if (!requestId || typeof requestId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Demande requise.' });
+    }
+    try {
+      const opId = `aimg-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      const target = data.requests.find((r) => r.id === requestId);
+      if (!target) {
+        return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Demande introuvable.' });
+      }
+      const scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
+      const candidates = distinctGroups(scopedTimetable).slice(0, 80);
+      const submitted = (target.regularGroupId || '').trim();
+      if (!submitted) {
+        return res.json({ success: true, suggestion: null, reason: 'GROUP_MISSING' });
+      }
+      // Deterministic first: exact or single normalized hit needs no AI.
+      const det = matchSubmittedGroup(submitted, candidates);
+      const persist = async (suggestion: NonNullable<MakeUpRequest['groupMatchSuggestion']>) => {
+        const current = await getAppDataAsync(`${opId}:save`);
+        const merged = current.requests.map((r) =>
+          r.id === target.id ? { ...r, groupMatchSuggestion: suggestion } : r
+        );
+        await saveAppDataAsync({ requests: merged }, `${opId}:save`);
+        return merged.find((r) => r.id === target.id)!;
+      };
+      if (det.state === 'exact' || det.state === 'normalized') {
+        const suggestion = {
+          candidate: det.candidates[0],
+          confidence: 1,
+          explanation: 'Correspondance déterministe avec un groupe du Planning.',
+          suggestedAt: new Date().toISOString(),
+          source: 'deterministic' as const,
+        };
+        const saved = await persist(suggestion);
+        return res.json({ success: true, aiGenerated: false, suggestion, request: saved });
+      }
+      // AI fallback (validated; low confidence or failure keeps review state).
+      try {
+        const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
+        const ai = await suggestGroupMatch(
+          {
+            submittedGroup: submitted,
+            level: target.level,
+            sessionLabel: session?.shortCode || target.schoolSessionId,
+          },
+          candidates
+        );
+        if (!ai.candidate || ai.confidence < GROUP_MATCH_CONFIRM_THRESHOLD) {
+          return res.json({
+            success: true,
+            aiGenerated: true,
+            suggestion: null,
+            reason: 'LOW_CONFIDENCE',
+            detail: ai.explanation,
+          });
+        }
+        const suggestion = {
+          candidate: ai.candidate,
+          confidence: ai.confidence,
+          explanation: ai.explanation,
+          suggestedAt: new Date().toISOString(),
+          source: 'ai' as const,
+        };
+        const saved = await persist(suggestion);
+        console.log(`[ai:${opId}] group suggestion for ${target.id}: ${ai.candidate}`);
+        return res.json({ success: true, aiGenerated: true, suggestion, request: saved });
+      } catch (aiErr: any) {
+        const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+        // Request retained untouched; review status unchanged.
+        return res.status(code === 'GEMINI_NOT_CONFIGURED' ? 503 : 502).json({
+          error: code,
+          message: aiErr instanceof GeminiError ? aiErr.message : 'Suggestion IA impossible pour le moment.',
+          suggestion: null,
+        });
+      }
+    } catch (err: any) {
+      console.error('[ai/match-group] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_MATCH_FAILED', message: 'Échec de la suggestion IA.' });
     }
   });
 

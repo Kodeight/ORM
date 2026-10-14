@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Search,
-  Sparkles,
+  ClipboardList,
   Video,
   X,
   MessageSquare,
@@ -85,6 +85,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   // AI analysis state (per selected request — no auto-fetch on render)
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
   // Treatment decision state (reset when switching requests)
   const [treatMode, setTreatMode] = useState<'rejected' | 'today' | 'other' | null>(null);
@@ -97,7 +99,34 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     setTreatDate('');
     setTreatError(null);
     setAiError(null);
+    setMatchMsg(null);
   }, [selectedRequest?.id]);
+
+  // Advisory group-match suggestion: deterministic or AI-backed, stored
+  // separately. Never rewrites the submitted group, never decides anything.
+  const handleSuggestGroup = async () => {
+    if (!selectedRequest || matchLoading) return;
+    setMatchLoading(true);
+    setMatchMsg(null);
+    try {
+      const res = await AIClient.suggestGroupMatch(selectedRequest.id);
+      if (res.request) {
+        onUpdateRequest(res.request);
+        setSelectedRequest(res.request);
+      }
+      if (!res.suggestion) {
+        setMatchMsg(res.detail || t.requests.matchLowConfidence);
+      }
+    } catch (err: any) {
+      if (err.message === 'UNAUTHORIZED') {
+        setMatchMsg(t.requests.matchExpired);
+      } else {
+        setMatchMsg(err.serverMessage || t.requests.matchUnavailable);
+      }
+    } finally {
+      setMatchLoading(false);
+    }
+  };
 
   // Filter requests by active school session, status, level and search text
   const filteredRequests = requests.filter((req) => {
@@ -931,7 +960,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             />
             <div
               ref={detailsRef}
-              className="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-5"
+              className="odak-noscrollbar relative w-full max-w-lg max-h-[90dvh] overflow-y-auto min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-5"
             >
             {/* Drawer Header */}
             <div className="flex items-start justify-between pb-3 border-b border-white/10">
@@ -944,6 +973,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 </h3>
                 <p className="text-xs text-neutral-400">
                   {selectedRequest.studentPhone} · Telegram: {selectedRequest.studentTelegram || 'N/A'}
+                </p>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  {selectedRequest.studentEmail || t.requests.emailMissing}
                 </p>
               </div>
               <button
@@ -985,6 +1017,42 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 }
                 return null;
               })()}
+              {selectedRequest.groupMatchSuggestion && (
+                <div className="rounded-lg bg-white/5 border border-white/10 p-2.5 space-y-1">
+                  <p className="text-[11px] font-bold text-neutral-100">
+                    {t.requests.matchSuggestion}{' '}
+                    <span className="text-emerald-300">{selectedRequest.groupMatchSuggestion.candidate}</span>
+                    <span className="text-neutral-400 font-medium">
+                      {' '}({Math.round(selectedRequest.groupMatchSuggestion.confidence * 100)} %)
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-neutral-400 leading-snug">
+                    {selectedRequest.groupMatchSuggestion.explanation}
+                  </p>
+                  <p className="text-[10px] text-neutral-500">
+                    {selectedRequest.groupMatchSuggestion.source === 'ai'
+                      ? t.requests.matchAiNote
+                      : t.requests.matchDetNote}
+                  </p>
+                </div>
+              )}
+              {(selectedRequest.groupMatchSuggestion === undefined ||
+                selectedRequest.groupMatchSuggestion === null) &&
+                (matchSubmittedGroup(selectedRequest.regularGroupId, groupsForRequest(selectedRequest)).state === 'ambiguous' ||
+                  matchSubmittedGroup(selectedRequest.regularGroupId, groupsForRequest(selectedRequest)).state === 'unmatched') && (
+                <div className="pt-0.5">
+                  <button
+                    onClick={handleSuggestGroup}
+                    disabled={matchLoading}
+                    className="w-full py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 active:scale-[0.99] disabled:opacity-50 text-neutral-100 text-[11px] font-bold transition cursor-pointer min-h-[36px]"
+                  >
+                    {matchLoading ? t.requests.matchWorking : t.requests.matchSuggestBtn}
+                  </button>
+                  {matchMsg && (
+                    <p className="text-[11px] text-amber-300 mt-1.5 leading-snug">{matchMsg}</p>
+                  )}
+                </div>
+              )}
               {selectedRequest.regularSchedule && (
                 <div className="flex justify-between gap-3">
                   <span className="text-neutral-400">{t.requests.regularSchedule}</span>
@@ -1013,7 +1081,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             <div className="rounded-xl border border-violet-500/30 bg-violet-500/15 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold flex items-center gap-1.5 text-violet-200">
-                  <Sparkles className="w-4 h-4" /> {t.requests.aiTitle}
+                  <ClipboardList className="w-4 h-4" /> {t.requests.aiTitle}
                 </span>
                 {selectedRequest.aiAnalysis?.status === 'AVAILABLE' && (
                   <span className="text-[10px] text-neutral-400 font-mono shrink-0">
@@ -1185,7 +1253,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
             <div className="p-3.5 rounded-xl bg-gradient-to-br from-neutral-900 to-neutral-800 text-white space-y-2">              <div className="flex items-center justify-between">
                 <span className="text-xs font-bold flex items-center gap-1.5 text-amber-400">
-                  <Sparkles className="w-4 h-4" /> {t.requests.engineBoxTitle}
+                  <ClipboardList className="w-4 h-4" /> {t.requests.engineBoxTitle}
                 </span>
                 <span className="text-[10px] bg-white/10 px-2 py-0.5 rounded text-neutral-300">
                   {t.requests.engineBoxBadge}
@@ -1198,7 +1266,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 onClick={() => setIsRecommendationModalOpen(true)}
                 className="w-full mt-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <ClipboardList className="w-3.5 h-3.5" />
                 <span>{t.requests.consultRecommendationsBtn}</span>
               </button>
             </div>

@@ -209,5 +209,33 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
     colors.totalRead === 3 && colors.rows.map((r) => r.rowNumber).join(',') === '10,11,12'
   );
 
+  // (G) Real form layout: exact French headers incl. group + contact columns.
+  const real = mapSheetRowsToPreview(
+    [
+      {
+        rowNumber: 1,
+        values: ['Horodateur', 'Nom et prénom', 'Email', 'Niveau', "Nom de votre groupe d'étude", 'Date du cours raté', 'Contact'],
+        isTreated: false,
+      },
+      {
+        rowNumber: 2,
+        values: ['2026-10-13 09:12:44', 'Djouhra Ammouchas', 'djouhra@exemple.com', 'A2', 'B2B - Sept2016', '2026-10-10', '0555123456'],
+        isTreated: false,
+      },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Real form columns map exactly, group verbatim',
+    real.rows[0]?.studentName === 'Djouhra Ammouchas' &&
+      real.rows[0]?.studentEmail === 'djouhra@exemple.com' &&
+      real.rows[0]?.level === 'A2' &&
+      real.rows[0]?.submittedGroup === 'B2B - Sept2016' &&
+      real.rows[0]?.phone === '0555123456' &&
+      real.rows[0]?.horodateur === '2026-10-13 09:12:44' &&
+      real.rows[0]?.usedPositionalFallback === false &&
+      real.rows[0]?.importCategory === 'NEW'
+  );
+
   return { passed, failed, logs };
 }

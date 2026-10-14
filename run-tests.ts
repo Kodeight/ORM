@@ -11,6 +11,7 @@ import { runPollBackoffTests } from './src/services/pollBackoff.test.ts';
 import { runLogoAuditTests } from './src/services/logoAudit.test.ts';
 import { runMobileLayoutTests } from './src/services/mobileLayout.test.ts';
 import { runSheetsRoutesTests } from './src/server/sheetsRoutes.test.ts';
+import { runSheetsSyncTests } from './src/server/sheetsSync.test.ts';
 import { runPlanningManageTests } from './src/services/planningManage.test.ts';
 import { runSheetsPreviewTests } from './src/services/sheetsPreview.test.ts';
 import { runSheetsFormatTests } from './src/services/sheetsFormat.test.ts';
@@ -101,6 +102,12 @@ async function main() {
     console.log(log);
   }
 
+  console.log('\n--- Running ODAK Sheets Auto-Sync Tests ---');
+  const sheetsSyncResults = runSheetsSyncTests();
+  for (const log of sheetsSyncResults.logs) {
+    console.log(log);
+  }
+
   console.log('\n--- Running ODAK Planning Management Tests ---');
   const planningResults = runPlanningManageTests();
   for (const log of planningResults.logs) {
@@ -155,8 +162,8 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + profileResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + planningResults.passed + jsxResults.passed + previewResults.passed + formatResults.passed + healthResults.passed + dashResults.passed + contactResults.passed + themeResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + profileResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + planningResults.failed + jsxResults.failed + previewResults.failed + formatResults.failed + healthResults.failed + dashResults.failed + contactResults.failed + themeResults.failed;
+  const totalPassed = schedResults.passed + authResults.passed + profileResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + sheetsSyncResults.passed + planningResults.passed + jsxResults.passed + previewResults.passed + formatResults.passed + healthResults.passed + dashResults.passed + contactResults.passed + themeResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + profileResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + sheetsSyncResults.failed + planningResults.failed + jsxResults.failed + previewResults.failed + formatResults.failed + healthResults.failed + dashResults.failed + contactResults.failed + themeResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

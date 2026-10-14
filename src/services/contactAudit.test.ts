@@ -102,6 +102,20 @@ export function runContactAuditTests(): ContactAuditSummary {
     leaked.map((f) => path.relative(SRC, f).replace(/\\/g, '/')).join(', ')
   );
 
+  // Decorative sparkle icons must not remain in request/dashboard UI.
+  const sparkles = files.filter((f) => {
+    const rel = path.relative(SRC, f).replace(/\\/g, '/');
+    if (!rel.endsWith('.tsx')) return false;
+    if (rel.endsWith('.test.ts')) return false;
+    const text = fs.readFileSync(f, 'utf-8');
+    return /Sparkles/.test(text);
+  });
+  check(
+    'No decorative sparkle icons remain in UI components',
+    sparkles.length === 0,
+    sparkles.map((f) => path.relative(SRC, f).replace(/\\/g, '/')).join(', ')
+  );
+
   // Hardcoded fabrication signatures are allowed ONLY as detection constants
   // (FABRICATED_*) for the legacy repair scanner — never as assigned values.
   // Comments are stripped before matching.

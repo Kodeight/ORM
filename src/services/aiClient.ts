@@ -78,6 +78,21 @@ export interface ParseSearchResponse {
   };
 }
 
+export interface GroupMatchResponse {
+  success: boolean;
+  aiGenerated?: boolean;
+  suggestion: {
+    candidate: string;
+    confidence: number;
+    explanation: string;
+    suggestedAt: string;
+    source: 'deterministic' | 'ai';
+  } | null;
+  reason?: string;
+  detail?: string;
+  request?: MakeUpRequest;
+}
+
 export class AIClient {
   static async getStatus(): Promise<AIStatusResponse> {
     const res = await fetch('/api/ai/status', { headers: getAuthHeaders(), credentials: 'include' });
@@ -108,6 +123,10 @@ export class AIClient {
 
   static parseSearch(sessionId: string, query: string): Promise<ParseSearchResponse> {
     return postAI<ParseSearchResponse>('/parse-search', { sessionId, query });
+  }
+
+  static suggestGroupMatch(requestId: string): Promise<GroupMatchResponse> {
+    return postAI<GroupMatchResponse>('/match-group', { requestId });
   }
 
   static async updateLesson(
