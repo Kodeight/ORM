@@ -115,6 +115,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
+  // Bulk selection + treatment workflow state. Declared before any memo that
+  // reads them (TDZ guard). Selection is scoped to the currently filtered
+  // ELIGIBLE rows — never the whole DB.
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [treatWorkflow, setTreatWorkflow] = useState<MakeUpRequest | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [exceptionReason, setExceptionReason] = useState('');
+  const [exceptionSent, setExceptionSent] = useState(false);
+
   useEffect(() => {
     setAiError(null);
     setMatchMsg(null);
@@ -256,14 +265,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     (id?: string) => (id ? slots.find((s) => s.id === id) : undefined),
     [slots]
   );
-
-  // Bulk selection + treatment workflow state (Phases 3 & 5). Selection is
-  // scoped to the currently filtered ELIGIBLE rows — never the whole DB.
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [treatWorkflow, setTreatWorkflow] = useState<MakeUpRequest | null>(null);
-  const [bulkOpen, setBulkOpen] = useState(false);
-  const [exceptionReason, setExceptionReason] = useState('');
-  const [exceptionSent, setExceptionSent] = useState(false);
 
   // Column order + widths (desktop table), persisted locally. Mobile cards
   // use a fixed sensible order.
