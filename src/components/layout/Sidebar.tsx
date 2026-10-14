@@ -59,7 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const navigationGroups = [
     {
-      label: 'Opérations',
+      label: t.nav.groupOperations,
       items: [
         {
           id: 'dashboard' as NavSection,
@@ -84,7 +84,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
     {
-      label: 'Planning & Sessions',
+      label: t.nav.groupPlanning,
       items: [
         {
           id: 'sessions' as NavSection,
@@ -107,7 +107,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
     {
-      label: 'Annuaire & Données',
+      label: t.nav.groupDirectory,
       items: [
         {
           id: 'students' as NavSection,
@@ -136,6 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
   ];
+
 
   return (
     <aside

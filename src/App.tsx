@@ -590,6 +590,7 @@ export default function App() {
                 exceptions={exceptions}
                 requests={requests}
                 students={students}
+                schoolSessions={schoolSessions}
                 activeSession={activeSession}
                 onResolveException={handleResolveException}
                 onNavigateToRequest={() => {

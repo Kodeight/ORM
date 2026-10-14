@@ -65,7 +65,11 @@ export const translations = {
       settings: 'Paramètres',
       more: 'Plus',
       fullNav: 'Navigation complète',
+      groupOperations: 'Opérations',
+      groupPlanning: 'Planning & Sessions',
+      groupDirectory: 'Annuaire & Données',
     },
+
     header: {
       dashboard: {
         title: 'Tableau de bord',
@@ -342,8 +346,10 @@ export const translations = {
       filterResolved: 'Résolus',
       filterUnmatchedStudent: 'Élève non identifié',
       filterAmbiguousLesson: 'Leçon ambiguë',
-      filterConflict: 'Conflit d\'horaire',
+      filterConflict: "Conflit d'horaire",
       filterCapacity: 'Capacité / Manque de créneau',
+      filterSourceConflict: 'Conflit import (doublon)',
+
       badgeCritical: 'CRITIQUE',
       badgeWarning: 'AVERTISSEMENT',
       badgeInfo: 'INFO',
@@ -626,7 +632,11 @@ export const translations = {
       settings: 'Settings',
       more: 'More',
       fullNav: 'Full Navigation',
+      groupOperations: 'Operations',
+      groupPlanning: 'Planning & Sessions',
+      groupDirectory: 'Directory & Data',
     },
+
     header: {
       dashboard: {
         title: 'Dashboard',
@@ -905,6 +915,8 @@ export const translations = {
       filterAmbiguousLesson: 'Ambiguous lesson',
       filterConflict: 'Timetable conflict',
       filterCapacity: 'Capacity / No slots',
+      filterSourceConflict: 'Import conflict (duplicate)',
+
       badgeCritical: 'CRITICAL',
       badgeWarning: 'WARNING',
       badgeInfo: 'INFO',

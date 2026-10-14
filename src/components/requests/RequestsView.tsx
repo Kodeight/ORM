@@ -66,6 +66,26 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
 
+  // Sync filter state when initialFilter changes (e.g., dashboard card navigation)
+  useEffect(() => {
+    if (!initialFilter || initialFilter === 'ALL') {
+      setTreatmentFilter('ALL');
+      setStatusFilter('ALL');
+      return;
+    }
+    const isTreatCat = (Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).includes(
+      initialFilter as TreatmentCategory
+    );
+    if (isTreatCat) {
+      setTreatmentFilter(initialFilter as TreatmentCategory);
+      setStatusFilter('ALL');
+    } else {
+      setStatusFilter(initialFilter);
+      setTreatmentFilter('ALL');
+    }
+  }, [initialFilter]);
+
+
   // Centered popup behavior: Escape closes, background page stays fixed
   // while the dialog is open so it scrolls independently to the bottom.
   useEffect(() => {
@@ -138,9 +158,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     if (statusFilter !== 'ALL' && req.status !== statusFilter) {
       return false;
     }
-    // Level filter
-    if (levelFilter !== 'ALL' && req.level !== levelFilter) {
-      return false;
+    // Level filter — prefix match: "A1" matches "A1", "A1.1", "A1.2", etc.
+    if (levelFilter !== 'ALL') {
+      const reqLevel = req.level || '';
+      // Exact match first; then prefix match for compound levels like A1.1
+      const matches = reqLevel === levelFilter || reqLevel.startsWith(levelFilter + '.');
+      if (!matches) return false;
     }
     // Source Status filter
     if (sourceStatusFilter !== 'ALL' && req.sourceStatus !== sourceStatusFilter) {
@@ -150,7 +173,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     if (treatmentFilter !== 'ALL' && categorizeRequest(req, slots, getTodayInAlgiers()) !== treatmentFilter) {
       return false;
     }
-    // Search query
+    // Search query — broad: id, name, phone, lesson, teacher, level, group, submittedGroup
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const match =
@@ -158,11 +181,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         req.studentName.toLowerCase().includes(q) ||
         req.studentPhone.toLowerCase().includes(q) ||
         req.missedLessonTitle.toLowerCase().includes(q) ||
-        req.regularTeacherName.toLowerCase().includes(q);
+        req.regularTeacherName.toLowerCase().includes(q) ||
+        (req.level || '').toLowerCase().includes(q) ||
+        (req.regularGroupId || '').toLowerCase().includes(q) ||
+        (req.submittedGroup || '').toLowerCase().includes(q);
       if (!match) return false;
     }
     return true;
   });
+
 
   // Default sort: newest submission first (original Horodateur-derived date).
   const sortedRequests = React.useMemo(
@@ -722,14 +749,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allLevels}</option>
+              <option value="A1">A1 (A1.1 + A1.2)</option>
               <option value="A1.1">A1.1</option>
               <option value="A1.2">A1.2</option>
+              <option value="A2">A2 (A2.1 + A2.2)</option>
               <option value="A2.1">A2.1</option>
               <option value="A2.2">A2.2</option>
+              <option value="B1">B1 (B1.1 + B1.2)</option>
               <option value="B1.1">B1.1</option>
               <option value="B1.2">B1.2</option>
             </select>
           </div>
+
 
           {/* Source Status Filter */}
           <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">

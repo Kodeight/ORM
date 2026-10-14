@@ -223,6 +223,7 @@ export interface MakeUpRequest {
   studentEmail?: string;
   level: string;
   regularGroupId: string;
+  submittedGroup?: string;
   regularSchedule: string;
   regularTeacherId: string;
   regularTeacherName: string;
@@ -287,6 +288,7 @@ export interface ExceptionItem {
   requestId: string;
   schoolSessionId: string;
   studentName: string;
+  title?: string;
   type: ExceptionType;
   severity: 'CRITICAL' | 'WARNING' | 'INFO';
   explanation: string;

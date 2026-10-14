@@ -293,3 +293,47 @@ html[data-theme="light"] .odak-sidebar-hover:hover:not(.odak-sidebar-active) {
 /* Native pickers follow the active theme */
 html[data-theme="light"] input[type="date"] { color-scheme: light; }
 
+/* ---------------------------------------------------------------------------
+ * Extended light mode fixes: badge contrast, form inputs, table dividers.
+ * These supplement the base light theme block above.
+ * ------------------------------------------------------------------------- */
+
+/* Badge text: dark-tone badge classes use bright text in dark mode but need
+   dark ink in light mode for WCAG contrast on white/light surfaces. */
+html[data-theme="light"] .bg-red-500\/15 { background-color: rgba(220,38,38,0.12); }
+html[data-theme="light"] .bg-amber-500\/15 { background-color: rgba(245,158,11,0.12); }
+html[data-theme="light"] .bg-blue-500\/15 { background-color: rgba(37,99,235,0.10); }
+html[data-theme="light"] .bg-emerald-500\/15 { background-color: rgba(4,120,87,0.10); }
+html[data-theme="light"] .bg-violet-500\/15 { background-color: rgba(109,40,217,0.10); }
+html[data-theme="light"] .bg-rose-500\/15 { background-color: rgba(225,29,72,0.10); }
+
+/* Border: red/amber/emerald/blue alpha borders stay the same hue but
+   slightly more opaque so they're visible on white. */
+html[data-theme="light"] .border-red-500\/30 { border-color: rgba(220,38,38,0.40); }
+html[data-theme="light"] .border-amber-500\/30 { border-color: rgba(245,158,11,0.40); }
+html[data-theme="light"] .border-emerald-500\/30 { border-color: rgba(4,120,87,0.35); }
+html[data-theme="light"] .border-blue-500\/30 { border-color: rgba(37,99,235,0.35); }
+html[data-theme="light"] .border-violet-500\/30 { border-color: rgba(109,40,217,0.35); }
+html[data-theme="light"] .border-neutral-700 { border-color: #d4d4d8; }
+
+/* Select and input form controls */
+html[data-theme="light"] select,
+html[data-theme="light"] textarea,
+html[data-theme="light"] input[type="text"],
+html[data-theme="light"] input[type="email"],
+html[data-theme="light"] input[type="password"],
+html[data-theme="light"] input[type="date"],
+html[data-theme="light"] input[type="time"] {
+  background-color: #ffffff;
+  color: #18181b;
+  border-color: #d4d4d8;
+}
+
+/* Table row dividers */
+html[data-theme="light"] .divide-white\/10 > * + *,
+html[data-theme="light"] .divide-y > * + * {
+  border-color: rgb(24 24 27 / 0.1);
+}
+
+/* Monospace / code spans */
+html[data-theme="light"] .font-mono { color: inherit; }

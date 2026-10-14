@@ -67,7 +67,24 @@ export const HEADER_ALIASES: Record<string, string[]> = {
     'nom du groupe',
     'votre groupe',
     'groupe d etude',
+    'groupe d’etude',
+    'groupe d\'etude',
+    'groupe d étude',
+    'groupe d\'étude',
+    'groupe d’étude',
+    'groupe detude',
+    'nom de votre groupe',
     'nom de votre groupe d etude',
+    'nom de votre groupe d\'etude',
+    'nom de votre groupe d’etude',
+    'nom de votre groupe d\'étude',
+    'nom de votre groupe d’étude',
+    'nom de groupe',
+    'nom du groupe d etude',
+    'nom du groupe d\'etude',
+    'nom du groupe d\'étude',
+    'study group',
+    'study group name',
   ],
   lesson: [
     'cours manqué',
@@ -129,7 +146,8 @@ export function normalizeHeaderName(value: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[’‘`']/g, ' ')
     .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[*?:;(),.!#]/g, ' ')
+    .replace(/[\s\u00a0\u200b]+/g, ' ')
     .trim();
 }
 
@@ -346,6 +364,7 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     // The form-submitted group label passes through verbatim ('' when
     // the source has no group column). Never invented or normalized.
     regularGroupId: r.submittedGroup || '',
+    submittedGroup: r.submittedGroup || '',
     regularSchedule: '',
     regularTeacherId: '',
     regularTeacherName: '',

@@ -21,6 +21,7 @@ import {
   isValidTimeString,
   formatTime24h,
 } from './timetableParser.ts';
+import { parseHorodateurToDate } from './horodateurUtils.ts';
 
 // ---------------------------------------------------------------------------
 // Filtering (search across levels/groups within explicit scope)
@@ -744,6 +745,27 @@ export function reconcileImport(
   const identityOf = (r: MakeUpRequest) =>
     [r.submittedAtRaw || '', r.studentName || '', r.level || ''].join('§');
 
+  // Composite identity helper for deduplication across different ID schemes
+  const compositeKey = (r: MakeUpRequest) =>
+    `${r.schoolSessionId}§${(r.studentName || '').trim().toLowerCase()}§${(r.missedDate || '').slice(0, 10)}§${(r.missedLessonTitle || '').trim().toLowerCase()}`;
+
+  const existingByComposite = new Map<string, MakeUpRequest>();
+  for (const r of existingRequests) {
+    const k = compositeKey(r);
+    if (!existingByComposite.has(k)) existingByComposite.set(k, r);
+  }
+
+  const hasManualDecision = (r: MakeUpRequest): boolean => {
+    if (r.status === 'APPROVED' || r.status === 'CANCELLED' || r.status === 'CONFIRMED' || r.status === 'COMPLETED') {
+      return Boolean(
+        r.confirmedSlotId ||
+        r.scheduledDate ||
+        r.auditLog?.some((a) => a.action === 'TREATMENT_DECISION' || a.action === 'BOOKING_APPROVED')
+      );
+    }
+    return false;
+  };
+
   const flagConflict = (
     existing: MakeUpRequest,
     explanation: string,
@@ -755,6 +777,7 @@ export function reconcileImport(
     if (!alreadyOpen) {
       newExceptions.push({
         id: `exc-${Date.now()}-${existing.id}`,
+        title: `Conflit de synchronisation — ${existing.studentName}`,
         requestId: existing.id,
         schoolSessionId: existing.schoolSessionId,
         studentName: existing.studentName,
@@ -774,15 +797,19 @@ export function reconcileImport(
   };
 
   for (const incoming of incomingScoped) {
-    const existing = byId.get(incoming.id);
+    let existing = byId.get(incoming.id);
+    if (!existing) {
+      const dup = existingByComposite.get(compositeKey(incoming));
+      if (dup) {
+        existing = dup;
+      }
+    }
     if (!existing) {
       fresh.push(incoming);
       continue;
     }
-    // Row-shift guard: same stable ID but different source identity means
-    // spreadsheet rows moved (insertion/deletion above). Never overwrite the
-    // stored original values with another row's data — flag for review.
-    if (identityOf(existing) !== identityOf(incoming)) {
+    // Row-shift guard: only if stable ID matches but identity completely differs
+    if (byId.has(incoming.id) && identityOf(existing) !== identityOf(incoming)) {
       flagConflict(
         existing,
         `La ligne source de « ${existing.id} » semble avoir changé (Horodateur, élève ou niveau différent). Valeurs ORM conservées en attendant vérification.`,
@@ -795,11 +822,14 @@ export function reconcileImport(
     const nextSource = incoming.sourceStatus || 'untreated';
     if (prevSource === nextSource) continue;
     updatedById.set(existing.id, { ...existing, sourceStatus: incoming.sourceStatus });
-    flagConflict(
-      existing,
-      `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
-      'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.'
-    );
+    // Only flag conflict if there was a real manual ORM decision already recorded
+    if (hasManualDecision(existing)) {
+      flagConflict(
+        existing,
+        `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
+        'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.'
+      );
+    }
   }
 
   return {
@@ -887,11 +917,38 @@ export function sortRequests(
   sortKey: RequestSortKey
 ): MakeUpRequest[] {
   const arr = [...requests];
-  const byDate = (r: MakeUpRequest) => (r.submissionDate || '').slice(0, 10);
   const cmpText = (a: string, b: string) => a.localeCompare(b, 'fr');
+
+  /** Returns ms timestamp for submission; NaN when missing. */
+  const submittedMs = (r: MakeUpRequest): number => {
+    // Try raw horodateur first (dd/mm/yyyy hh:mm:ss format from Google Forms)
+    const parsed = parseHorodateurToDate(r.submittedAtRaw || r.submissionDate || '');
+    if (parsed) return parsed.getTime();
+    // Fallback: treat ISO date string as midnight UTC
+    const iso = (r.submissionDate || '').slice(0, 10);
+    if (iso) return new Date(iso + 'T00:00:00Z').getTime();
+    return NaN;
+  };
+
   switch (sortKey) {
+    case 'newest':
+      return arr.sort((a, b) => {
+        const ta = submittedMs(a);
+        const tb = submittedMs(b);
+        if (isNaN(ta) && isNaN(tb)) return 0;
+        if (isNaN(ta)) return 1;
+        if (isNaN(tb)) return -1;
+        return tb - ta;
+      });
     case 'oldest':
-      return arr.sort((a, b) => cmpText(byDate(a), byDate(b)));
+      return arr.sort((a, b) => {
+        const ta = submittedMs(a);
+        const tb = submittedMs(b);
+        if (isNaN(ta) && isNaN(tb)) return 0;
+        if (isNaN(ta)) return 1;
+        if (isNaN(tb)) return -1;
+        return ta - tb;
+      });
     case 'name-asc':
       return arr.sort((a, b) => cmpText(a.studentName || '', b.studentName || ''));
     case 'name-desc':
@@ -909,9 +966,8 @@ export function sortRequests(
         if (!db) return -1;
         return cmpText(da, db);
       });
-    case 'newest':
     default:
-      return arr.sort((a, b) => cmpText(byDate(b), byDate(a)));
+      return arr;
   }
 }
 
@@ -950,6 +1006,13 @@ export interface GroupMatch {
  * Matches a student-submitted group name against real Planning groups.
  * Deterministic only — no AI, no invention. Returns the planning group(s)
  * that exist; human confirmation happens through the treatment workflow.
+ *
+ * Passes, in order of confidence:
+ *   1. Exact string match
+ *   2. Normalized match (accent/case/separator/trailing-digit stripping)
+ *   3. Prefix-stripped match — a planning group like "Allemand 2BCPGE" is
+ *      checked by dropping the first token (subject prefix) so "2BCPGE"
+ *      can match it. Only applied when no hits were found in pass 2.
  */
 export function matchSubmittedGroup(
   submitted: string,
@@ -958,13 +1021,30 @@ export function matchSubmittedGroup(
   const raw = (submitted || '').trim();
   if (!raw) return { state: 'missing', candidates: [] };
   const pool = [...new Set((planningGroups || []).filter(Boolean))];
+
+  // Pass 1 – exact
   if (pool.some((g) => g === raw)) {
     return { state: 'exact', candidates: [raw] };
   }
+
   const normSubmitted = normalizeGroupName(raw);
   if (!normSubmitted) return { state: 'missing', candidates: [] };
+
+  // Pass 2 – normalized
   const hits = pool.filter((g) => normalizeGroupName(g) === normSubmitted);
   if (hits.length === 1) return { state: 'normalized', candidates: hits };
   if (hits.length > 1) return { state: 'ambiguous', candidates: hits };
+
+  // Pass 3 – prefix-stripped: strip the first word from each pool group name
+  // and re-compare against the submitted (normalized). This handles planning
+  // group names like "Allemand 2BCPGE" when the student wrote just "2BCPGE".
+  const prefixHits = pool.filter((g) => {
+    const norm = normalizeGroupName(g);
+    const withoutFirstWord = norm.replace(/^\S+\s+/, ''); // drop first token
+    return withoutFirstWord.length > 0 && withoutFirstWord === normSubmitted;
+  });
+  if (prefixHits.length === 1) return { state: 'normalized', candidates: prefixHits };
+  if (prefixHits.length > 1) return { state: 'ambiguous', candidates: prefixHits };
+
   return { state: 'unmatched', candidates: [] };
 }

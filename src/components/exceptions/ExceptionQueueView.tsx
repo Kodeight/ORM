@@ -18,6 +18,7 @@ interface ExceptionQueueViewProps {
   exceptions: ExceptionItem[];
   requests: MakeUpRequest[];
   students: Student[];
+  schoolSessions: SchoolSession[];
   activeSession: SchoolSession | undefined;
   onResolveException: (exceptionId: string, resolutionAction: string) => void;
   onNavigateToRequest: (requestId: string) => void;
@@ -27,6 +28,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
   exceptions,
   requests,
   students,
+  schoolSessions,
   activeSession,
   onResolveException,
   onNavigateToRequest,
@@ -41,6 +43,12 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
   const [selectedLessonForDisambiguation, setSelectedLessonForDisambiguation] = useState(
     'Leçon 5 : Perfekt des verbes réguliers'
   );
+
+  /** Returns a human-readable session label for the given session ID. */
+  const sessionLabel = (id: string): string => {
+    const sess = schoolSessions.find((s) => s.id === id);
+    return sess ? (sess.name || sess.shortCode || id) : id;
+  };
 
   // Filter exceptions
   const filteredExceptions = exceptions.filter((item) => {
@@ -134,6 +142,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             <option value="AMBIGUOUS_LESSON">{t.exceptions.filterAmbiguousLesson}</option>
             <option value="TIMETABLE_CONFLICT">{t.exceptions.filterConflict}</option>
             <option value="NO_SLOTS_AVAILABLE">{t.exceptions.filterCapacity}</option>
+            <option value="SOURCE_CONFLICT">{t.exceptions.filterSourceConflict}</option>
           </select>
         </div>
       </PageSection>
@@ -157,10 +166,14 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
                 <span className="font-bold text-sm text-white">{item.studentName}</span>
                 {getSeverityBadge(item.severity)}
                 <span className="text-[11px] font-semibold text-neutral-400 bg-white/10 px-2 py-0.5 rounded">
-                  Type: {item.type.replace(/_/g, ' ')}
+                  {item.type.replace(/_/g, ' ')}
                 </span>
-                <span className="text-[11px] text-neutral-400">{t.common.session} : {item.schoolSessionId}</span>
+                {/* Show human-readable session name */}
+                <span className="text-[11px] text-neutral-400">
+                  {t.common.session} : {sessionLabel(item.schoolSessionId)}
+                </span>
               </div>
+
 
               <div className="flex items-center gap-2 shrink-0">
                 {item.resolved ? (
@@ -187,6 +200,11 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             <div className="mt-3 grid grid-cols-1 md:grid-cols-12 gap-4 text-xs">
               {/* Explanation Column */}
               <div className="md:col-span-7 space-y-2">
+                {item.title && (
+                  <p className="text-[11px] font-mono text-neutral-400 truncate" title={item.title}>
+                    {item.title}
+                  </p>
+                )}
                 <p className="text-neutral-100 font-medium leading-relaxed">
                   <strong>{t.exceptions.diagnosticLabel}</strong> {item.explanation}
                 </p>
@@ -195,6 +213,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
                   {item.suggestedAction}
                 </div>
               </div>
+
 
               {/* Submitted Raw Data Column */}
               <div className="md:col-span-5 bg-white/5 p-3 rounded-lg border border-white/10 space-y-1 text-[11px]">

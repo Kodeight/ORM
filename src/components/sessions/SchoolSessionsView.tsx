@@ -43,7 +43,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   onUpdateSessionStatus,
   onUpdateSessionSheets,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [name, setName] = useState('');
   const [shortCode, setShortCode] = useState('');
@@ -235,7 +235,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
           // Dynamically calculate chronological session status from configured start and end dates
           const dynamicStatus = calculateSessionStatus(sess.startDate, sess.endDate);
-          const statusLabel = getSessionStatusLabel(dynamicStatus, 'fr');
+          const statusLabel = getSessionStatusLabel(dynamicStatus, language);
           const statusBadgeClass = getSessionStatusBadgeClass(dynamicStatus);
 
           return (

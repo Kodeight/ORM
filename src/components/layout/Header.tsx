@@ -36,6 +36,7 @@ const SessionPill: React.FC<SessionPillProps> = ({
   sessionLabel,
   fullWidth = false,
 }) => {
+  const { language } = useLanguage();
   if (sessions.length === 0) return null;
   return (
     <div className="relative flex items-center">
@@ -58,7 +59,7 @@ const SessionPill: React.FC<SessionPillProps> = ({
         >
           {sessions.map((s) => {
             const status = calculateSessionStatus(s.startDate, s.endDate);
-            const statusLabel = getSessionStatusLabel(status, 'fr');
+            const statusLabel = getSessionStatusLabel(status, language);
             return (
               <option key={s.id} value={s.id}>
                 {s.shortCode} ({statusLabel})

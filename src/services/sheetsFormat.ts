@@ -161,7 +161,17 @@ function isWhite(rgb: SourceRgb): boolean {
  *   abstain instead of diluting an average. Strict plurality wins; a tie
  *   or an unrecognized dominant fill → needs_review (never guessed).
  */
-function classifyCell(rgb: SourceRgb): SourceStatusValue | 'abstain' {
+function isNeutralGray(rgb: SourceRgb): boolean {
+  const r = rgb.red ?? 1;
+  const g = rgb.green ?? 1;
+  const b = rgb.blue ?? 1;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return max - min < 0.06 && min >= 0.75;
+}
+
+function classifyCell(rgb: SourceRgb): SourceStatusValue | 'abstain' | 'ambiguous' {
+  if (isNeutralGray(rgb)) return 'abstain';
   const r = rgb.red ?? 1;
   const g = rgb.green ?? 1;
   const b = rgb.blue ?? 1;
@@ -183,12 +193,13 @@ function classifyCell(rgb: SourceRgb): SourceStatusValue | 'abstain' {
     (r > 0.85 && g >= 0.5 && g < 0.75 && b >= 0.5 && b < 0.75) ||
     (r > 0.5 && g < 0.25 && b < 0.25);
   if (isRed) return 'rejected';
-  return 'abstain';
+  return 'ambiguous';
 }
 
 export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassification {
   let coloredCells = 0;
   let whiteExplicit = false;
+  let ambiguousCells = 0;
   const votes: Record<string, number> = {
     planned_other_day: 0,
     planned_today: 0,
@@ -207,10 +218,16 @@ export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassif
     }
     coloredCells++;
     const verdict = classifyCell({ red: r, green: g, blue: b });
-    if (verdict !== 'abstain') votes[verdict]++;
+    if (verdict === 'ambiguous') {
+      ambiguousCells++;
+    } else if (verdict !== 'abstain') {
+      votes[verdict]++;
+    }
   }
 
-  if (coloredCells === 0) {
+  const businessVotesTotal = votes.planned_other_day + votes.planned_today + votes.rejected;
+
+  if (coloredCells === 0 || (businessVotesTotal === 0 && ambiguousCells === 0)) {
     return {
       sourceStatus: 'untreated',
       fillKind: whiteExplicit ? 'white' : 'none',
@@ -218,12 +235,18 @@ export function classifySourceRow(cells: SourceCellFormat[]): SourceColorClassif
     };
   }
 
+  if (ambiguousCells > 0 && businessVotesTotal === 0) {
+    return { sourceStatus: 'needs_review', fillKind: 'color', isTreated: false };
+  }
+
   const ranked = (Object.keys(votes) as SourceStatusValue[]).sort(
     (a, b) => votes[b] - votes[a]
   );
   const top = ranked[0];
   const sourceStatus: SourceStatusValue =
-    votes[top] > 0 && votes[top] > votes[ranked[1]] ? top : 'needs_review';
+    votes[top] > 0 && votes[top] > votes[ranked[1]] && ambiguousCells === 0
+      ? top
+      : 'needs_review';
 
   return { sourceStatus, fillKind: 'color', isTreated: sourceStatus === 'planned_other_day' || sourceStatus === 'planned_today' };
 }

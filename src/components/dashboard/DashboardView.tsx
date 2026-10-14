@@ -94,7 +94,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenRequest,
   onRetryLoad,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const d = t.dashboard;
   const reduceMotion = useReducedMotion();
 
@@ -325,7 +325,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
           {activeSession && (
             <span className="text-xs text-emerald-300 font-medium">
-              {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), 'fr')}
+              {getSessionStatusLabel(calculateSessionStatus(activeSession.startDate, activeSession.endDate), language)}
             </span>
           )}
         </div>

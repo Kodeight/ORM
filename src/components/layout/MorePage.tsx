@@ -51,7 +51,7 @@ export const MorePage: React.FC<MorePageProps> = ({
     items: Array<{ id: NavSection; label: string; icon: React.ElementType; badge?: number }>;
   }> = [
     {
-      label: 'Opérations',
+      label: t.nav.groupOperations,
       items: [
         { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
         { id: 'requests', label: t.nav.requests, icon: Inbox, badge: pendingRequestsCount },
@@ -59,7 +59,7 @@ export const MorePage: React.FC<MorePageProps> = ({
       ],
     },
     {
-      label: 'Planning & Sessions',
+      label: t.nav.groupPlanning,
       items: [
         { id: 'sessions', label: t.nav.sessions, icon: CalendarDays },
         { id: 'timetable', label: t.nav.timetable, icon: CalendarCheck2 },
@@ -67,7 +67,7 @@ export const MorePage: React.FC<MorePageProps> = ({
       ],
     },
     {
-      label: 'Annuaire & Données',
+      label: t.nav.groupDirectory,
       items: [
         { id: 'students', label: t.nav.students, icon: Users },
         { id: 'teachers', label: t.nav.teachers, icon: GraduationCap },
@@ -76,6 +76,7 @@ export const MorePage: React.FC<MorePageProps> = ({
       ],
     },
   ];
+
 
   return (
     <PageContainer className="space-y-5 max-w-2xl mx-auto">
