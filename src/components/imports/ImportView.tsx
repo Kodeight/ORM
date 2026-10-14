@@ -38,6 +38,10 @@ interface ImportViewProps {
   existingRequestIds?: string[];
   /** Called after a server-side sync so the parent reloads records. */
   onSyncCompleted?: () => void;
+  /** Administrator gate for the destructive import-reset action. */
+  isAdmin?: boolean;
+  /** All loaded requests (for reset preview counts + client-side backup). */
+  sessionRequests?: MakeUpRequest[];
 }
 
 interface ServerSheetsStatus {
@@ -70,6 +74,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
   onUpdateSessionSheets,
   existingRequestIds = [],
   onSyncCompleted,
+  isAdmin = false,
+  sessionRequests = [],
 }) => {
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
@@ -112,6 +118,75 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const [tabFallbackNote, setTabFallbackNote] = useState<string | null>(null);
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [autoSyncResult, setAutoSyncResult] = useState<string | null>(null);
+
+  // Controlled import reset (administrator only): preview counts, client
+  // backup download, explicit confirmation, server rebuild + report.
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetAck, setResetAck] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [resetReport, setResetReport] = useState<string | null>(null);
+
+  const importedForSession = activeSession
+    ? sessionRequests.filter(
+        (r) =>
+          r.schoolSessionId === activeSession.id &&
+          (r.auditLog || []).some((a) => a.action === 'SHEETS_IMPORT')
+      )
+    : [];
+  const treatedForSession = importedForSession.filter(
+    (r) => r.confirmedSlotId || r.scheduledDate || r.status === 'CANCELLED' || r.status === 'APPROVED' || r.status === 'CONFIRMED'
+  );
+  const manualForSession = activeSession
+    ? sessionRequests.filter(
+        (r) =>
+          r.schoolSessionId === activeSession.id &&
+          !(r.auditLog || []).some((a) => a.action === 'SHEETS_IMPORT')
+      )
+    : [];
+
+  const downloadResetBackup = () => {
+    const blob = new Blob([JSON.stringify(importedForSession, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `import-backup-${activeSession?.shortCode || 'session'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleResetImport = async () => {
+    if (!activeSession || !resetAck || isResetting) return;
+    setIsResetting(true);
+    setResetReport(null);
+    try {
+      const res = await fetch('/api/sheets/reset-import', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ schoolSessionId: activeSession.id, confirm: true }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setResetReport(`${t.reset.failed} (${data?.error || `HTTP_${res.status}`})`);
+        return;
+      }
+      setResetReport(
+        t.reset.report
+          .replace('{removed}', String(data.removed))
+          .replace('{imported}', String(data.imported))
+          .replace('{restored}', String(data.restored))
+          .replace('{duplicates}', String(data.duplicatesSkipped))
+          .replace('{errors}', String(data.errors))
+      );
+      setResetOpen(false);
+      setResetAck(false);
+      onSyncCompleted?.();
+    } catch (err: any) {
+      setResetReport(`${t.reset.failed} (${err.message || 'network'})`);
+    } finally {
+      setIsResetting(false);
+    }
+  };
 
   const fetchServerSheetsStatus = async (spreadsheetId?: string) => {
     setIsCheckingServer(true);
@@ -739,7 +814,75 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   <p className="text-[11px] text-neutral-300 leading-relaxed">{autoSyncResult}</p>
                 )}
               </div>
+
+              {/* Controlled import reset — administrator only */}
+              {isAdmin && activeSession && (
+                <div className="pt-2 mt-2 border-t border-red-500/20 space-y-2">
+                  <button
+                    onClick={() => {
+                      setResetReport(null);
+                      setResetAck(false);
+                      setResetOpen(true);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/40 text-red-200 font-bold text-xs transition cursor-pointer"
+                  >
+                    {t.reset.action}
+                  </button>
+                  {resetReport && (
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">{resetReport}</p>
+                  )}
+                </div>
+              )}
             </div>
+
+            {/* Reset confirmation dialog */}
+            {resetOpen && activeSession && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+                <div className="absolute inset-0 bg-black/70" onClick={() => setResetOpen(false)} />
+                <div className="relative w-full max-w-lg bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
+                  <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
+                  <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
+                  <ul className="text-neutral-300 space-y-1 leading-relaxed">
+                    <li>{t.reset.willRemove.replace('{count}', String(importedForSession.length))}</li>
+                    <li>{t.reset.willRestore.replace('{count}', String(treatedForSession.length))}</li>
+                    <li>{t.reset.willKeep.replace('{count}', String(manualForSession.length))}</li>
+                    <li>{t.reset.neverTouched}</li>
+                  </ul>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={downloadResetBackup}
+                      className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
+                    >
+                      {t.reset.downloadBackup}
+                    </button>
+                  </div>
+                  <label className="flex items-start gap-2 text-neutral-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resetAck}
+                      onChange={(e) => setResetAck(e.target.checked)}
+                      className="w-4 h-4 mt-0.5 accent-red-600 cursor-pointer"
+                    />
+                    <span>{t.reset.ack}</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => setResetOpen(false)}
+                      className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
+                    >
+                      {t.common.cancel}
+                    </button>
+                    <button
+                      onClick={handleResetImport}
+                      disabled={!resetAck || isResetting}
+                      className="flex-1 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-bold cursor-pointer"
+                    >
+                      {isResetting ? t.sync.running : t.reset.confirmBtn}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Server connection diagnostics */}
             {serverStatus && (

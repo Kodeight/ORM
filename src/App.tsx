@@ -29,7 +29,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { isAwaitingTreatment, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
+import { isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { Logo } from './components/layout/Logo';
@@ -250,8 +250,9 @@ export default function App() {
       isAwaitingTreatment(r)
   ).length;
 
+  // Manual-only queue badge: deliberately sent cases, never system diagnostics.
   const exceptionsCount = exceptions.filter(
-    (e) => (!activeSession || e.schoolSessionId === activeSession.id) && !e.resolved
+    (e) => isManualQueueCase(e) && (!activeSession || e.schoolSessionId === activeSession.id) && !e.resolved
   ).length;
 
   // Authentication Handlers
@@ -331,6 +332,63 @@ export default function App() {
     const byId = new Map(serverRequests.map((r) => [r.id, markAnalysisStaleIfChanged(r)]));
     setRequests((prev) => prev.map((r) => byId.get(r.id) || r));
     void loadPersistedData();
+  };
+
+  /**
+   * Sends a request to the manual Exception Queue with an explicit reason.
+   * The original request is never deleted or modified beyond an audit entry.
+   */
+  const handleSendToExceptions = (requestId: string, reason: string) => {
+    const target = requests.find((r) => r.id === requestId);
+    if (!target) {
+      showToast('Demande introuvable.', 'error');
+      return;
+    }
+    if (exceptions.some((e) => e.requestId === requestId && e.manual === true && !e.resolved)) {
+      showToast('Cette demande est déjà dans la file d’exceptions.', 'info');
+      return;
+    }
+    const now = new Date().toLocaleString();
+    const item: ExceptionItem = {
+      id: `exc-manual-${Date.now().toString(36)}`,
+      requestId: target.id,
+      schoolSessionId: target.schoolSessionId,
+      studentName: target.studentName,
+      title: `Suivi manuel — ${target.studentName}`,
+      type: 'MANUAL_REVIEW',
+      severity: 'WARNING',
+      explanation: reason.trim() || 'Envoyée manuellement pour intervention.',
+      submittedInfo: {
+        rawStudentName: target.studentName,
+        rawLesson: target.missedLessonTitle,
+        rawDate: target.missedDate,
+        rawPhone: target.studentPhone,
+      },
+      suggestedAction: 'Arbitrer manuellement, puis résoudre sans supprimer la demande.',
+      resolved: false,
+      manual: true,
+      sentBy: currentUser?.email || currentUser?.name || t.common.coordinator,
+      sentAt: now,
+    };
+    const updated: MakeUpRequest = {
+      ...target,
+      auditLog: [
+        {
+          id: `aud-${Date.now().toString(36)}`,
+          timestamp: now,
+          action: 'EXCEPTION_SEND',
+          performedBy: currentUser?.email || t.common.coordinator,
+          details: `Envoyée vers la file d’exceptions : ${item.explanation}`.slice(0, 500),
+        },
+        ...target.auditLog,
+      ],
+    };
+    const nextRequests = requests.map((r) => (r.id === target.id ? updated : r));
+    const nextExceptions = [item, ...exceptions];
+    setRequests(nextRequests);
+    setExceptions(nextExceptions);
+    syncToServer({ requests: nextRequests, exceptions: nextExceptions });
+    showToast('Demande envoyée vers la file d’exceptions.');
   };
 
   const handleResolveException = (exceptionId: string, resolutionAction: string) => {
@@ -605,6 +663,8 @@ export default function App() {
                 initialFilter={requestsInitialFilter}
                 onUpdateRequest={handleUpdateRequest}
                 onBulkUpdate={handleBulkRequests}
+                onSendToExceptions={handleSendToExceptions}
+                loadError={dataError}
                 onNavigateToImports={() => setCurrentSection('imports')}
               />
             )}
@@ -695,6 +755,8 @@ export default function App() {
                 activeSession={activeSession}
                 onImportRequests={handleImportRequests}
                 existingRequestIds={requests.map((r) => r.id)}
+                isAdmin={currentUser?.role === 'Administrateur'}
+                sessionRequests={requests}
                 onSyncCompleted={() => {
                   loadPersistedData();
                 }}

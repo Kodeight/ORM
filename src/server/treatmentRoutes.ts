@@ -34,6 +34,7 @@ import {
 } from '../services/schedulingEngine.ts';
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
 import { distinctGroups, matchSubmittedGroup } from '../services/planningManage.ts';
+import { getTodayInAlgiers } from '../services/sessionService.ts';
 import {
   AI_ANALYSIS_SCHEMA_VERSION,
   MakeUpRequest,
@@ -66,6 +67,123 @@ export function parseStudentPreferredDate(req: Pick<MakeUpRequest, 'missedDate' 
     }
   }
   return null;
+}
+
+/** Extracts every calendar date mentioned in free text (ISO + French DD/MM/YYYY). */
+export function extractMentionedDates(text: string): string[] {
+  const found: string[] = [];
+  const push = (iso: string) => {
+    if (/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(iso) && !found.includes(iso)) {
+      const d = new Date(`${iso}T12:00:00Z`);
+      if (!isNaN(d.getTime())) found.push(iso);
+    }
+  };
+  for (const m of String(text || '').matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g)) push(m[0]);
+  for (const m of String(text || '').matchAll(/\b(0[1-9]|[12]\d|3[01])[\/.](0[1-9]|1[0-2])[\/.](20\d{2})\b/g)) {
+    push(`${m[3]}-${m[2]}-${m[1]}`);
+  }
+  return found;
+}
+
+function levelsCompatible(a: string, b: string): boolean {
+  const x = (a || '').trim().toLowerCase();
+  const y = (b || '').trim().toLowerCase();
+  return x === y || x.startsWith(`${y}.`) || y.startsWith(`${x}.`);
+}
+
+export interface ResolvedMissedLesson {
+  found: boolean;
+  date?: string;
+  dayName?: string;
+  startTime?: string;
+  endTime?: string;
+  groupName?: string;
+  teacherName?: string;
+  lessonTitle?: string;
+  searchedDates?: string[];
+  reason?: string;
+}
+
+/**
+ * Locates the actual missed lesson in real Planning records (Step 3).
+ * Searches the resolved groups first, then all same-level groups when the
+ * group is ambiguous. Never invents: reports found/ambiguous/missing
+ * honestly with the searched dates preserved.
+ */
+export function resolveMissedLesson(
+  req: Pick<MakeUpRequest, 'missedDate' | 'missedLessonTitle' | 'level'>,
+  timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string }>,
+  resolvedGroups: string[]
+): ResolvedMissedLesson {
+  const dates = extractMentionedDates(`${req.missedDate || ''} ${req.missedLessonTitle || ''}`);
+  if (dates.length === 0) {
+    return {
+      found: false,
+      reason: 'NO_PARSEABLE_DATE',
+      searchedDates: [],
+    };
+  }
+  const inScope = timetableScoped.filter((l) => l.date && dates.includes(l.date!) && levelsCompatible(l.level, req.level));
+  if (inScope.length === 0) {
+    return { found: false, reason: 'NO_LESSON_ON_DATE', searchedDates: dates };
+  }
+  const inGroup = resolvedGroups.length > 0
+    ? inScope.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
+    : inScope;
+  const pool = inGroup.length > 0 ? inGroup : inScope;
+  if (pool.length === 1) {
+    const l = pool[0];
+    return {
+      found: true,
+      date: l.date,
+      dayName: l.dayName,
+      startTime: l.startTime,
+      endTime: l.endTime,
+      groupName: l.groupName,
+      teacherName: l.teacherName,
+      lessonTitle: l.lessonTitle,
+      searchedDates: dates,
+    };
+  }
+  return { found: false, reason: pool.length > 1 ? 'AMBIGUOUS_DATE' : 'NO_LESSON_ON_DATE', searchedDates: dates };
+}
+
+export interface ResolvedSchedule {
+  /** Real schedule text, or '' when genuinely undeterminable. */
+  value: string;
+  source: 'submitted' | 'planning' | 'unknown';
+  explanation?: string;
+}
+
+/**
+ * Resolves the student's regular schedule: submitted value first, else
+ * derived from real Planning weekday/time patterns for the resolved group.
+ * Unknown schedules are reported (never 'Non vérifié' as a blocker) and the
+ * workflow continues with alternative search.
+ */
+export function resolveRegularSchedule(
+  req: Pick<MakeUpRequest, 'regularSchedule'>,
+  timetableScoped: Array<{ dayName: string; startTime: string; endTime: string; groupName: string }>,
+  resolvedGroups: string[]
+): ResolvedSchedule {
+  const submitted = (req.regularSchedule || '').trim();
+  if (submitted) return { value: submitted, source: 'submitted' };
+  const scoped = resolvedGroups.length > 0
+    ? timetableScoped.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
+    : [];
+  const patterns = [...new Set(
+    scoped
+      .filter((l) => l.dayName && l.startTime)
+      .map((l) => `${l.dayName} ${l.startTime}${l.endTime ? ` - ${l.endTime}` : ''}`)
+  )].slice(0, 4);
+  if (patterns.length > 0) {
+    return { value: patterns.join(' · '), source: 'planning' };
+  }
+  return {
+    value: '',
+    source: 'unknown',
+    explanation: 'SCHEDULE_UNKNOWN',
+  };
 }
 
 export interface RankedCandidate {
@@ -318,6 +436,16 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         aiAnalysis = target.aiAnalysis?.status === 'AVAILABLE' ? target.aiAnalysis : undefined;
       }
 
+      // Resolved groups for Planning lookups: deterministic or AI-suggested
+      // candidates; empty when nothing matched (search stays level-wide).
+      const resolvedGroups = groupMatch.candidates || [];
+
+      // Step 3 — locate the actual missed lesson + regular schedule in the
+      // real Planning. Both are advisory: unknown values are explained and
+      // the alternative search continues regardless.
+      const missedLesson = resolveMissedLesson(current, scopedTimetable, resolvedGroups);
+      const regularSchedule = resolveRegularSchedule(current, scopedTimetable, resolvedGroups);
+
       // Authoritative engine evaluation + preference-priority ranking.
       const fresh = await getAppDataAsync(`${opId}:slots`);
       const current = fresh.requests.find((r) => r.id === target.id) || target;
@@ -331,6 +459,26 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       const preferredDate = parseStudentPreferredDate(current);
       const candidates = rankCandidatesWithPreference(recs, preferredDate);
 
+      // Honest zero-result explanation: aggregate the real blocking
+      // constraints instead of a generic warning.
+      let noSessionExplanation: string[] = [];
+      if (!candidates.some((c) => c.eligible)) {
+        const counts = new Map<string, number>();
+        for (const c of candidates) {
+          for (const reason of c.rejectionReasons) {
+            const short = reason.split(':')[0].slice(0, 90);
+            counts.set(short, (counts.get(short) || 0) + 1);
+          }
+        }
+        noSessionExplanation = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([reason, n]) => `${reason} ×${n}`);
+        if (candidates.length === 0) {
+          noSessionExplanation = ['NO_MAKEUP_SLOTS_CONFIGURED'];
+        }
+      }
+
       return res.json({
         success: true,
         alreadyTreated: false,
@@ -338,10 +486,13 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         session: { id: session.id, name: session.name, shortCode: session.shortCode },
         submittedGroupOriginal: current.regularGroupId,
         groupMatch,
+        missedLesson,
+        regularSchedule,
         preferredDate,
         aiAnalysis,
         aiUnavailable,
         candidates,
+        noSessionExplanation,
       });
     } catch (err: any) {
       console.error('[treatment/recommend] failed:', err?.message);
@@ -410,6 +561,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
 
       // scheduled -----------------------------------------------------------
       const slot = data.slots.find((s) => s.id === check.slotId)!;
+      // Same-day vs other-day source color follows the persisted date so
+      // row colors (Task.md §7) reflect the real assignment.
+      const dayScope = check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day';
       const prevSlotId = target.confirmedSlotId;
       const nextSlots = data.slots.map((s) => {
         if (s.id === slot.id && s.id !== prevSlotId) return { ...s, bookedCount: s.bookedCount + 1 };
@@ -419,7 +573,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       const updated: MakeUpRequest = {
         ...target,
         status: 'APPROVED',
-        sourceStatus: 'planned_other_day',
+        sourceStatus: dayScope,
         scheduledDate: check.scheduledDate,
         proposedSlotId: slot.id,
         confirmedSlotId: slot.id,
@@ -519,7 +673,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
           const updated: MakeUpRequest = {
             ...target,
             status: 'APPROVED',
-            sourceStatus: 'planned_other_day',
+            sourceStatus: check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day',
             scheduledDate: check.scheduledDate,
             proposedSlotId: slot.id,
             confirmedSlotId: slot.id,

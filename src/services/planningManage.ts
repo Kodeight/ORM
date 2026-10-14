@@ -610,6 +610,35 @@ export function countManualEdits(
 }
 
 // ---------------------------------------------------------------------------
+// Manual-only Exception Queue (Task.md §5): only deliberately sent cases
+// (manual === true) appear in the queue UI and badge. System diagnostics
+// and legacy records without the flag stay in the backend, never displayed
+// as manual cases.
+// ---------------------------------------------------------------------------
+
+export function isManualQueueCase(e: { manual?: boolean }): boolean {
+  return e.manual === true;
+}
+
+/**
+ * Row tint class from the canonical persisted treatment status (Task.md §7).
+ * Single source — no second color field, never AI proposals. Untreated and
+ * needs-review rows stay uncolored ('').
+ */
+export function treatmentRowClass(cat: TreatmentCategory): string {
+  switch (cat) {
+    case 'PLANNED_TODAY':
+      return 'orm-row-today';
+    case 'PLANNED_OTHER':
+      return 'orm-row-other';
+    case 'REJECTED':
+      return 'orm-row-rejected';
+    default:
+      return '';
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Treatment categories (single shared interpretation for list, badges,
 // filters, and dashboard — derived from source formatting first)
 // ---------------------------------------------------------------------------
@@ -782,6 +811,9 @@ export function reconcileImport(
         schoolSessionId: existing.schoolSessionId,
         studentName: existing.studentName,
         type: 'SOURCE_CONFLICT',
+        // System diagnostic: preserved internally, never shown as a manual
+        // queue case (manual-only Exception Queue).
+        manual: false,
         severity: 'WARNING',
         explanation,
         submittedInfo: {

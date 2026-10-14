@@ -11,6 +11,7 @@ import {
   SchoolSession,
   Student,
 } from '../../types';
+import { isManualQueueCase } from '../../services/planningManage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
@@ -50,8 +51,12 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
     return sess ? (sess.name || sess.shortCode || id) : id;
   };
 
+  // Manual-only queue: system diagnostics (manual !== true, incl. legacy
+  // records) stay in the backend but are never displayed as manual cases.
+  const manualExceptions = exceptions.filter(isManualQueueCase);
+
   // Filter exceptions
-  const filteredExceptions = exceptions.filter((item) => {
+  const filteredExceptions = manualExceptions.filter((item) => {
     if (activeSession && item.schoolSessionId !== activeSession.id) {
       return false;
     }
@@ -63,7 +68,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
     return true;
   });
 
-  const unresolvedCount = exceptions.filter(
+  const unresolvedCount = manualExceptions.filter(
     (e) => (!activeSession || e.schoolSessionId === activeSession.id) && !e.resolved
   ).length;
 
@@ -122,6 +127,9 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             <p className="text-xs text-neutral-400 mt-0.5">
               {t.exceptions.subtitle}
             </p>
+            <p className="text-[11px] text-neutral-500 mt-0.5">
+              {t.exceptions.manualOnlyNote}
+            </p>
           </div>
         </div>
 
@@ -138,6 +146,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             <option value="ALL">{t.exceptions.filterAll}</option>
             <option value="UNRESOLVED">{t.exceptions.filterUnresolved}</option>
             <option value="RESOLVED">{t.exceptions.filterResolved}</option>
+            <option value="MANUAL_REVIEW">{t.exceptions.filterManual}</option>
             <option value="UNMATCHED_STUDENT">{t.exceptions.filterUnmatchedStudent}</option>
             <option value="AMBIGUOUS_LESSON">{t.exceptions.filterAmbiguousLesson}</option>
             <option value="TIMETABLE_CONFLICT">{t.exceptions.filterConflict}</option>
@@ -162,8 +171,12 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
           >
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 pb-3 border-b border-white/10">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-bold text-white">{item.requestId}</span>
                 <span className="font-bold text-sm text-white">{item.studentName}</span>
+                {(item.sentBy || item.sentAt) && (
+                  <span className="text-[11px] text-neutral-400">
+                    {t.exceptions.sentByLabel} {item.sentBy || '—'}{item.sentAt ? ` · ${item.sentAt}` : ''}
+                  </span>
+                )}
                 {getSeverityBadge(item.severity)}
                 <span className="text-[11px] font-semibold text-neutral-400 bg-white/10 px-2 py-0.5 rounded">
                   {item.type.replace(/_/g, ' ')}

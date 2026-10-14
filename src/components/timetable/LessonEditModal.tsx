@@ -92,7 +92,7 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-white">Modifier la séance</h3>
             <p className="text-[11px] text-neutral-400 truncate">
-              {lesson.groupName} · {lesson.level} · {lesson.schoolSessionId}
+              {lesson.groupName} · {lesson.level}
             </p>
           </div>
           <button

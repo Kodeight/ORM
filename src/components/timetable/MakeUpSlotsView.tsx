@@ -145,9 +145,6 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
                         </span>
                         <span className="font-medium text-neutral-100">{slot.lessonTitle}</span>
                       </div>
-                      <span className="text-[10px] text-neutral-400 font-mono mt-0.5 block">
-                        {slot.id} · {slot.schoolSessionId}
-                      </span>
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap text-neutral-300">
                       <div className="font-medium">{slot.teacherName}</div>

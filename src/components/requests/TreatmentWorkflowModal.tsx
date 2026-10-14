@@ -131,6 +131,42 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
           )}
         </div>
 
+        {/* Resolved group + missed lesson + regular schedule (real Planning data) */}
+        {data && !loading && (
+          <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
+            <div className="flex justify-between gap-3">
+              <span className="text-neutral-400">{t.treatment.resolvedGroup}</span>
+              <span className="font-semibold text-neutral-100 text-right">
+                {data.groupMatch && data.groupMatch.candidates.length > 0
+                  ? data.groupMatch.candidates.join(', ')
+                  : t.treatment.groupUnresolved}
+              </span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-neutral-400">{t.treatment.resolvedLesson}</span>
+              <span className="font-semibold text-neutral-100 text-right">
+                {data.missedLesson?.found
+                  ? `${data.missedLesson.dayName || ''} ${data.missedLesson.date || ''} ${data.missedLesson.startTime || ''}${data.missedLesson.teacherName ? ` · ${data.missedLesson.teacherName}` : ''}${data.missedLesson.lessonTitle ? ` · ${data.missedLesson.lessonTitle}` : ''}`.trim()
+                  : t.treatment.lessonNotFound}
+              </span>
+            </div>
+            {data.missedLesson && !data.missedLesson.found && data.missedLesson.searchedDates && data.missedLesson.searchedDates.length > 0 && (
+              <p className="text-[11px] text-neutral-400">
+                {t.treatment.searchedDates} {data.missedLesson.searchedDates.join(', ')}
+              </p>
+            )}
+            <div className="flex justify-between gap-3">
+              <span className="text-neutral-400">{t.requests.regularSchedule}</span>
+              <span className="font-semibold text-neutral-100 text-right">
+                {data.regularSchedule?.value || t.treatment.scheduleUnknown}
+                {data.regularSchedule?.source === 'planning' && (
+                  <span className="text-neutral-400 font-medium"> ({t.treatment.fromPlanning})</span>
+                )}
+              </span>
+            </div>
+          </div>
+        )}
+
         {loading && (
           <div className="flex items-center justify-center gap-2 py-8 text-sm text-neutral-300">
             <Loader2 className="w-5 h-5 animate-spin" /> {t.treatment.analyzing}
@@ -173,8 +209,11 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">{t.treatment.proposedSessions}</h3>
               {data.candidates.filter((c) => c.eligible).length === 0 ? (
-                <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs text-center">
+                <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs text-center space-y-1.5">
                   <p className="font-bold">{t.treatment.noSession}</p>
+                  {(data.noSessionExplanation || []).map((reason, i) => (
+                    <p key={i} className="text-amber-200/90">{reason}</p>
+                  ))}
                 </div>
               ) : (
                 data.candidates.filter((c) => c.eligible).map((c) => (

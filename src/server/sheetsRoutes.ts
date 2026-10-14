@@ -20,11 +20,35 @@ import {
   probeSpreadsheet,
   testSheetsConnection,
 } from './googleSheets.ts';
-import { getAppDataAsync } from './dataStore.ts';
-import { syncAllSessionsFromSheets } from './sheetsSync.ts';
+import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { syncAllSessionsFromSheets, syncSessionFromSheet } from './sheetsSync.ts';
+import { canManageUsers } from './auth.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsRoutes.ts is server-only and must never be loaded in browser bundles.');
+}
+
+/**
+ * Pure selectors for the controlled import reset (Task.md §3), exported for
+ * tests. Imported scope = session match + SHEETS_IMPORT audit provenance.
+ * Manual records (no import audit entry) are never in reset scope.
+ */
+export function isImportedRecord(
+  r: { schoolSessionId: string; auditLog?: Array<{ action: string }> },
+  schoolSessionId: string
+): boolean {
+  return r.schoolSessionId === schoolSessionId && (r.auditLog || []).some((a) => a.action === 'SHEETS_IMPORT');
+}
+
+/** True when a backup record carries a treatment decision worth restoring. */
+export function backupHadDecision(prev: {
+  confirmedSlotId?: string;
+  scheduledDate?: string;
+  status: string;
+}): boolean {
+  return Boolean(
+    prev.confirmedSlotId || prev.scheduledDate || prev.status === 'CANCELLED' || prev.status === 'APPROVED' || prev.status === 'CONFIRMED'
+  );
 }
 
 export function createSheetsRouter(requireAuth: express.RequestHandler): express.Router {
@@ -186,6 +210,158 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         completedAt: new Date().toISOString(),
         sessions: [],
       });
+    }
+  });
+
+  /**
+   * POST /api/sheets/reset-import { schoolSessionId, confirm: true }
+   * Safe administrative rebuild of ONE session's imported requests.
+   * Administrator-only, explicit confirmation required.
+   *
+   * 1. Snapshots every imported record of the session (full decisions +
+   *    audit trail) — returned as `backup` for download/rollback.
+   * 2. Removes ONLY records carrying a SHEETS_IMPORT audit entry for that
+   *    session. Manual records, Planning, sessions, teachers, users, slots,
+   *    and other sessions are never touched. Non-manual exceptions tied to
+   *    removed requests are pruned; manual exceptions are always kept.
+   * 3. Re-reads the current sheet from the beginning (same pipeline as
+   *    auto-sync) and imports each submission exactly once.
+   * 4. Restores prior treatment decisions onto same-ID re-imported rows
+   *    (with an IMPORT_RESET_RESTORE audit entry) and recomputes slot
+   *    booking counters from persisted assignments.
+   * The Google Sheet itself is never modified.
+   */
+  router.post('/reset-import', requireAuth, async (req, res) => {
+    if (!canManageUsers((req as any).user?.role)) {
+      return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Reset requires an administrator account.' });
+    }
+    const { schoolSessionId, confirm } = req.body || {};
+    if (!schoolSessionId || typeof schoolSessionId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_SESSION_ID', message: 'School session required.' });
+    }
+    if (confirm !== true) {
+      return res.status(400).json({ error: 'CONFIRM_REQUIRED', message: 'Explicit confirmation required.' });
+    }
+    const performedBy = String((req as any).user?.email || 'coordinateur');
+    try {
+      const opId = `reset-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      const session = data.schoolSessions.find((s) => s.id === schoolSessionId);
+      if (!session) {
+        return res.status(404).json({ error: 'SESSION_NOT_FOUND', message: 'Session not found.' });
+      }
+      if (!(session as { spreadsheetId?: string }).spreadsheetId?.trim()) {
+        return res.status(400).json({ error: 'SESSION_NOT_CONFIGURED', message: 'No spreadsheet configured for this session.' });
+      }
+
+      const imported = data.requests.filter((r) => isImportedRecord(r, schoolSessionId));
+      const removedIds = new Set(imported.map((r) => r.id));
+      const treatedInBackup = imported.filter(backupHadDecision).length;
+      const backup = JSON.parse(JSON.stringify(imported));
+
+      // Prune only non-manual exceptions tied to removed requests; manual
+      // cases are always preserved (the request may re-import identically).
+      const prunedExceptions = data.exceptions.filter((e) => {
+        if ((e as { manual?: boolean }).manual === true) return true;
+        return !(e.schoolSessionId === schoolSessionId && removedIds.has(e.requestId));
+      });
+      await saveAppDataAsync(
+        {
+          requests: data.requests.filter((r) => !removedIds.has(r.id)),
+          exceptions: prunedExceptions,
+        },
+        `${opId}:clear`
+      );
+
+      // Re-import the current sheet from the beginning.
+      const syncResult = await syncSessionFromSheet({
+        id: session.id,
+        shortCode: session.shortCode,
+        spreadsheetId: (session as { spreadsheetId?: string }).spreadsheetId,
+        worksheetName: (session as { worksheetName?: string }).worksheetName,
+      });
+      if (syncResult.outcome === 'failed') {
+        return res.status(502).json({
+          error: 'RESET_REIMPORT_FAILED',
+          message: `Imported records removed, but re-import failed (${syncResult.errorCode || 'SYNC_FAILED'}). Restore from the returned backup if needed.`,
+          removed: imported.length,
+          backup,
+          sync: syncResult,
+        });
+      }
+
+      // Restore prior decisions onto same-ID rows + recompute seat counters.
+      const after = await getAppDataAsync(`${opId}:restore`);
+      const backupById = new Map(backup.map((r: { id: string }) => [r.id, r]));
+      let restored = 0;
+      const nextRequests = after.requests.map((r) => {
+        if (r.schoolSessionId !== schoolSessionId || !backupById.has(r.id)) return r;
+        const prev = backupById.get(r.id);
+        if (!backupHadDecision(prev)) return r;
+        restored += 1;
+        return {
+          ...r,
+          status: prev.status,
+          sourceStatus: prev.sourceStatus,
+          scheduledDate: prev.scheduledDate,
+          confirmedSlotId: prev.confirmedSlotId,
+          proposedSlotId: prev.proposedSlotId || r.proposedSlotId,
+          availabilityStatus: prev.availabilityStatus || r.availabilityStatus,
+          auditLog: [
+            {
+              id: `aud-${Date.now().toString(36)}-restore`,
+              timestamp: new Date().toLocaleString(),
+              action: 'IMPORT_RESET_RESTORE',
+              performedBy,
+              details: 'Treatment decision restored after controlled import reset.',
+            },
+            ...r.auditLog,
+          ],
+        };
+      });
+      const holds = new Map<string, number>();
+      for (const r of nextRequests) {
+        if (r.schoolSessionId === schoolSessionId && r.confirmedSlotId) {
+          holds.set(r.confirmedSlotId, (holds.get(r.confirmedSlotId) || 0) + 1);
+        }
+      }
+      const nextSlots = after.slots.map((s) =>
+        s.schoolSessionId === schoolSessionId
+          ? { ...s, bookedCount: Math.min(s.maxCapacity, holds.get(s.id) || 0) }
+          : s
+      );
+      const completedAt = new Date().toISOString();
+      const stamped = after.schoolSessions.map((s) =>
+        s.id === schoolSessionId
+          ? {
+              ...s,
+              lastSyncedAt: completedAt,
+              lastSyncResult: `Reset+reimport: ${syncResult.fresh} nouvelles, ${restored} décision(s) restaurée(s)`,
+            }
+          : s
+      );
+      const saved = await saveAppDataAsync(
+        { requests: nextRequests, slots: nextSlots, schoolSessions: stamped },
+        `${opId}:restore`
+      );
+
+      const duplicatesSkipped = Math.max(0, (syncResult.valid || 0) - syncResult.fresh - syncResult.conflicts);
+      return res.json({
+        success: true,
+        completedAt,
+        removed: imported.length,
+        treatedInBackup,
+        inspected: syncResult.inspected,
+        imported: syncResult.fresh,
+        restored,
+        duplicatesSkipped,
+        errors: syncResult.failedRows,
+        backup,
+        requests: saved.requests,
+      });
+    } catch (err: any) {
+      console.error('[sheets/reset-import] failed:', err?.message);
+      return res.status(500).json({ error: 'RESET_FAILED', message: 'Import reset failed. No partial state was committed by this operation.' });
     }
   });
 

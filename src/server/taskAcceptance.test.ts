@@ -1,0 +1,283 @@
+/**
+ * @file taskAcceptance.test.ts
+ * Regression tests for Task.md §§1–8 (targeted production fixes):
+ * scheduling resolution, import reset scope, dashboard consistency,
+ * manual-only queue, ID scrub, row colors, sync safety. No mocks of
+ * production logic — pure functions tested against realistic fixtures.
+ * No fake student records: fixtures are synthetic test values only.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  extractMentionedDates,
+  resolveMissedLesson,
+  resolveRegularSchedule,
+} from './treatmentRoutes.ts';
+import { backupHadDecision, isImportedRecord } from './sheetsRoutes.ts';
+import {
+  categorizeRequest,
+  isManualQueueCase,
+  matchSubmittedGroup,
+  reconcileImport,
+  treatmentRowClass,
+} from '../services/planningManage.ts';
+import { evaluateCandidateSlots } from '../services/schedulingEngine.ts';
+import { translations } from '../i18n/translations.ts';
+import type { MakeUpRequest, MakeUpSlot, TimetableSlot } from '../types/index.ts';
+
+export interface TaskAcceptanceSummary {
+  passed: number;
+  failed: number;
+  logs: string[];
+}
+
+function req(over: Partial<MakeUpRequest> = {}): MakeUpRequest {
+  return {
+    id: 'REQ-ACC-0001',
+    schoolSessionId: 'sess-acc',
+    studentId: 'stu-acc',
+    studentName: 'Test Student',
+    studentPhone: '0555000000',
+    level: 'A1.1',
+    regularGroupId: 'A1G Sept26',
+    submittedGroup: 'A1G Sept26',
+    regularSchedule: '',
+    regularTeacherId: '',
+    regularTeacherName: '',
+    missedLessonNumber: 0,
+    missedLessonTitle: '2026-10-06 L1',
+    missedDate: '2026-10-06',
+    reason: '',
+    submissionDate: '2026-10-07',
+    submittedAtRaw: '06/10/2026 14:00:00',
+    status: 'NEW',
+    priority: 'NORMAL',
+    availabilityStatus: 'NOT_CHECKED',
+    zoomStatus: 'MISSING',
+    sourceStatus: 'untreated',
+    auditLog: [],
+    ...over,
+  } as MakeUpRequest;
+}
+
+function lesson(over: Partial<TimetableSlot> = {}): TimetableSlot {
+  return {
+    id: 'tt-acc-1',
+    schoolSessionId: 'sess-acc',
+    groupId: 'grp-a1g',
+    groupName: 'A1G-SEPT26',
+    level: 'A1',
+    teacherId: 't-acc',
+    teacherName: 'Dr Test',
+    dayOfWeek: 1,
+    dayName: 'Mardi',
+    startTime: '18:00',
+    endTime: '20:00',
+    date: '2026-10-06',
+    lessonTitle: 'Lektion 1',
+    lessonNumber: 1,
+    category: 'Lesson',
+    ...over,
+  } as TimetableSlot;
+}
+
+function slot(over: Partial<MakeUpSlot> = {}): MakeUpSlot {
+  return {
+    id: 'slot-acc-1',
+    schoolSessionId: 'sess-acc',
+    lessonId: 'les-acc-1',
+    lessonTitle: 'Rattrapage L1',
+    level: 'A1.1',
+    teacherId: 't-acc',
+    teacherName: 'Dr Test',
+    date: '2026-10-20',
+    dayOfWeek: 'Mardi',
+    startTime: '18:00',
+    endTime: '20:00',
+    maxCapacity: 3,
+    bookedCount: 0,
+    isActive: true,
+    ...over,
+  };
+}
+
+export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
+  const logs: string[] = [];
+  let passed = 0;
+  let failed = 0;
+
+  function check(name: string, cond: boolean, detail = '') {
+    if (cond) {
+      passed += 1;
+      logs.push(`PASS: ${name}`);
+    } else {
+      failed += 1;
+      logs.push(`FAIL: ${name}${detail ? ` — ${detail}` : ''}`);
+    }
+  }
+
+  // §1.1 — submitted group resolves to a real Planning group (separator variants)
+  const groups = ['A1G-SEPT26', 'A1B-SEPT26'];
+  const det = matchSubmittedGroup('A1G Sept26', groups);
+  check(
+    'Valid submitted group resolves to a real Planning group',
+    (det.state === 'exact' || det.state === 'normalized') && det.candidates[0] === 'A1G-SEPT26',
+    JSON.stringify(det)
+  );
+
+  // §1.2 — missed-lesson date resolves to the correct Planning lesson
+  const tt = [lesson(), lesson({ id: 'tt-acc-2', date: '2026-10-13', lessonTitle: 'Lektion 2' })];
+  const missed = resolveMissedLesson(req(), tt, ['A1G-SEPT26']);
+  check(
+    'Missed-lesson date resolves to the correct Planning lesson',
+    missed.found === true && missed.date === '2026-10-06' && missed.lessonTitle === 'Lektion 1' && missed.teacherName === 'Dr Test'
+  );
+  const missedFr = resolveMissedLesson(req({ missedDate: 'absent le 06/10/2026', missedLessonTitle: 'Leçon 1' }), tt, []);
+  check('French free-text missed date resolves level-wide when group unresolved', missedFr.found === true && missedFr.date === '2026-10-06');
+  const missedNone = resolveMissedLesson(req({ missedDate: '2026-12-25', missedLessonTitle: '' }), tt, ['A1G-SEPT26']);
+  check(
+    'Unmatched missed date reports honestly without inventing',
+    missedNone.found === false && (missedNone.searchedDates || []).includes('2026-12-25')
+  );
+  check(
+    'ISO + French dates extracted without silent reinterpretation',
+    JSON.stringify(extractMentionedDates('du 06/10/2026 au 2026-10-13').sort()) === JSON.stringify(['2026-10-06', '2026-10-13'])
+  );
+
+  // §1.3 — regular schedule derived from Planning, never a blocker
+  const sched = resolveRegularSchedule(req(), tt, ['A1G-SEPT26']);
+  check(
+    'Regular schedule derives from real Planning patterns',
+    sched.value.includes('Mardi') && sched.value.includes('18:00') && sched.source === 'planning',
+    sched.value
+  );
+  const schedUnknown = resolveRegularSchedule(req(), [], []);
+  check(
+    'Unknown schedule reports unknown (never blocks alternative search)',
+    schedUnknown.value === '' && schedUnknown.source === 'unknown'
+  );
+
+  // §1.4 — scheduler finds alternatives at the appropriate level (other groups allowed)
+  const recs = evaluateCandidateSlots(
+    req(),
+    [slot({ id: 's-other-group', lessonTitle: 'Rattrapage autre groupe' }), slot({ id: 's-full', bookedCount: 3 })],
+    [],
+    []
+  );
+  const eligible = recs.filter((r) => r.isEligible);
+  check(
+    'Scheduler finds valid alternative sessions at the same level',
+    eligible.length === 1 && eligible[0].slot.id === 's-other-group'
+  );
+  check('Full slots excluded with capacity reason', recs.some((r) => !r.isEligible && r.explanation.includes('Capacité')));
+
+  // §1.5 — proposal is never a confirmed treatment
+  const proposed = req({ proposedSlotId: 'slot-acc-1' });
+  check(
+    'Proposed session is not a confirmed treatment',
+    categorizeRequest(proposed, [slot()], '2026-10-10') === 'UNTREATED' && !proposed.confirmedSlotId
+  );
+
+  // §1.6 — category mapping for the four persisted states
+  check(
+    'Same-day persisted treatment categorizes PLANNED_TODAY',
+    categorizeRequest(req({ status: 'APPROVED', sourceStatus: 'planned_today', scheduledDate: '2026-10-10' }), [], '2026-10-10') === 'PLANNED_TODAY'
+  );
+  check(
+    'Other-day persisted treatment categorizes PLANNED_OTHER',
+    categorizeRequest(req({ status: 'APPROVED', sourceStatus: 'planned_other_day', scheduledDate: '2026-10-20' }), [], '2026-10-10') === 'PLANNED_OTHER'
+  );
+  check(
+    'Rejected request categorizes REJECTED',
+    categorizeRequest(req({ status: 'CANCELLED', sourceStatus: 'rejected' }), [], '2026-10-10') === 'REJECTED'
+  );
+
+  // §3.1 — reset scope: imported vs manual vs other-session records
+  const imported = req({ auditLog: [{ id: 'a', timestamp: 't', action: 'SHEETS_IMPORT', performedBy: 'x', details: 'd' }] });
+  const manual = req({ id: 'REQ-MAN', auditLog: [{ id: 'a', timestamp: 't', action: 'MANUAL_CREATE', performedBy: 'x', details: 'd' }] });
+  check('Imported record identified by SHEETS_IMPORT provenance', isImportedRecord(imported, 'sess-acc') === true);
+  check('Manual record never in reset scope', isImportedRecord(manual, 'sess-acc') === false);
+  check('Other-session record never in reset scope', isImportedRecord(imported, 'sess-other') === false);
+  check('Treated backup flagged for restore', backupHadDecision({ status: 'APPROVED', confirmedSlotId: 's', scheduledDate: '2026-10-20' }) === true);
+  check('Untreated backup needs no restore', backupHadDecision({ status: 'NEW' }) === false);
+
+  // §3.2 + §4 — confirmed treatment survives re-import; no duplicates; nothing deleted
+  const treated = req({
+    id: 'REQ-T',
+    status: 'APPROVED',
+    sourceStatus: 'planned_other_day',
+    scheduledDate: '2026-10-20',
+    confirmedSlotId: 'slot-acc-1',
+    submittedAtRaw: '06/10/2026 14:00:00',
+    auditLog: [{ id: 'a', timestamp: 't', action: 'TREATMENT_DECISION', performedBy: 'x', details: 'd' }],
+  });
+  const same = reconcileImport([treated], [{ ...treated }], []);
+  check(
+    'Confirmed treatment survives subsequent import unchanged',
+    same.nextRequests.length === 1 &&
+      same.nextRequests[0].status === 'APPROVED' &&
+      same.nextRequests[0].confirmedSlotId === 'slot-acc-1' &&
+      same.conflictCount === 0
+  );
+  check(
+    'Re-import never deletes existing records',
+    same.nextRequests.some((r) => r.id === 'REQ-T')
+  );
+
+  // §5 — manual-only queue
+  check('System conflict is not a manual queue case', isManualQueueCase({ manual: false }) === false);
+  check('Legacy record without flag is not a manual queue case', isManualQueueCase({}) === false);
+  check('Deliberately sent case is a manual queue case', isManualQueueCase({ manual: true }) === true);
+  const autoExc = reconcileImport(
+    [req({ id: 'REQ-Q', status: 'NEW', submittedAtRaw: 's1' })],
+    [{ ...req({ id: 'REQ-Q', status: 'NEW', submittedAtRaw: 's1-CHANGED', sourceStatus: 'rejected' }) }],
+    []
+  );
+  check(
+    'Automatic import diagnostics never enter the manual queue',
+    autoExc.nextExceptions.every((e) => e.manual !== true)
+  );
+
+  // §7 — row colors from canonical status only
+  check('Same-day → green tint class', treatmentRowClass('PLANNED_TODAY') === 'orm-row-today');
+  check('Other-day → yellow tint class', treatmentRowClass('PLANNED_OTHER') === 'orm-row-other');
+  check('Rejected → red tint class', treatmentRowClass('REJECTED') === 'orm-row-rejected');
+  check('Untreated rows stay uncolored', treatmentRowClass('UNTREATED') === '');
+  check('Needs-review rows stay uncolored', treatmentRowClass('NEEDS_REVIEW') === '');
+
+  // §6 — user-facing screens show no internal identifiers. Line-based scan:
+  // flags simple `{xxx.id}` / `{xxx.schoolSessionId}` interpolations that
+  // render raw values, while React keys, API arguments, function calls, and
+  // comparisons stay allowed (internal use).
+  const compDir = path.resolve(process.cwd(), 'src', 'components');
+  const scanned = ['requests/RequestsView.tsx', 'requests/TreatmentWorkflowModal.tsx', 'requests/BulkTreatmentModal.tsx', 'timetable/MakeUpSlotsView.tsx', 'timetable/LessonEditModal.tsx', 'exceptions/ExceptionQueueView.tsx'];
+  const idLeaks: string[] = [];
+  const idToken = /\b(req\.id|request\.id|slot\.id|item\.requestId|[\w]+\.schoolSessionId)\b/;
+  for (const rel of scanned) {
+    const lines = fs.readFileSync(path.join(compDir, rel), 'utf-8').split('\n');
+    lines.forEach((line, i) => {
+      if (!line.includes('{') || !idToken.test(line)) return;
+      if (line.includes('key=') || line.includes('(') || line.includes('=>') || line.includes('?') || line.includes('===')) return;
+      idLeaks.push(`${rel}:${i + 1}: ${line.trim().slice(0, 100)}`);
+    });
+    const text = lines.join('\n');
+    if (/#\{(compactRequestNumber|[^}]*\bid\b|[^}]*(req|request|slot|item)\.[a-zA-Z]+Id)/.test(text)) idLeaks.push(`${rel}: #{...} ID interpolation`);
+    if (/compactRequestNumber/.test(text)) idLeaks.push(`${rel}: compactRequestNumber`);
+    if (/Non vérifié/.test(text)) idLeaks.push(`${rel}: misleading schedule fallback`);
+  }
+  check('User-facing screens display no internal REQ-/SESS- identifiers', idLeaks.length === 0, idLeaks.join('; '));
+
+  // §8 — translation parity for every new string
+  const fr: any = (translations.fr as any);
+  const en: any = (translations.en as any);
+  for (const ns of ['treatment', 'bulk', 'sync', 'reset']) {
+    for (const key of Object.keys(fr[ns] || {})) {
+      check(`${ns}.${key} translated (fr→en)`, typeof en[ns]?.[key] === 'string' && en[ns][key].length > 0);
+    }
+  }
+  for (const key of ['filterManual', 'sendAction', 'sendTitle', 'sendPlaceholder', 'sendConfirm', 'sentByLabel', 'manualOnlyNote']) {
+    check(`exceptions.${key} translated (fr→en)`, typeof fr.exceptions?.[key] === 'string' && typeof en.exceptions?.[key] === 'string');
+  }
+
+  return { passed, failed, logs };
+}

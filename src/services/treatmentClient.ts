@@ -25,6 +25,25 @@ async function postTreatment<T>(path: string, body: unknown): Promise<T> {
   return json as T;
 }
 
+export interface ResolvedMissedLessonDTO {
+  found: boolean;
+  date?: string;
+  dayName?: string;
+  startTime?: string;
+  endTime?: string;
+  groupName?: string;
+  teacherName?: string;
+  lessonTitle?: string;
+  searchedDates?: string[];
+  reason?: string;
+}
+
+export interface ResolvedScheduleDTO {
+  value: string;
+  source: 'submitted' | 'planning' | 'unknown';
+  explanation?: string;
+}
+
 export interface RecommendResponse {
   success: boolean;
   alreadyTreated: boolean;
@@ -32,10 +51,13 @@ export interface RecommendResponse {
   session: { id: string; name: string; shortCode: string };
   submittedGroupOriginal?: string;
   groupMatch?: { state: string; candidates: string[]; aiExplanation?: string };
+  missedLesson?: ResolvedMissedLessonDTO;
+  regularSchedule?: ResolvedScheduleDTO;
   preferredDate: string | null;
   aiAnalysis?: RequestAIAnalysis;
   aiUnavailable?: string;
   candidates: RankedCandidate[];
+  noSessionExplanation?: string[];
   outcome?: { slotId?: string; date?: string; startTime?: string; teacherName?: string; rejected?: boolean };
 }
 

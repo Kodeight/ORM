@@ -18,13 +18,12 @@ import {
   TimetableSlot,
   ZoomLinkStatus,
 } from '../../types';
-import { SlotRecommendationModal } from './SlotRecommendationModal';
 import { TreatmentWorkflowModal } from './TreatmentWorkflowModal';
 import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, distinctGroups, isAwaitingTreatment, matchSubmittedGroup, sortRequests, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, distinctGroups, isAwaitingTreatment, matchSubmittedGroup, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
@@ -37,8 +36,11 @@ interface RequestsViewProps {
   schedulingConfig: SchedulingRuleConfig;
   onUpdateRequest: (updated: MakeUpRequest) => void;
   onBulkUpdate?: (updated: MakeUpRequest[]) => void;
+  onSendToExceptions?: (requestId: string, reason: string) => void;
   onNavigateToImports?: () => void;
   initialFilter?: string;
+  /** Non-auth data-load failure: shown honestly, never replaced by fake zeros. */
+  loadError?: string | null;
 }
 
 export const RequestsView: React.FC<RequestsViewProps> = ({
@@ -49,8 +51,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   schedulingConfig,
   onUpdateRequest,
   onBulkUpdate,
+  onSendToExceptions,
   onNavigateToImports,
   initialFilter,
+  loadError = null,
 }) => {
   const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
@@ -66,7 +70,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'
   );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
-  const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
   const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -112,18 +115,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
-  // Treatment decision state (reset when switching requests)
-  const [treatMode, setTreatMode] = useState<'rejected' | 'today' | 'other' | null>(null);
-  const [treatDate, setTreatDate] = useState('');
-  const [treatError, setTreatError] = useState<string | null>(null);
-  const [isTreating, setIsTreating] = useState(false);
-
   useEffect(() => {
-    setTreatMode(null);
-    setTreatDate('');
-    setTreatError(null);
     setAiError(null);
     setMatchMsg(null);
+    setExceptionReason('');
+    setExceptionSent(false);
   }, [selectedRequest?.id]);
 
   // Advisory group-match suggestion: deterministic or AI-backed, stored
@@ -266,6 +262,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [treatWorkflow, setTreatWorkflow] = useState<MakeUpRequest | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [exceptionReason, setExceptionReason] = useState('');
+  const [exceptionSent, setExceptionSent] = useState(false);
 
   // Column order + widths (desktop table), persisted locally. Mobile cards
   // use a fixed sensible order.
@@ -392,34 +390,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
-  // Action: Approve Proposed Slot from Engine
-  const handleApproveSlot = (slotId: string) => {
-    if (!selectedRequest) return;
-    const targetSlot = slots.find((s) => s.id === slotId);
-    if (!targetSlot) return;
-
-    const updated: MakeUpRequest = {
-      ...selectedRequest,
-      proposedSlotId: slotId,
-      confirmedSlotId: slotId,
-      status: 'APPROVED',
-      availabilityStatus: 'BOOKING_APPROVED',
-      auditLog: [
-        {
-          id: 'aud-' + Date.now(),
-          timestamp: new Date().toLocaleString(),
-          action: 'SLOT_APPROVED',
-          performedBy: t.common.coordinator,
-          details: `${targetSlot.dayOfWeek} ${targetSlot.date} ${targetSlot.startTime} (${targetSlot.teacherName})`,
-        },
-        ...selectedRequest.auditLog,
-      ],
-    };
-    onUpdateRequest(updated);
-    setSelectedRequest(updated);
-    setIsRecommendationModalOpen(false);
-  };
-
   // Action: Update Zoom Link & Status
   const handleUpdateZoom = (
     req: MakeUpRequest,
@@ -478,100 +448,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
-  // Action: Record an explicit treatment decision (reject / schedule today /
-  // schedule another day). Writes sourceStatus + workflow status + assignment
-  // together with an audit entry. Never invents a session: slot confirmation
-  // uses the engine-validated proposal, date decisions stay inside the
-  // request's school-session range.
-  const handleTreatDecision = async () => {
-    if (!selectedRequest || !treatMode || isTreating) return;
-    setTreatError(null);
-    const req = selectedRequest;
-    const today = getTodayInAlgiers();
-
-    if (treatMode === 'rejected') {
-      if (req.status === 'CANCELLED' && req.sourceStatus === 'rejected') return;
-      setIsTreating(true);
-      try {
-        const updated: MakeUpRequest = {
-          ...req,
-          status: 'CANCELLED',
-          sourceStatus: 'rejected',
-          auditLog: [
-            {
-              id: 'aud-' + Date.now(),
-              timestamp: new Date().toLocaleString(),
-              action: 'TREATMENT_DECISION',
-              performedBy: t.common.coordinator,
-              details: 'Demande rejetée par décision manuelle.',
-            },
-            ...req.auditLog,
-          ],
-        };
-        onUpdateRequest(updated);
-        setSelectedRequest(updated);
-        setTreatMode(null);
-      } finally {
-        setIsTreating(false);
-      }
-      return;
-    }
-
-    // Scheduling decision: resolve and validate the target date first.
-    let targetDate = today;
-    if (treatMode === 'other') {
-      const raw = treatDate.trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-        setTreatError('Choisissez une date valide (AAAA-MM-JJ) pour planifier un autre jour.');
-        return;
-      }
-      targetDate = raw;
-    }
-    if (activeSession?.startDate && targetDate < activeSession.startDate) {
-      setTreatError(`La date ${targetDate} précède le début de la session (${activeSession.startDate}).`);
-      return;
-    }
-    if (activeSession?.endDate && targetDate > activeSession.endDate) {
-      setTreatError(`La date ${targetDate} dépasse la fin de la session (${activeSession.endDate}).`);
-      return;
-    }
-
-    setIsTreating(true);
-    try {
-      const slot = req.proposedSlotId ? slots.find((s) => s.id === req.proposedSlotId) : undefined;
-      const plannedToday = treatMode === 'today';
-      const updated: MakeUpRequest = {
-        ...req,
-        status: 'APPROVED',
-        sourceStatus: plannedToday ? 'planned_today' : 'planned_other_day',
-        scheduledDate: targetDate,
-        ...(slot
-          ? {
-              confirmedSlotId: slot.id,
-              availabilityStatus: 'BOOKING_APPROVED' as AvailabilityStatus,
-            }
-          : {}),
-        auditLog: [
-          {
-            id: 'aud-' + Date.now(),
-            timestamp: new Date().toLocaleString(),
-            action: 'TREATMENT_DECISION',
-            performedBy: t.common.coordinator,
-            details: plannedToday
-              ? `Planifiée pour aujourd’hui (${targetDate})${slot ? ` — créneau ${slot.dayOfWeek} ${slot.date} ${slot.startTime} (${slot.teacherName})` : ' — sans créneau assigné, à vérifier'}.`
-              : `Planifiée pour le ${targetDate}${slot ? ` — créneau ${slot.dayOfWeek} ${slot.date} ${slot.startTime} (${slot.teacherName})` : ' — sans créneau assigné, à vérifier'}.`,
-          },
-          ...req.auditLog,
-        ],
-      };
-      onUpdateRequest(updated);
-      setSelectedRequest(updated);
-      setTreatMode(null);
-    } finally {
-      setIsTreating(false);
-    }
-  };
-
   const getStatusBadge = (status: RequestStatus) => {
     const label = t.statuses[status] || status;
     switch (status) {
@@ -614,10 +490,14 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
-  const compactRequestNumber = (id: string) => {
-    const parts = (id || '').split('-').filter(Boolean);
-    return parts.length > 0 ? parts[parts.length - 1] : id;
-  };
+  // Human-facing row number (1-based position in the current view).
+  // Internal REQ- identifiers stay in the backend and React keys only.
+
+  // Row tint from the canonical persisted treatment status (single source:
+  // categorizeRequest — never a second color field, never AI proposals).
+  // Untreated + needs-review rows stay uncolored.
+  const treatmentRowClass = (req: MakeUpRequest): string =>
+    treatmentRowClassFor(categorizeRequest(req, slots, getTodayInAlgiers()));
 
   const colHeaderLabel = (col: string) => {
     switch (col) {
@@ -703,7 +583,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     );
   };
 
-  const renderCell = (col: string, req: MakeUpRequest) => {
+  const renderCell = (col: string, req: MakeUpRequest, rowIndex: number) => {
     switch (col) {
       case 'select':
         return isEligible(req) ? (
@@ -723,8 +603,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         );
       case 'num':
         return (
-          <span className="font-mono text-[11px] font-bold text-neutral-300" title={req.id}>
-            {compactRequestNumber(req.id)}
+          <span className="font-mono text-[11px] font-bold text-neutral-300">
+            {rowIndex + 1}
           </span>
         );
       case 'student':
@@ -778,6 +658,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   return (
     <PageContainer className="space-y-4 max-w-7xl mx-auto">
+      {loadError && (
+        <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold">
+          {loadError}
+        </div>
+      )}
       {/* Control Bar: Search, Filters, Add Request */}
       <PageSection className="bg-[#0B0B0D] p-4 rounded-xl border border-white/10 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
         {/* Search */}
@@ -993,13 +878,14 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {sortedRequests.map((req) => {
+                {sortedRequests.map((req, rowIdx) => {
                   const isSelected = selectedRequest?.id === req.id;
+                  const rowTint = treatmentRowClass(req);
                   return (
                     <tr
                       key={req.id}
                       onClick={() => setSelectedRequest(req)}
-                      className={`hover:bg-white/5 transition cursor-pointer ${
+                      className={`hover:bg-white/5 transition cursor-pointer ${rowTint} ${
                         isSelected ? 'bg-red-500/10 font-medium' : ''
                       }`}
                     >
@@ -1008,14 +894,14 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                           key={col}
                           className={`px-4 py-3 min-w-0 ${col === 'actions' ? 'text-right whitespace-nowrap' : ''} ${col === 'treatment' || col === 'availability' ? 'whitespace-nowrap' : ''}`}
                         >
-                          {renderCell(col, req)}
+                          {renderCell(col, req, rowIdx)}
                         </td>
                       ))}
                     </tr>
                   );
                 })}
 
-                {sortedRequests.length === 0 && (
+                {sortedRequests.length === 0 && !loadError && (
                   <tr>
                     <td colSpan={colOrder.length} className="py-12 text-center text-neutral-400 text-xs">
                       {t.requests.emptyRequests}
@@ -1028,13 +914,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
           {/* Mobile request cards — no horizontal scrolling */}
           <div className="md:hidden divide-y divide-white/10">
-            {sortedRequests.map((req) => {
+            {sortedRequests.map((req, rowIdx) => {
               const isSelected = selectedRequest?.id === req.id;
               const match = matchSubmittedGroup(req.regularGroupId, groupsForRequest(req));
               return (
                 <div
                   key={req.id}
-                  className={`p-4 space-y-2.5 ${isSelected ? 'bg-red-500/10' : ''}`}
+                  className={`p-4 space-y-2.5 ${treatmentRowClass(req)} ${isSelected ? 'bg-red-500/10' : ''}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     {isEligible(req) && (
@@ -1049,7 +935,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     <div className="min-w-0">
                       <p className="font-bold text-white text-sm truncate">{req.studentName}</p>
                       <p className="text-[11px] text-neutral-400 font-mono">
-                        <span title={req.id}>#{compactRequestNumber(req.id)}</span>
+                        <span>#{rowIdx + 1}</span>
                         {' · '}{req.submittedAtRaw || req.submissionDate}
                       </p>
                     </div>
@@ -1088,7 +974,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 </div>
               );
             })}
-            {sortedRequests.length === 0 && (
+            {sortedRequests.length === 0 && !loadError && (
               <p className="py-12 text-center text-neutral-400 text-xs">
                 {t.requests.emptyRequests}
               </p>
@@ -1334,102 +1220,51 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               )}
             </div>
 
-            {/* Treatment decision: internal only — sets status, never contacts */}
-            <div className="rounded-xl border border-white/10 p-3.5 space-y-2.5">
+            {/* Persisted treatment status (read-only summary — decisions happen in the treatment workflow) */}
+            <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-neutral-100">
-                  Décision de traitement
+                  {t.treatment.persistedStatus}
                 </span>
                 {getSourceStatusBadge(selectedRequest.sourceStatus)}
               </div>
               {selectedRequest.scheduledDate && (
                 <p className="text-[11px] text-neutral-400">
-                  Séance planifiée : <span className="font-bold text-white font-mono">{selectedRequest.scheduledDate}</span>
+                  {t.treatment.scheduledOn} <span className="font-bold text-white font-mono">{selectedRequest.scheduledDate}</span>
                 </p>
-              )}
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    ['rejected', 'Rejeter'],
-                    ['today', "Aujourd'hui"],
-                    ['other', 'Autre jour'],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    onClick={() => {
-                      setTreatMode(mode);
-                      setTreatError(null);
-                      if (mode === 'other' && !treatDate) {
-                        const t = new Date(getTodayInAlgiers() + 'T12:00:00Z');
-                        setTreatDate(new Date(t.getTime() + 86400000).toISOString().slice(0, 10));
-                      }
-                    }}
-                    aria-pressed={treatMode === mode}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                      treatMode === mode
-                        ? mode === 'rejected'
-                          ? 'bg-red-600 text-white border-red-600'
-                          : mode === 'today'
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-amber-500 text-white border-amber-500'
-                        : 'bg-white/5 text-neutral-300 border-white/10 hover:border-white/20'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              {treatMode === 'other' && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-400 mb-1">
-                    Date de la séance (dans la session en cours)
-                  </label>
-                  <input
-                    type="date"
-                    value={treatDate}
-                    min={activeSession?.startDate}
-                    max={activeSession?.endDate}
-                    onChange={(e) => setTreatDate(e.target.value)}
-                    className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500"
-                  />
-                </div>
-              )}
-              {treatError && (
-                <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
-                  {treatError}
-                </p>
-              )}
-              {treatMode && (
-                <button
-                  onClick={handleTreatDecision}
-                  disabled={isTreating}
-                  className="w-full py-2 px-3 rounded-lg bg-white/10 border border-white/10 hover:bg-white/15 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer"
-                >
-                  {isTreating ? 'Enregistrement…' : 'Appliquer la décision'}
-                </button>
               )}
             </div>
 
-            <div className="p-3.5 rounded-xl bg-gradient-to-br from-neutral-900 to-neutral-800 text-white space-y-2">              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold flex items-center gap-1.5 text-amber-400">
-                  <ClipboardList className="w-4 h-4" /> {t.requests.engineBoxTitle}
+            {/* Send to manual Exception Queue (explicit action + reason + audit) */}
+            {onSendToExceptions && (
+              <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
+                <span className="text-xs font-bold text-neutral-100">
+                  {t.exceptions.sendTitle}
                 </span>
-                <span className="text-[10px] bg-white/10 px-2 py-0.5 rounded text-neutral-300">
-                  {t.requests.engineBoxBadge}
-                </span>
+                {exceptionSent ? (
+                  <p className="text-[11px] font-bold text-emerald-300">{t.exceptions.sendConfirm} ✓</p>
+                ) : (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={exceptionReason}
+                      onChange={(e) => setExceptionReason(e.target.value)}
+                      placeholder={t.exceptions.sendPlaceholder}
+                      className="flex-1 min-w-0 text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-red-500"
+                    />
+                    <button
+                      onClick={() => {
+                        onSendToExceptions(selectedRequest.id, exceptionReason);
+                        setExceptionSent(true);
+                      }}
+                      className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    >
+                      {t.exceptions.sendAction}
+                    </button>
+                  </div>
+                )}
               </div>
-              <p className="text-[11px] text-neutral-300 leading-relaxed">
-                {t.requests.engineBoxDesc}
-              </p>
-              <button
-                onClick={() => setIsRecommendationModalOpen(true)}
-                className="w-full mt-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-              >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>{t.requests.consultRecommendationsBtn}</span>
-              </button>
-            </div>
+            )}
 
             {/* Manual Availability Status Tracker */}
             <div className="space-y-2 pt-2 border-t border-white/10">
@@ -1498,17 +1333,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
         )}
       </PageSection>
-      {isRecommendationModalOpen && selectedRequest && (
-        <SlotRecommendationModal
-          request={selectedRequest}
-          allSlots={slots}
-          timetable={timetable}
-          allRequests={requests}
-          schedulingConfig={schedulingConfig}
-          onClose={() => setIsRecommendationModalOpen(false)}
-          onApproveSlot={handleApproveSlot}
-        />
-      )}
       {treatWorkflow && (
         <TreatmentWorkflowModal
           request={treatWorkflow}

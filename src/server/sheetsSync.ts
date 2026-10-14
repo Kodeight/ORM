@@ -35,6 +35,8 @@ export interface SessionSyncResult {
   /** Outcome: synced | skipped (no config) | failed (error). */
   outcome: 'synced' | 'skipped' | 'failed';
   inspected: number;
+  /** Valid rows mapped to requests (fresh + matched-existing). */
+  valid: number;
   fresh: number;
   conflicts: number;
   skippedRows: number;
@@ -106,6 +108,7 @@ export async function syncSessionFromSheet(
     shortCode: session.shortCode,
     outcome: 'synced',
     inspected: 0,
+    valid: 0,
     fresh: 0,
     conflicts: 0,
     skippedRows: 0,
@@ -179,6 +182,7 @@ export async function syncSessionFromSheet(
     return {
       ...base,
       inspected: report.totalRead,
+      valid: validRows.length,
       fresh: freshCount,
       conflicts: conflictCount,
       skippedRows: rejectedRows.length,

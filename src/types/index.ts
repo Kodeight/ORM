@@ -281,7 +281,8 @@ export type ExceptionType =
   | 'CAPACITY_FULL'
   | 'DUPLICATE_REQUEST'
   | 'NO_SLOTS_AVAILABLE'
-  | 'SOURCE_CONFLICT';
+  | 'SOURCE_CONFLICT'
+  | 'MANUAL_REVIEW';
 
 export interface ExceptionItem {
   id: string;
@@ -302,6 +303,17 @@ export interface ExceptionItem {
   resolved: boolean;
   resolvedAt?: string;
   resolvedAction?: string;
+  /**
+   * Manual-only queue (Task.md §5): true when deliberately sent by an
+   * administrator. System diagnostics (import conflicts, auto-detected
+   * integrity issues) carry manual:false and never appear in the queue UI.
+   * Absent on legacy records — treated as system, never displayed as manual.
+   */
+  manual?: boolean;
+  /** Who sent the manual case (email or display name). */
+  sentBy?: string;
+  /** When the manual case was sent (locale string). */
+  sentAt?: string;
 }
 
 export interface SlotRecommendation {
