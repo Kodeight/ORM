@@ -162,13 +162,28 @@ export function resolveTeachers(
   return [...byName.values()].sort((a, b) => a.fullName.localeCompare(b.fullName, 'fr'));
 }
 
-/** Distinct group names in scope, sorted. */
+/**
+ * Distinct group names in scope, ordered by each group's start date
+ * (earliest lesson date). Groups without a dated lesson sort last,
+ * alphabetically. No naming-pattern assumptions.
+ */
 export function distinctGroups(slots: TimetableSlot[]): string[] {
-  const set = new Set<string>();
+  const firstDate = new Map<string, string>();
   for (const s of slots) {
-    if (s.groupName) set.add(s.groupName);
+    if (!s.groupName) continue;
+    const d = (s.date || '').slice(0, 10);
+    const prev = firstDate.get(s.groupName);
+    if (d && (!prev || d < prev)) firstDate.set(s.groupName, d);
+    else if (!firstDate.has(s.groupName)) firstDate.set(s.groupName, '');
   }
-  return [...set].sort((a, b) => a.localeCompare(b, 'fr'));
+  return [...firstDate.keys()].sort((a, b) => {
+    const da = firstDate.get(a) || '';
+    const db = firstDate.get(b) || '';
+    if (da && db && da !== db) return da < db ? -1 : 1;
+    if (da && !db) return -1;
+    if (!da && db) return 1;
+    return a.localeCompare(b, 'fr', { numeric: true });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -793,4 +808,105 @@ export function reconcileImport(
     freshCount: fresh.length,
     conflictCount: updatedById.size,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Request sorting (pure; operates on ISO submission dates, never rewrites)
+// ---------------------------------------------------------------------------
+
+export type RequestSortKey =
+  | 'newest'
+  | 'oldest'
+  | 'name-asc'
+  | 'name-desc'
+  | 'level'
+  | 'status'
+  | 'requested-date';
+
+/** Sort key only; empty/missing dates sort last regardless of direction. */
+export function sortRequests(
+  requests: MakeUpRequest[],
+  sortKey: RequestSortKey
+): MakeUpRequest[] {
+  const arr = [...requests];
+  const byDate = (r: MakeUpRequest) => (r.submissionDate || '').slice(0, 10);
+  const cmpText = (a: string, b: string) => a.localeCompare(b, 'fr');
+  switch (sortKey) {
+    case 'oldest':
+      return arr.sort((a, b) => cmpText(byDate(a), byDate(b)));
+    case 'name-asc':
+      return arr.sort((a, b) => cmpText(a.studentName || '', b.studentName || ''));
+    case 'name-desc':
+      return arr.sort((a, b) => cmpText(b.studentName || '', a.studentName || ''));
+    case 'level':
+      return arr.sort((a, b) => cmpText(a.level || '', b.level || ''));
+    case 'status':
+      return arr.sort((a, b) => cmpText(a.status || '', b.status || ''));
+    case 'requested-date':
+      return arr.sort((a, b) => {
+        const da = (a.scheduledDate || '').slice(0, 10);
+        const db = (b.scheduledDate || '').slice(0, 10);
+        if (!da && !db) return 0;
+        if (!da) return 1;
+        if (!db) return -1;
+        return cmpText(da, db);
+      });
+    case 'newest':
+    default:
+      return arr.sort((a, b) => cmpText(byDate(b), byDate(a)));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic group-name matching (submitted value always preserved)
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalizes harmless formatting differences for COMPARISON ONLY:
+ * trim, uppercase, accent-strip, collapse whitespace, unify separators
+ * (space/dash/underscore/dot → single space), drop a trailing numeric
+ * suffix written as `-1`, `.1` or ` 1`. The original string is never
+ * rewritten — callers keep displaying the exact submitted value.
+ */
+export function normalizeGroupName(value: string): string {
+  return (value || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[._\-/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+\d+$/, '')
+    .trim();
+}
+
+export type GroupMatchState = 'exact' | 'normalized' | 'ambiguous' | 'missing' | 'unmatched';
+
+export interface GroupMatch {
+  state: GroupMatchState;
+  /** Planning group names that actually exist (never invented). */
+  candidates: string[];
+}
+
+/**
+ * Matches a student-submitted group name against real Planning groups.
+ * Deterministic only — no AI, no invention. Returns the planning group(s)
+ * that exist; human confirmation happens through the treatment workflow.
+ */
+export function matchSubmittedGroup(
+  submitted: string,
+  planningGroups: string[]
+): GroupMatch {
+  const raw = (submitted || '').trim();
+  if (!raw) return { state: 'missing', candidates: [] };
+  const pool = [...new Set((planningGroups || []).filter(Boolean))];
+  if (pool.some((g) => g === raw)) {
+    return { state: 'exact', candidates: [raw] };
+  }
+  const normSubmitted = normalizeGroupName(raw);
+  if (!normSubmitted) return { state: 'missing', candidates: [] };
+  const hits = pool.filter((g) => normalizeGroupName(g) === normSubmitted);
+  if (hits.length === 1) return { state: 'normalized', candidates: hits };
+  if (hits.length > 1) return { state: 'ambiguous', candidates: hits };
+  return { state: 'unmatched', candidates: [] };
 }

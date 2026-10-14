@@ -15,10 +15,13 @@ import {
   isChangedLesson,
   lessonIdentityKey,
   LessonUpdateError,
+  matchSubmittedGroup,
   mergePlanningLessons,
+  normalizeGroupName,
   reconcileImport,
   replacePlanningLessons,
   resolveTeachers,
+  sortRequests,
   validateLessonPatch,
 } from './planningManage.ts';
 import type { TimetableSlot } from '../types/index.ts';
@@ -474,6 +477,79 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Repeated shift flag never duplicates the open exception',
     shiftedAgain.nextExceptions.length === 1
+  );
+
+  // --- Request sorting: newest submission first by default ---
+  const sortPool = [
+    req({ id: 'R1', studentName: 'Zoe', level: 'B1.1', status: 'NEW', submissionDate: '2026-10-01' }),
+    req({ id: 'R2', studentName: 'Amina', level: 'A1.2', status: 'APPROVED', submissionDate: '2026-10-09' }),
+    req({ id: 'R3', studentName: 'Bilal', level: 'A2.1', status: 'CANCELLED', submissionDate: '2026-10-05', scheduledDate: '2026-10-20' }),
+  ];
+  check(
+    'Default sort is newest submission first',
+    sortRequests(sortPool, 'newest').map((r) => r.id).join(',') === 'R2,R3,R1'
+  );
+  check(
+    'Oldest first reverses submission order',
+    sortRequests(sortPool, 'oldest').map((r) => r.id).join(',') === 'R1,R3,R2'
+  );
+  check(
+    'Name A-Z sorts students',
+    sortRequests(sortPool, 'name-asc').map((r) => r.id).join(',') === 'R2,R3,R1'
+  );
+  check(
+    'Level sort orders by level code',
+    sortRequests(sortPool, 'level').map((r) => r.id).join(',') === 'R2,R3,R1'
+  );
+  check(
+    'Requested-date sort puts undated last',
+    sortRequests(sortPool, 'requested-date')[0].id === 'R3'
+  );
+  check(
+    'Sorting never drops or duplicates rows',
+    sortRequests(sortPool, 'status').length === 3
+  );
+
+  // --- Deterministic group matching: submitted value never rewritten ---
+  const groups = ['A1-A', 'A1-B', 'A2A'];
+  check(
+    'Exact group matches as-is',
+    matchSubmittedGroup('A1-A', groups).state === 'exact'
+  );
+  check(
+    'Separator/case variants match deterministically',
+    (() => {
+      const m = matchSubmittedGroup('a1 - a', groups);
+      return m.state === 'normalized' && m.candidates[0] === 'A1-A';
+    })()
+  );
+  check(
+    'Trailing numeric suffix is ignored for matching only',
+    matchSubmittedGroup('A1-A 1', groups).state === 'normalized'
+  );
+  check(
+    'Unknown group stays unmatched (never invented)',
+    matchSubmittedGroup('GRP A2 SOIR', groups).state === 'unmatched'
+  );
+  check(
+    'Empty group is missing, not matched',
+    matchSubmittedGroup('', groups).state === 'missing'
+  );
+  check(
+    'Multiple normalized hits stay ambiguous',
+    matchSubmittedGroup('A', ['A-1', 'A.1']).state === 'ambiguous'
+  );
+
+  // --- Group ordering: start date, never hardcoded names ---
+  check(
+    'Groups order by earliest lesson date, dateless last',
+    JSON.stringify(
+      distinctGroups([
+        slot({ id: 'g1', groupName: 'Zulu', date: '2026-10-01' }),
+        slot({ id: 'g2', groupName: 'Alpha', date: '2026-09-01' }),
+        slot({ id: 'g3', groupName: 'NoDate', date: '' }),
+      ])
+    ) === JSON.stringify(['Alpha', 'Zulu', 'NoDate'])
   );
 
   return { passed, failed, logs };

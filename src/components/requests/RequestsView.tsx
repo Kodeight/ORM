@@ -22,7 +22,8 @@ import { SlotRecommendationModal } from './SlotRecommendationModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, TREATMENT_CATEGORY_LABELS, type TreatmentCategory } from '../../services/planningManage';
+import { categorizeRequest, distinctGroups, matchSubmittedGroup, sortRequests, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
 
@@ -62,6 +63,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
+  const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
+  const detailsRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Scroll the details panel into view on selection (mobile + desktop).
+  useEffect(() => {
+    if (selectedRequest && detailsRef.current) {
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      detailsRef.current.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+    }
+  }, [selectedRequest?.id]);
 
   // AI analysis state (per selected request — no auto-fetch on render)
   const [aiLoading, setAiLoading] = useState(false);
@@ -115,6 +126,111 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
     return true;
   });
+
+  // Default sort: newest submission first (original Horodateur-derived date).
+  const sortedRequests = React.useMemo(
+    () => sortRequests(filteredRequests, sortKey),
+    [filteredRequests, sortKey]
+  );
+
+  // All Planning groups in the request's session, ordered by start date,
+  // with no level or naming-pattern limitations: group names differ every
+  // session and must never be filtered by assumed conventions.
+  const groupsForRequest = (req: MakeUpRequest): string[] => {
+    const scoped = timetable.filter(
+      (s) => s.schoolSessionId === req.schoolSessionId && s.groupName
+    );
+    return distinctGroups(scoped);
+  };
+
+  const slotById = React.useCallback(
+    (id?: string) => (id ? slots.find((s) => s.id === id) : undefined),
+    [slots]
+  );
+
+  // Column order + widths (desktop table), persisted locally. Mobile cards
+  // use a fixed sensible order.
+  type ReqColumn = 'num' | 'student' | 'submitted' | 'level' | 'group' | 'lesson' | 'session' | 'treatment' | 'availability' | 'actions';
+  const DEFAULT_COL_ORDER: ReqColumn[] = ['num', 'student', 'submitted', 'level', 'group', 'lesson', 'session', 'treatment', 'availability', 'actions'];
+  const [colOrder, setColOrder] = useState<ReqColumn[]>(() => {
+    try {
+      const saved = AppState.getRequestsTableLayout()?.order || [];
+      const valid = saved.filter((c): c is ReqColumn => (DEFAULT_COL_ORDER as string[]).includes(c));
+      const merged = [...valid];
+      for (const c of DEFAULT_COL_ORDER) if (!merged.includes(c)) merged.push(c);
+      return merged.length > 0 ? merged : DEFAULT_COL_ORDER;
+    } catch {
+      return DEFAULT_COL_ORDER;
+    }
+  });
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+    try {
+      return AppState.getRequestsTableLayout()?.widths || {};
+    } catch {
+      return {};
+    }
+  });
+
+  const persistLayout = (order: ReqColumn[], widths: Record<string, number>) => {
+    try {
+      AppState.saveRequestsTableLayout({ order, widths });
+    } catch {
+      /* preferences are best-effort */
+    }
+  };
+
+  const moveColumn = (col: ReqColumn, dir: -1 | 1) => {
+    const idx = colOrder.indexOf(col);
+    const next = idx + dir;
+    if (idx < 0 || next < 0 || next >= colOrder.length) return;
+    const order = [...colOrder];
+    const [removed] = order.splice(idx, 1);
+    order.splice(next, 0, removed);
+    setColOrder(order);
+    persistLayout(order, colWidths);
+  };
+
+  const resetLayout = () => {
+    setColOrder(DEFAULT_COL_ORDER);
+    setColWidths({});
+    persistLayout(DEFAULT_COL_ORDER, {});
+  };
+
+  const onResizeStart = (e: React.PointerEvent, col: ReqColumn) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = colWidths[col] || 0;
+    const el = (e.target as HTMLElement).closest('th');
+    const baseW = startW || el?.getBoundingClientRect().width || 120;
+    const move = (ev: PointerEvent) => {
+      const w = Math.max(64, Math.round(baseW + (ev.clientX - startX)));
+      setColWidths((prev) => {
+        const next = { ...prev, [col]: w };
+        return next;
+      });
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      setColWidths((prev) => {
+        persistLayout(colOrder, prev);
+        return prev;
+      });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  const onColumnDrop = (e: React.DragEvent, target: ReqColumn) => {
+    e.preventDefault();
+    const source = e.dataTransfer.getData('text/req-col') as ReqColumn;
+    if (!source || source === target) return;
+    const order = colOrder.filter((c) => c !== source);
+    order.splice(order.indexOf(target), 0, source);
+    setColOrder(order);
+    persistLayout(order, colWidths);
+  };
 
   // Action: Save Availability Change
   const handleAvailabilityChange = (
@@ -377,6 +493,158 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
+  const compactRequestNumber = (id: string) => {
+    const parts = (id || '').split('-').filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : id;
+  };
+
+  const colHeaderLabel = (col: string) => {
+    switch (col) {
+      case 'num': return t.requests.colNumber;
+      case 'student': return t.requests.colStudent;
+      case 'submitted': return t.requests.colSubmitted;
+      case 'level': return t.requests.colLevel;
+      case 'group': return t.requests.colGroup;
+      case 'lesson': return t.requests.colLesson;
+      case 'session': return t.requests.colSession;
+      case 'treatment': return t.requests.colTreatment;
+      case 'availability': return t.requests.colAvailability;
+      case 'actions': return t.requests.colAction;
+      default: return col;
+    }
+  };
+
+  const renderTreatmentBadge = (req: MakeUpRequest) => {
+    const cat = categorizeRequest(req, slots, getTodayInAlgiers());
+    const dots: Record<TreatmentCategory, string> = {
+      UNTREATED: 'bg-neutral-300',
+      REJECTED: 'bg-red-400',
+      PLANNED_TODAY: 'bg-emerald-300',
+      PLANNED_OTHER: 'bg-amber-300',
+      NEEDS_REVIEW: 'bg-rose-300',
+    };
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-white/5 border border-white/10 text-neutral-100">
+        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[cat]}`} />
+        {TREATMENT_CATEGORY_LABELS[cat]}
+      </span>
+    );
+  };
+
+  const renderGroupCell = (req: MakeUpRequest) => {
+    const match = matchSubmittedGroup(req.regularGroupId, groupsForRequest(req));
+    return (
+      <div className="min-w-0">
+        <div className="text-xs text-neutral-100 truncate" title={req.regularGroupId || t.requests.groupMissing}>
+          {req.regularGroupId || <span className="text-neutral-500">{t.requests.groupMissing}</span>}
+        </div>
+        {match.state === 'exact' || match.state === 'normalized' ? (
+          <div className="text-[10px] font-bold text-emerald-300 mt-0.5 truncate" title={match.candidates[0]}>
+            ✓ {t.requests.groupMatchOk}
+          </div>
+        ) : match.state === 'ambiguous' || match.state === 'unmatched' ? (
+          <div className="text-[10px] font-bold text-amber-300 mt-0.5 truncate">
+            ⚠ {t.requests.groupMatchReview}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderAvailabilityCell = (req: MakeUpRequest) => {
+    const confirmed = slotById(req.confirmedSlotId);
+    if (confirmed) {
+      return (
+        <div className="text-[11px] leading-snug">
+          <span className="font-bold text-emerald-300 block">{t.requests.availConfirmed}</span>
+          <span className="text-neutral-300 font-mono">{confirmed.dayOfWeek} {confirmed.date} · {confirmed.startTime}</span>
+        </div>
+      );
+    }
+    const proposed = slotById(req.proposedSlotId);
+    if (proposed) {
+      return (
+        <div className="text-[11px] leading-snug">
+          <span className="font-bold text-amber-300 block">{t.requests.availProposed}</span>
+          <span className="text-neutral-300 font-mono">{proposed.dayOfWeek} {proposed.date} · {proposed.startTime}</span>
+        </div>
+      );
+    }
+    return (
+      <div className="text-[11px] leading-snug">
+        <span className="text-neutral-400 block">
+          {t.availability[req.availabilityStatus] || req.availabilityStatus}
+        </span>
+        {(req.status === 'NEW' || req.status === 'READY_FOR_REVIEW') && (
+          <span className="text-neutral-500">{t.requests.availWaiting}</span>
+        )}
+      </div>
+    );
+  };
+
+  const renderCell = (col: string, req: MakeUpRequest) => {
+    switch (col) {
+      case 'num':
+        return (
+          <span className="font-mono text-[11px] font-bold text-neutral-300" title={req.id}>
+            {compactRequestNumber(req.id)}
+          </span>
+        );
+      case 'student':
+        return (
+          <div className="min-w-0">
+            <div className="font-bold text-white text-xs truncate">{req.studentName}</div>
+            <div className="text-[11px] text-neutral-400 truncate">{req.studentPhone}</div>
+          </div>
+        );
+      case 'submitted':
+        return (
+          <span className="text-[11px] text-neutral-300 font-mono whitespace-nowrap" title={req.submittedAtRaw || req.submissionDate}>
+            {req.submittedAtRaw || req.submissionDate}
+          </span>
+        );
+      case 'level':
+        return (
+          <span className="font-bold text-white px-1.5 py-0.5 rounded bg-white/10 text-[11px] whitespace-nowrap">
+            {req.level}
+          </span>
+        );
+      case 'group':
+        return renderGroupCell(req);
+      case 'lesson':
+        return (
+          <div className="min-w-0">
+            <div className="text-xs text-neutral-100 truncate" title={req.missedLessonTitle}>{req.missedLessonTitle}</div>
+            <div className="text-[11px] text-neutral-400 font-mono">{req.missedDate}</div>
+          </div>
+        );
+      case 'session':
+        return req.scheduledDate ? (
+          <span className="text-[11px] text-neutral-100 font-mono whitespace-nowrap">{req.scheduledDate}</span>
+        ) : (
+          <span className="text-[11px] text-neutral-500">—</span>
+        );
+      case 'treatment':
+        return renderTreatmentBadge(req);
+      case 'availability':
+        return renderAvailabilityCell(req);
+      case 'actions':
+        return (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedRequest(req);
+            }}
+            className="px-2.5 py-1 text-xs rounded border border-white/10 hover:border-white/20 bg-white/5 text-neutral-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+          >
+            {t.common.details}
+          </button>
+        );
+      default:
+        return null;
+    }
+  };
+
   return (
     <PageContainer className="space-y-4 max-w-7xl mx-auto">
       {/* Control Bar: Search, Filters, Add Request */}
@@ -488,27 +756,73 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Side: Requests Table */}
         <div className={`${selectedRequest ? 'lg:col-span-7' : 'lg:col-span-12'} min-w-0 bg-[#0B0B0D] rounded-xl border border-white/10 shadow-2xs overflow-hidden transition-all`}>
-          <div className="px-5 py-3 border-b border-white/10 flex items-center justify-between text-xs text-neutral-400">
+          <div className="px-5 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400">
             <span className="font-semibold text-neutral-100">
               {t.requests.displayedCount.replace('{count}', filteredRequests.length.toString())}
             </span>
-            <span>{t.requests.sortBySubmission}</span>
+            <div className="flex items-center gap-2">
+              <label htmlFor="req-sort" className="text-[11px] font-medium">{t.requests.sortLabel}</label>
+              <select
+                id="req-sort"
+                value={sortKey}
+                onChange={(e) => setSortKey(e.target.value as RequestSortKey)}
+                className="text-xs px-2 py-1.5 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              >
+                <option value="newest">{t.requests.sortNewest}</option>
+                <option value="oldest">{t.requests.sortOldest}</option>
+                <option value="name-asc">{t.requests.sortNameAsc}</option>
+                <option value="name-desc">{t.requests.sortNameDesc}</option>
+                <option value="level">{t.requests.sortLevel}</option>
+                <option value="status">{t.requests.sortStatus}</option>
+                <option value="requested-date">{t.requests.sortRequestedDate}</option>
+              </select>
+              <button
+                onClick={resetLayout}
+                title={t.requests.resetLayout}
+                className="px-2 py-1.5 text-[11px] rounded-lg border border-white/10 text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+              >
+                {t.requests.resetLayout}
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto hidden md:block">
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-left text-xs" style={{ tableLayout: 'fixed' }}>
               <thead className="bg-white/5 border-b border-white/10 text-neutral-400 font-semibold uppercase text-[10px] tracking-wider">
                 <tr>
-                  <th className="px-4 py-3">{t.requests.colRefStudent}</th>
-                  <th className="px-4 py-3">{t.requests.colLevelCourse}</th>
-                  <th className="px-4 py-3">{t.requests.colStatus}</th>
-                  <th className="px-4 py-3">Source Sheet</th>
-                  <th className="px-4 py-3">{t.requests.colAvailability}</th>
-                  <th className="px-4 py-3 text-right">{t.requests.colAction}</th>
+                  {colOrder.map((col) => (
+                    <th
+                      key={col}
+                      draggable
+                      tabIndex={0}
+                      title={t.requests.colDragHint}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/req-col', col);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => onColumnDrop(e, col)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft') moveColumn(col, -1);
+                        if (e.key === 'ArrowRight') moveColumn(col, 1);
+                      }}
+                      style={colWidths[col] ? { width: colWidths[col] } : undefined}
+                      className={`px-4 py-3 relative select-none ${col === 'num' || col === 'actions' ? 'whitespace-nowrap' : ''} ${col === 'actions' ? 'text-right' : ''} focus:outline-none focus:ring-1 focus:ring-inset focus:ring-red-500/40`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        {colHeaderLabel(col)}
+                      </span>
+                      <span
+                        onPointerDown={(e) => onResizeStart(e, col)}
+                        title={t.requests.colResizeHint}
+                        className="absolute right-0 top-0 h-full w-2 cursor-col-resize touch-none"
+                      />
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {filteredRequests.map((req) => {
+                {sortedRequests.map((req) => {
                   const isSelected = selectedRequest?.id === req.id;
                   return (
                     <tr
@@ -518,56 +832,21 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                         isSelected ? 'bg-red-500/10 font-medium' : ''
                       }`}
                     >
-                      <td className="px-4 py-3">
-                        <div className="font-bold text-white text-xs">{req.studentName}</div>
-                        <div className="text-[11px] text-neutral-400">{req.studentPhone}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-white px-1.5 py-0.2 rounded bg-white/10 text-[11px]">
-                            {req.level}
-                          </span>
-                          <span className="text-neutral-300 truncate max-w-[160px]">{req.missedLessonTitle}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {getStatusBadge(req.status)}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {getSourceStatusBadge(req.sourceStatus)}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span className="text-[11px] text-neutral-400 block">
-                          {t.availability[req.availabilityStatus] || req.availabilityStatus}
-                        </span>
-                        {req.zoomStatus === 'SENT' ? (
-                          <span className="text-[10px] font-bold text-emerald-600 flex items-center gap-1 mt-0.5">
-                            <Video className="w-3 h-3" /> Zoom OK
-                          </span>
-                        ) : req.zoomStatus === 'READY_TO_SEND' ? (
-                          <span className="text-[10px] font-bold text-blue-600 flex items-center gap-1 mt-0.5">
-                            <Video className="w-3 h-3" /> Zoom Ready
-                          </span>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedRequest(req);
-                          }}
-                          className="px-2.5 py-1 text-xs rounded border border-white/10 hover:border-white/20 bg-white/5 text-neutral-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                      {colOrder.map((col) => (
+                        <td
+                          key={col}
+                          className={`px-4 py-3 min-w-0 ${col === 'actions' ? 'text-right whitespace-nowrap' : ''} ${col === 'treatment' || col === 'availability' ? 'whitespace-nowrap' : ''}`}
                         >
-                          {t.common.details}
-                        </button>
-                      </td>
+                          {renderCell(col, req)}
+                        </td>
+                      ))}
                     </tr>
                   );
                 })}
 
-                {filteredRequests.length === 0 && (
+                {sortedRequests.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-neutral-400 text-xs">
+                    <td colSpan={colOrder.length} className="py-12 text-center text-neutral-400 text-xs">
                       {t.requests.emptyRequests}
                     </td>
                   </tr>
@@ -578,8 +857,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
           {/* Mobile request cards — no horizontal scrolling */}
           <div className="md:hidden divide-y divide-white/10">
-            {filteredRequests.map((req) => {
+            {sortedRequests.map((req) => {
               const isSelected = selectedRequest?.id === req.id;
+              const match = matchSubmittedGroup(req.regularGroupId, groupsForRequest(req));
               return (
                 <div
                   key={req.id}
@@ -588,7 +868,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-bold text-white text-sm truncate">{req.studentName}</p>
-                      <p className="text-[11px] text-neutral-400">{req.studentPhone}</p>
+                      <p className="text-[11px] text-neutral-400 font-mono">
+                        <span title={req.id}>#{compactRequestNumber(req.id)}</span>
+                        {' · '}{req.submittedAtRaw || req.submissionDate}
+                      </p>
                     </div>
                     <span className="font-bold text-white px-1.5 py-0.5 rounded bg-white/10 text-[11px] shrink-0">
                       {req.level}
@@ -598,13 +881,24 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     {req.missedLessonTitle}
                     <span className="text-neutral-400"> · {req.missedDate}</span>
                   </p>
+                  <p className="text-xs text-neutral-300 leading-snug">
+                    <span className="text-neutral-500">{t.requests.colGroup} : </span>
+                    {req.regularGroupId || t.requests.groupMissing}
+                    {(match.state === 'ambiguous' || match.state === 'unmatched') && (
+                      <span className="text-amber-300 font-bold"> · ⚠ {t.requests.groupMatchReview}</span>
+                    )}
+                  </p>
+                  {req.scheduledDate && (
+                    <p className="text-xs text-neutral-300 font-mono">
+                      <span className="text-neutral-500 font-sans">{t.requests.colSession} : </span>
+                      {req.scheduledDate}
+                    </p>
+                  )}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {getStatusBadge(req.status)}
+                    {renderTreatmentBadge(req)}
                     {getSourceStatusBadge(req.sourceStatus)}
-                    <span className="text-[11px] text-neutral-400">
-                      {t.availability[req.availabilityStatus] || req.availabilityStatus}
-                    </span>
                   </div>
+                  <div>{renderAvailabilityCell(req)}</div>
                   <button
                     onClick={() => setSelectedRequest(req)}
                     className="w-full py-2 rounded-lg border border-white/10 bg-white/5 text-neutral-100 hover:bg-white/10 text-xs font-bold transition cursor-pointer min-h-[40px]"
@@ -614,7 +908,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 </div>
               );
             })}
-            {filteredRequests.length === 0 && (
+            {sortedRequests.length === 0 && (
               <p className="py-12 text-center text-neutral-400 text-xs">
                 {t.requests.emptyRequests}
               </p>
@@ -622,9 +916,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
         </div>
 
-        {/* Right Side: Detailed Request Inspector Drawer */}
+        {/* Right Side: Detailed Request Inspector Drawer (independent scroll) */}
         {selectedRequest && (
-          <div className="lg:col-span-5 min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-xl border border-white/10 shadow-lg p-5 space-y-5 lg:sticky lg:top-20">
+          <div
+            ref={detailsRef}
+            className="lg:col-span-5 min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-xl border border-white/10 shadow-lg p-5 space-y-5 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-7rem)] lg:overflow-y-auto max-h-[85dvh] overflow-y-auto"
+          >
             {/* Drawer Header */}
             <div className="flex items-start justify-between pb-3 border-b border-white/10">
               <div>
@@ -652,6 +949,31 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 <span className="text-neutral-400">{t.requests.submittedGroup}</span>
                 <span className="font-semibold text-neutral-100 text-right">{selectedRequest.regularGroupId ? `${selectedRequest.regularGroupId} (${selectedRequest.level})` : `${selectedRequest.level} · ${t.requests.groupMissing}`}</span>
               </div>
+              {(() => {
+                const m = matchSubmittedGroup(selectedRequest.regularGroupId, groupsForRequest(selectedRequest));
+                if (m.state === 'exact' || m.state === 'normalized') {
+                  return (
+                    <div className="flex justify-between gap-3">
+                      <span className="text-neutral-400">{t.requests.groupMatchLabel}</span>
+                      <span className="font-bold text-emerald-300 text-right" title={m.candidates[0]}>
+                        ✓ {m.candidates[0]}
+                      </span>
+                    </div>
+                  );
+                }
+                if (m.state === 'ambiguous' || m.state === 'unmatched' || m.state === 'missing') {
+                  return (
+                    <div className="flex justify-between gap-3">
+                      <span className="text-neutral-400">{t.requests.groupMatchLabel}</span>
+                      <span className="font-bold text-amber-300 text-right">
+                        ⚠ {t.requests.groupMatchReview}
+                        {m.state === 'ambiguous' ? ` (${m.candidates.slice(0, 2).join(', ')})` : ''}
+                      </span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
               {selectedRequest.regularSchedule && (
                 <div className="flex justify-between gap-3">
                   <span className="text-neutral-400">{t.requests.regularSchedule}</span>

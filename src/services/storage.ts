@@ -124,6 +124,25 @@ export class AppState {
     setStored('sidebarCollapsed', collapsed);
   }
 
+  /** Requests-table layout preference: column order + widths (no content). */
+  static getRequestsTableLayout(): { order: string[]; widths: Record<string, number> } | null {
+    return getStored<{ order: string[]; widths: Record<string, number> } | null>('requestsTableLayout', null);
+  }
+
+  static saveRequestsTableLayout(layout: { order: string[]; widths: Record<string, number> }): void {
+    setStored('requestsTableLayout', layout);
+  }
+
+  /** Appearance preference: 'dark' default approved design, 'light' optional. */
+  static getTheme(): 'dark' | 'light' {
+    const v = getStored<string>('theme', 'dark');
+    return v === 'light' ? 'light' : 'dark';
+  }
+
+  static setTheme(theme: 'dark' | 'light'): void {
+    setStored('theme', theme);
+  }
+
   static resetAllToDefaults(): void {
     localStorage.removeItem(STORAGE_KEY_PREFIX + 'activeSessionId');
     localStorage.removeItem(STORAGE_KEY_PREFIX + 'schoolSessions');
