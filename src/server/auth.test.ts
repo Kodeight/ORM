@@ -147,3 +147,214 @@ export async function runAuthenticationSecurityTests(): Promise<{
 
   return { passed, failed, logs };
 }
+
+/**
+ * Profile management & admin-gated account creation tests.
+ * DB-free by design: exercises the pure validators, the shared role-gate
+ * predicate, and the pure profile-shape builder (plus validation-first
+ * ordering of updateProfileAsync, which rejects invalid patches before any
+ * store access). Run directly: tsx --eval "import('./src/server/auth.test.ts').then(m => m.runProfileManagementTests().then(r => { console.log(r.logs.join('\n')); ... }))".
+ */
+export async function runProfileManagementTests(): Promise<{
+  passed: number;
+  failed: number;
+  logs: string[];
+}> {
+  const {
+    PROFILE_AVATAR_MAX_LENGTH,
+    buildProfileUpdatePreview,
+    canManageUsers,
+    isEmailConflict,
+    isValidEmailFormat,
+    updateProfileAsync,
+    validateAvatarDataUrl,
+    validateCreateUserInput,
+    validateProfilePatch,
+  } = await import('./auth.ts');
+
+  const logs: string[] = [];
+  let passed = 0;
+  let failed = 0;
+
+  function assert(condition: boolean, testName: string) {
+    if (condition) {
+      passed++;
+      logs.push(`✅ PASS: ${testName}`);
+    } else {
+      failed++;
+      logs.push(`❌ FAIL: ${testName}`);
+    }
+  }
+
+  async function expectCode(fn: () => unknown | Promise<unknown>, code: string, testName: string) {
+    try {
+      await fn();
+      assert(false, `${testName} (expected throw ${code}, nothing thrown)`);
+    } catch (err: any) {
+      assert(String(err?.message) === code, `${testName} (threw ${String(err?.message)})`);
+    }
+  }
+
+  const tinyPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const dataUrlPrefix = 'data:image/png;base64,';
+
+  // TEST 1: Avatar too large rejected (cap: 131072 chars total)
+  const oversized = `${dataUrlPrefix}${'A'.repeat(PROFILE_AVATAR_MAX_LENGTH)}`;
+  assert(
+    PROFILE_AVATAR_MAX_LENGTH === 131072,
+    'Profile Validation: Avatar size cap is exactly 131072 chars total'
+  );
+  await expectCode(
+    () => validateAvatarDataUrl(oversized),
+    'PROFILE_AVATAR_INVALID',
+    'Profile Validation: Rejects avatar data URL exceeding the size cap'
+  );
+  await expectCode(
+    () => updateProfileAsync('offline-test-user', { avatarDataUrl: oversized }),
+    'PROFILE_AVATAR_INVALID',
+    'Profile Validation: updateProfileAsync validates avatar size before any store access'
+  );
+  const atCap = `${dataUrlPrefix}${'A'.repeat(PROFILE_AVATAR_MAX_LENGTH - dataUrlPrefix.length)}`;
+  let atCapOk = true;
+  try {
+    validateAvatarDataUrl(atCap);
+  } catch {
+    atCapOk = false;
+  }
+  assert(atCapOk, 'Profile Validation: Accepts avatar data URL of exactly the cap length');
+
+  // TEST 2: Wrong MIME rejected
+  await expectCode(
+    () => validateAvatarDataUrl('data:image/gif;base64,R0lGODdhAQABAIAAAP///////ywAAAAAAQABAAACAkQBADs='),
+    'PROFILE_AVATAR_INVALID',
+    'Profile Validation: Rejects non-allowlisted avatar MIME type (image/gif)'
+  );
+  await expectCode(
+    () => validateAvatarDataUrl('data:text/plain;base64,aGVsbG8='),
+    'PROFILE_AVATAR_INVALID',
+    'Profile Validation: Rejects non-image data URL (text/plain)'
+  );
+  await expectCode(
+    () => validateAvatarDataUrl('https://example.com/avatar.png'),
+    'PROFILE_AVATAR_INVALID',
+    'Profile Validation: Rejects remote non-data avatar URLs'
+  );
+  let validAvatarOk = true;
+  try {
+    validateAvatarDataUrl(tinyPng);
+  } catch {
+    validAvatarOk = false;
+  }
+  assert(validAvatarOk, 'Profile Validation: Accepts well-formed image/png data URL');
+
+  // TEST 3: Empty name rejected
+  await expectCode(
+    () => validateProfilePatch({ name: '   ' }),
+    'PROFILE_NAME_INVALID',
+    'Profile Validation: Rejects whitespace-only display name'
+  );
+  await expectCode(
+    () => validateProfilePatch({ name: '' }),
+    'PROFILE_NAME_INVALID',
+    'Profile Validation: Rejects empty display name'
+  );
+  await expectCode(
+    () => validateProfilePatch({ name: 'x'.repeat(81) }),
+    'PROFILE_NAME_INVALID',
+    'Profile Validation: Rejects display name over 80 chars'
+  );
+  await expectCode(
+    () => updateProfileAsync('offline-test-user', { name: '' }),
+    'PROFILE_NAME_INVALID',
+    'Profile Validation: updateProfileAsync validates name before any store access'
+  );
+
+  // TEST 4: Duplicate email detected as conflict
+  assert(
+    isEmailConflict({ id: 'usr-1', email: 'taken@example.com' }) === true,
+    'User Creation: Existing record is detected as an email conflict (route returns 409 USER_EXISTS)'
+  );
+  assert(
+    isEmailConflict(null) === false && isEmailConflict(undefined) === false,
+    'User Creation: Absent record is detected as an available email'
+  );
+  await expectCode(
+    () => validateCreateUserInput({ email: 'not-an-email', name: 'Test', password: 'password123' }),
+    'USER_EMAIL_INVALID',
+    'User Creation: Rejects malformed email format'
+  );
+  await expectCode(
+    () => validateCreateUserInput({ email: 'new@example.com', name: 'Test', password: 'short' }),
+    'USER_PASSWORD_WEAK',
+    'User Creation: Rejects passwords under 8 characters'
+  );
+  await expectCode(
+    () => validateCreateUserInput({ email: 'new@example.com', name: '', password: 'password123' }),
+    'MISSING_FIELDS',
+    'User Creation: Rejects missing display name'
+  );
+  let validInputOk = true;
+  try {
+    validateCreateUserInput({ email: 'new@example.com', name: 'Valid Name', password: 'password123' });
+  } catch {
+    validInputOk = false;
+  }
+  assert(validInputOk, 'User Creation: Accepts well-formed new-account input');
+  assert(
+    isValidEmailFormat('user@example.com') && !isValidEmailFormat('no-at-sign'),
+    'User Creation: Email format predicate accepts valid and rejects malformed addresses'
+  );
+
+  // TEST 5: Non-admin creation forbidden (pure gate predicate shared by both servers)
+  assert(
+    canManageUsers('Administrateur') === true,
+    "Role Gate: 'Administrateur' session role may create accounts"
+  );
+  assert(
+    canManageUsers('Enseignant') === false,
+    'Role Gate: Non-admin session role may not create accounts (403 USER_CREATION_FORBIDDEN)'
+  );
+  assert(
+    canManageUsers(undefined) === false &&
+      canManageUsers('') === false &&
+      canManageUsers('administrateur') === false,
+    'Role Gate: Missing, empty, or case-mismatched role may not create accounts'
+  );
+
+  // TEST 6: Valid profile update shapes correctly (pure preview, no DB required)
+  const preview = buildProfileUpdatePreview(
+    { id: 'usr-1', name: 'Old Name', email: 'user@example.com', role: 'Administrateur' },
+    { name: '  New Name  ', avatarDataUrl: tinyPng }
+  );
+  assert(
+    preview.id === 'usr-1' &&
+      preview.name === 'New Name' &&
+      preview.email === 'user@example.com' &&
+      preview.role === 'Administrateur' &&
+      preview.avatarUrl === tinyPng,
+    'Profile Update: Valid patch shapes correctly with trimmed name and avatarUrl'
+  );
+  const nameOnly = buildProfileUpdatePreview(
+    { id: 'usr-2', name: 'Old', email: 'u2@example.com', role: 'Enseignant', avatarUrl: tinyPng },
+    { name: 'New' }
+  );
+  assert(
+    nameOnly.name === 'New' && nameOnly.avatarUrl === tinyPng,
+    'Profile Update: Name-only patch preserves the existing avatarUrl'
+  );
+  const avatarOnly = buildProfileUpdatePreview(
+    { id: 'usr-3', name: 'Same', email: 'u3@example.com', role: 'Enseignant' },
+    { avatarDataUrl: tinyPng }
+  );
+  assert(
+    avatarOnly.name === 'Same' && avatarOnly.avatarUrl === tinyPng,
+    'Profile Update: Avatar-only patch preserves the existing name'
+  );
+  assert(
+    !('password_hash' in preview) && !('salt' in preview),
+    'Profile Update: Shaped user never carries password secrets'
+  );
+
+  return { passed, failed, logs };
+}

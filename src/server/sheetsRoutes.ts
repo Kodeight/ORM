@@ -21,6 +21,7 @@ import {
   testSheetsConnection,
 } from './googleSheets.ts';
 import { getAppDataAsync } from './dataStore.ts';
+import { syncAllSessionsFromSheets } from './sheetsSync.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsRoutes.ts is server-only and must never be loaded in browser bundles.');
@@ -158,6 +159,26 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
 
   router.post('/import-session', requireAuth, handleImportSession);
   router.get('/import-session', requireAuth, handleImportSession);
+
+  /**
+   * POST /api/sheets/sync — manual trigger of the automatic sync pipeline
+   * (same code path as Vercel Cron). Syncs every configured session,
+   * idempotent, decisions preserved. Per-session outcomes reported honestly:
+   * synced | skipped (not configured) | failed (error code, no secrets).
+   */
+  router.post('/sync', requireAuth, async (_req, res) => {
+    try {
+      const summary = await syncAllSessionsFromSheets();
+      res.json({ success: true, ...summary });
+    } catch (err: any) {
+      res.status(500).json({
+        error: 'SYNC_FAILED',
+        message: 'Échec de la synchronisation automatique.',
+        completedAt: new Date().toISOString(),
+        sessions: [],
+      });
+    }
+  });
 
   return router;
 }

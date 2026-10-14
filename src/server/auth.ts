@@ -27,6 +27,7 @@ export interface AuthenticatedUser {
   email: string;
   role: string;
   status?: string;
+  avatarUrl?: string;
 }
 
 export interface UserSession {
@@ -45,6 +46,8 @@ export interface DatabaseUserRecord {
   salt: string | null;
   role: string;
   status: string;
+  avatar_url?: string | null;
+  avatarUrl?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -138,6 +141,10 @@ export async function ensureDatabaseTables(): Promise<void> {
         provisioned_at TEXT NOT NULL
       );
     `);
+
+    // Idempotent profile-management migrations (safe to re-run on every boot).
+    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`).catch(() => {});
+    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`).catch(() => {});
 
     // Synchronize configured administrator hash from store or environment into PostgreSQL
     let seedHash = process.env.ADMIN_PASSWORD_HASH || '';
@@ -306,30 +313,60 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
   if (pgPool) {
     await ensureDatabaseTables();
 
-    // 1. Search users table by email or username
+    // 1. Search users table by email or username (never select password secrets into logs)
     try {
-      const res = await pgPool.query(
-        `SELECT id, username, email, name, password_hash, salt, role, status, created_at, updated_at
-         FROM users
-         WHERE LOWER(email) = $1 OR LOWER(username) = $1
-         LIMIT 1`,
-        [normalized]
-      );
+      try {
+        const res = await pgPool.query(
+          `SELECT id, username, email, name, password_hash, salt, role, status, avatar_url, created_at, updated_at
+           FROM users
+           WHERE LOWER(email) = $1 OR LOWER(username) = $1
+           LIMIT 1`,
+          [normalized]
+        );
 
-      if (res.rows.length > 0) {
-        const r = res.rows[0];
-        return {
-          id: r.id,
-          username: r.username,
-          email: r.email,
-          name: r.name,
-          password_hash: r.password_hash,
-          salt: r.salt,
-          role: r.role || DEFAULT_ADMIN_ROLE,
-          status: r.status || 'active',
-          created_at: r.created_at,
-          updated_at: r.updated_at,
-        };
+        if (res.rows.length > 0) {
+          const r = res.rows[0];
+          return {
+            id: r.id,
+            username: r.username,
+            email: r.email,
+            name: r.name,
+            password_hash: r.password_hash,
+            salt: r.salt,
+            role: r.role || DEFAULT_ADMIN_ROLE,
+            status: r.status || 'active',
+            avatar_url: r.avatar_url ?? null,
+            avatarUrl: r.avatar_url ?? undefined,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+          };
+        }
+      } catch (queryErr: any) {
+        // Databases created before the avatar_url migration: retry without the column.
+        if (!/avatar_url/i.test(String(queryErr?.message || ''))) throw queryErr;
+        const res = await pgPool.query(
+          `SELECT id, username, email, name, password_hash, salt, role, status, created_at, updated_at
+           FROM users
+           WHERE LOWER(email) = $1 OR LOWER(username) = $1
+           LIMIT 1`,
+          [normalized]
+        );
+
+        if (res.rows.length > 0) {
+          const r = res.rows[0];
+          return {
+            id: r.id,
+            username: r.username,
+            email: r.email,
+            name: r.name,
+            password_hash: r.password_hash,
+            salt: r.salt,
+            role: r.role || DEFAULT_ADMIN_ROLE,
+            status: r.status || 'active',
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+          };
+        }
       }
     } catch (err) {
       console.error('[auth] Error querying users table:', err);
@@ -630,7 +667,22 @@ export function provisionAdministrator(password: string): { success: boolean; me
 export async function listUsersAsync(): Promise<AuthenticatedUser[]> {
   if (pgPool) {
     await ensureDatabaseTables();
+    // Password secrets are never selected here: password_hash/salt stay out of listings.
     try {
+      const res = await pgPool.query(
+        `SELECT id, name, email, role, status, avatar_url FROM users ORDER BY created_at DESC`
+      );
+      return res.rows.map(r => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        role: r.role,
+        status: r.status,
+        avatarUrl: r.avatar_url ?? undefined,
+      }));
+    } catch {}
+    try {
+      // Fallback for databases created before the avatar_url migration.
       const res = await pgPool.query(
         `SELECT id, name, email, role, status FROM users ORDER BY created_at DESC`
       );
@@ -716,6 +768,7 @@ export async function verifyCredentialsAsync(
       email: userRecord.email,
       role: userRecord.role || DEFAULT_ADMIN_ROLE,
       status: userRecord.status,
+      avatarUrl: userRecord.avatarUrl ?? undefined,
     },
   };
 }
@@ -877,4 +930,183 @@ export function invalidateSession(token: string | undefined): boolean {
   }
 
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Profile management & admin-gated account creation helpers (additive)
+// ---------------------------------------------------------------------------
+
+/** Maximum total length (chars) accepted for an avatar data URL (~96KB binary). */
+export const PROFILE_AVATAR_MAX_LENGTH = 131072;
+
+/** Maximum length (chars) accepted for a display name. */
+export const PROFILE_NAME_MAX_LENGTH = 80;
+
+/** MIME types accepted for avatar data URLs. */
+export const PROFILE_AVATAR_ALLOWED_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+
+const PROFILE_AVATAR_DATA_URL_PATTERN = /^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/;
+
+const EMAIL_FORMAT_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Pure role gate: only the 'Administrateur' role may create user accounts.
+ * Shared by the Express API (api/index.ts) and the Vercel route (api/users/route.ts)
+ * so both servers enforce the identical rule.
+ */
+export function canManageUsers(role?: string | null): boolean {
+  return role === DEFAULT_ADMIN_ROLE;
+}
+
+/** Pure email-format check shared by account-creation validation. */
+export function isValidEmailFormat(email: string): boolean {
+  return typeof email === 'string' && EMAIL_FORMAT_PATTERN.test(email.trim());
+}
+
+/**
+ * Pure predicate for the duplicate-email conflict check.
+ * Route handlers pre-check via findUserByLoginAsync(email) and return
+ * 409 USER_EXISTS when this returns true (createUserAsync upserts on
+ * conflict, so the pre-check is what surfaces the conflict instead of
+ * silently overwriting the existing account).
+ */
+export function isEmailConflict(existingUser: unknown): boolean {
+  return existingUser !== null && existingUser !== undefined;
+}
+
+/** Validates a display name; throws Error('PROFILE_NAME_INVALID') when invalid. */
+export function validateProfileName(name: unknown): void {
+  if (typeof name !== 'string' || name.trim().length === 0 || name.trim().length > PROFILE_NAME_MAX_LENGTH) {
+    throw new Error('PROFILE_NAME_INVALID');
+  }
+}
+
+/** Validates an avatar data URL; throws Error('PROFILE_AVATAR_INVALID') when invalid. */
+export function validateAvatarDataUrl(avatarDataUrl: unknown): void {
+  if (typeof avatarDataUrl !== 'string' || avatarDataUrl.length > PROFILE_AVATAR_MAX_LENGTH) {
+    throw new Error('PROFILE_AVATAR_INVALID');
+  }
+  if (!PROFILE_AVATAR_DATA_URL_PATTERN.test(avatarDataUrl)) {
+    throw new Error('PROFILE_AVATAR_INVALID');
+  }
+}
+
+/** Validates a profile patch (name and/or avatar); throws PROFILE_* codes. */
+export function validateProfilePatch(patch: { name?: unknown; avatarDataUrl?: unknown }): void {
+  if (patch?.name !== undefined) validateProfileName(patch.name);
+  if (patch?.avatarDataUrl !== undefined) validateAvatarDataUrl(patch.avatarDataUrl);
+}
+
+/**
+ * Validates new-account input; throws MISSING_FIELDS, USER_EMAIL_INVALID,
+ * PROFILE_NAME_INVALID or USER_PASSWORD_WEAK. Duplicate-email detection is
+ * handled by callers via findUserByLoginAsync + isEmailConflict.
+ */
+export function validateCreateUserInput(input: { email?: unknown; name?: unknown; password?: unknown }): void {
+  const { email, name, password } = input || {};
+  if (typeof email !== 'string' || !email.trim() || typeof name !== 'string' || !name.trim() || typeof password !== 'string' || !password) {
+    throw new Error('MISSING_FIELDS');
+  }
+  if (!isValidEmailFormat(email)) {
+    throw new Error('USER_EMAIL_INVALID');
+  }
+  validateProfileName(name);
+  if (password.length < 8) {
+    throw new Error('USER_PASSWORD_WEAK');
+  }
+}
+
+/**
+ * Pure shape builder: validates a profile patch and returns the updated
+ * AuthenticatedUser shape without touching the database. Used by
+ * updateProfileAsync after the DB write and directly by unit tests.
+ * Never includes password secrets.
+ */
+export function buildProfileUpdatePreview(
+  currentUser: AuthenticatedUser,
+  patch: { name?: string; avatarDataUrl?: string }
+): AuthenticatedUser {
+  validateProfilePatch(patch);
+  const nextName = patch.name !== undefined ? patch.name.trim() : currentUser.name;
+  const nextAvatarUrl = patch.avatarDataUrl !== undefined ? patch.avatarDataUrl : currentUser.avatarUrl;
+  const preview: AuthenticatedUser = {
+    id: currentUser.id,
+    name: nextName,
+    email: currentUser.email,
+    role: currentUser.role,
+  };
+  if (currentUser.status !== undefined) preview.status = currentUser.status;
+  if (nextAvatarUrl !== undefined) preview.avatarUrl = nextAvatarUrl;
+  return preview;
+}
+
+/**
+ * Updates the caller's own profile (display name and/or avatar).
+ * Self-only: only the row matching callerUserId is ever updated; callers
+ * must pass the session user id (route handlers never accept a target id).
+ * Validation runs before any store access, so invalid patches are rejected
+ * even when the database is unreachable.
+ * Throws PROFILE_NAME_INVALID / PROFILE_AVATAR_INVALID on validation
+ * failure, PROFILE_NOTHING_TO_UPDATE when the patch is empty,
+ * PROFILE_NOT_FOUND when the user row is missing.
+ */
+export async function updateProfileAsync(
+  callerUserId: string,
+  patch: { name?: string; avatarDataUrl?: string }
+): Promise<AuthenticatedUser> {
+  validateProfilePatch(patch);
+  if (!callerUserId || typeof callerUserId !== 'string' || !callerUserId.trim()) {
+    throw new Error('PROFILE_NOT_AUTHENTICATED');
+  }
+  if (patch?.name === undefined && patch?.avatarDataUrl === undefined) {
+    throw new Error('PROFILE_NOTHING_TO_UPDATE');
+  }
+  if (!pgPool) {
+    throw new Error('PROFILE_STORE_UNAVAILABLE');
+  }
+  await ensureDatabaseTables();
+
+  let row: any = null;
+  try {
+    const res = await pgPool.query(
+      `SELECT id, name, email, role, status, avatar_url FROM users WHERE id = $1 LIMIT 1`,
+      [callerUserId]
+    );
+    row = res.rows[0] || null;
+  } catch (err: any) {
+    if (!/avatar_url/i.test(String(err?.message || ''))) throw err;
+    const res = await pgPool.query(
+      `SELECT id, name, email, role, status FROM users WHERE id = $1 LIMIT 1`,
+      [callerUserId]
+    );
+    row = res.rows[0] || null;
+  }
+  if (!row) {
+    throw new Error('PROFILE_NOT_FOUND');
+  }
+
+  const currentUser: AuthenticatedUser = {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role || DEFAULT_ADMIN_ROLE,
+    status: row.status,
+    avatarUrl: row.avatar_url ?? undefined,
+  };
+  const preview = buildProfileUpdatePreview(currentUser, patch);
+
+  const now = new Date().toISOString();
+  if (patch.avatarDataUrl !== undefined) {
+    await pgPool.query(
+      `UPDATE users SET name = $1, avatar_url = $2, updated_at = $3 WHERE id = $4`,
+      [preview.name, preview.avatarUrl || null, now, callerUserId]
+    );
+  } else {
+    await pgPool.query(
+      `UPDATE users SET name = $1, updated_at = $2 WHERE id = $3`,
+      [preview.name, now, callerUserId]
+    );
+  }
+  // Never log secrets or avatar payloads here.
+  return preview;
 }

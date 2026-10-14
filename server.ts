@@ -6,6 +6,7 @@ import cookieParser from 'cookie-parser';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
+  canManageUsers,
   createSession,
   createUserAsync,
   invalidateSession,
@@ -14,6 +15,7 @@ import {
   listUsersAsync,
   provisionAdministrator,
   provisionAdministratorAsync,
+  updateProfileAsync,
   validateSession,
   verifyCredentialsAsync,
   checkRateLimit,
@@ -245,6 +247,9 @@ app.get('/api/users', requireAuth, async (req, res) => {
  */
 app.post('/api/users', requireAuth, async (req, res) => {
   try {
+    if (!canManageUsers((req as any).user?.role)) {
+      return res.status(403).json({ error: 'USER_CREATION_FORBIDDEN', message: 'Seul un administrateur peut créer des comptes.' });
+    }
     const { email, name, password, username, role } = req.body;
     if (!email || !password || !name) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'Nom, e-mail et mot de passe requis.' });
@@ -253,6 +258,17 @@ app.post('/api/users', requireAuth, async (req, res) => {
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: 'USER_CREATION_FAILED', message: err.message });
+  }
+});
+
+app.patch('/api/profile', requireAuth, async (req, res) => {
+  try {
+    const updated = await updateProfileAsync((req as any).user?.id, req.body || {});
+    res.json({ success: true, user: updated });
+  } catch (err: any) {
+    const code = String(err.message || 'PROFILE_UPDATE_FAILED');
+    const status = code === 'PROFILE_NOT_FOUND' ? 404 : 400;
+    res.status(status).json({ error: code, message: err.message });
   }
 });
 

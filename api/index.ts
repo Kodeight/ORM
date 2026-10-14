@@ -3,6 +3,7 @@ import cookieParser from 'cookie-parser';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
+  canManageUsers,
   createSession,
   createUserAsync,
   invalidateSession,
@@ -11,6 +12,7 @@ import {
   listUsersAsync,
   provisionAdministrator,
   provisionAdministratorAsync,
+  updateProfileAsync,
   validateSession,
   verifyCredentialsAsync,
   checkRateLimit,
@@ -171,6 +173,9 @@ app.get('/api/users', requireAuth, async (req, res) => {
 
 app.post('/api/users', requireAuth, async (req, res) => {
   try {
+    if (!canManageUsers((req as any).user?.role)) {
+      return res.status(403).json({ error: 'USER_CREATION_FORBIDDEN', message: 'Seul un administrateur peut créer des comptes.' });
+    }
     const { email, name, password, username, role } = req.body;
     if (!email || !password || !name) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'Nom, e-mail et mot de passe requis.' });
@@ -179,6 +184,17 @@ app.post('/api/users', requireAuth, async (req, res) => {
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: 'USER_CREATION_FAILED', message: err.message });
+  }
+});
+
+app.patch('/api/profile', requireAuth, async (req, res) => {
+  try {
+    const updated = await updateProfileAsync((req as any).user?.id, req.body || {});
+    res.json({ success: true, user: updated });
+  } catch (err: any) {
+    const code = String(err.message || 'PROFILE_UPDATE_FAILED');
+    const status = code === 'PROFILE_NOT_FOUND' ? 404 : 400;
+    res.status(status).json({ error: code, message: err.message });
   }
 });
 
@@ -239,9 +255,45 @@ app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
   }
 });
 
-// Sheets routes (shared router: status, test, worksheets, import resolve
-// the same session configuration — one source of truth)
+// Sheets routes (shared router: status, test, worksheets, import, sync
+// resolve the same session configuration — one source of truth)
 app.use('/api/sheets', createSheetsRouter(requireAuth));
+
+/**
+ * GET /api/cron/sheets-sync — Vercel Cron trigger for automatic
+ * synchronization. Runs without any browser open; synced records appear in
+ * the UI via the existing 30s client polling (no refresh needed).
+ * Auth: Vercel Cron `Authorization: Bearer $CRON_SECRET`. Without a
+ * configured CRON_SECRET the endpoint reports unconfigured (503), never
+ * runs open.
+ */
+app.get('/api/cron/sheets-sync', async (req, res) => {
+  const configured = (process.env.CRON_SECRET || '').trim();
+  if (!configured) {
+    return res.status(503).json({
+      error: 'SYNC_NOT_CONFIGURED',
+      message: 'Automatic sync is not configured (CRON_SECRET missing).',
+      completedAt: new Date().toISOString(),
+      sessions: [],
+    });
+  }
+  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  if (token !== configured) {
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Invalid cron token.' });
+  }
+  try {
+    const { syncAllSessionsFromSheets } = await import('../src/server/sheetsSync.ts');
+    const summary = await syncAllSessionsFromSheets();
+    res.json({ success: true, ...summary });
+  } catch {
+    res.status(500).json({
+      error: 'SYNC_FAILED',
+      message: 'Automatic synchronization failed.',
+      completedAt: new Date().toISOString(),
+      sessions: [],
+    });
+  }
+});
 
 // Gemini AI intelligence (server-side only, authenticated)
 app.use('/api/ai', createAIRouter(requireAuth));

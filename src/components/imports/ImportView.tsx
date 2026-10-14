@@ -20,9 +20,8 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { parseCSVLine } from '../../services/timetableParser';
 import { getAuthHeaders } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
-import { mapSheetRowsToPreview } from '../../services/sheetsPreview';
+import { mapSheetRowsToPreview, buildHeaderMap, resolvePreviewRow, previewRowToRequest } from '../../services/sheetsPreview';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
-import { normalizeDateToISO } from '../../services/dashboardStats';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ImportViewProps {
@@ -85,6 +84,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     flaggedExceptions: number;
     sourceSheetTitle: string | null;
     sourceHeaders: string[];
+    headersUnrecognized?: string[];
     rows: (ImportPreviewRow & {
       horodateur?: string;
       importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED';
@@ -295,9 +295,14 @@ export const ImportView: React.FC<ImportViewProps> = ({
         return;
       }
 
+      // Field mapping is by header name: prefer server-provided headers when
+      // present, otherwise resolve from the physical header row (row 1).
+      const serverHeaders: string[] | undefined =
+        data.source && Array.isArray(data.source.headers) ? data.source.headers : undefined;
       const report = mapSheetRowsToPreview(
         apiRows,
-        activeSession ? activeSession.shortCode : 'SEPT-26'
+        activeSession ? activeSession.shortCode : 'SEPT-26',
+        serverHeaders ?? headerValues
       );
       const { rows: previewRows } = report;
       const newCount = report.newCount;
@@ -313,6 +318,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         flaggedExceptions,
         sourceSheetTitle: sourceTitle,
         sourceHeaders: headerValues,
+        headersUnrecognized: report.headersUnrecognized,
         rows: previewRows,
       });
 
@@ -344,36 +350,26 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
       const knownIds = new Set(existingRequestIds);
       const shortCode = activeSession?.shortCode || 'SESS';
+      // Same header-alias logic as the Sheets path: resolve the CSV header
+      // line by name, never by fixed position.
+      const csvHeaders = parseCSVLine(lines[0]);
+      const { map: csvHeaderMap, unrecognized: csvUnrecognized } = buildHeaderMap(csvHeaders);
       const rowsData = lines.slice(1).map((line, idx) => {
         const cols = parseCSVLine(line);
         const rowNumber = idx + 2;
-        const horodateur = cols[0] || '';
-        const studentName = cols[1] || 'Inconnu';
-        const level = cols[3] || 'A1.1';
-        const missed = cols[5] || cols[4] || '';
-        const phone = cols[6] || cols[2] || '';
-
-        const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
-        const validationErrors = isValid ? [] : ['Données incomplètes (nom ou niveau manquant)'];
+        const base = resolvePreviewRow(cols, csvHeaderMap, rowNumber, shortCode, {
+          isTreated: false,
+          sourceStatus: 'untreated',
+          missedLessonFallback: 'Séance ratée',
+        });
         // Stable ID identical to the commit path: known IDs preview as
         // duplicates honestly instead of inflating the "new" count.
         const stableId = `REQ-${activeSession?.shortCode || 'SESS'}-${rowNumber.toString().padStart(4, '0')}`;
-        const isDuplicate = isValid && knownIds.has(stableId);
+        const isDuplicate = base.isValid && knownIds.has(stableId);
 
         return {
-          rowNumber,
-          studentName,
-          level,
-          missedDate: missed.slice(0, 10) || new Date().toISOString().split('T')[0],
-          missedLesson: missed || 'Séance ratée',
-          phone: phone || '—',
-          schoolSession: shortCode,
-          isValid,
-          validationErrors,
-          isTreated: false,
-          sourceStatus: 'untreated' as const,
-          horodateur,
-          importCategory: !isValid ? ('REJECTED' as const) : isDuplicate ? ('EXISTING' as const) : ('NEW' as const),
+          ...base,
+          importCategory: !base.isValid ? ('REJECTED' as const) : isDuplicate ? ('EXISTING' as const) : ('NEW' as const),
         };
       });
 
@@ -388,7 +384,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
         updatedCount: 0,
         flaggedExceptions,
         sourceSheetTitle: null,
-        sourceHeaders: [],
+        sourceHeaders: csvHeaders,
+        headersUnrecognized: csvUnrecognized,
         rows: rowsData,
       });
 
@@ -407,55 +404,14 @@ export const ImportView: React.FC<ImportViewProps> = ({
     if (!importReport) return;
     const validRows = importReport.rows.filter((r) => r.isValid);
 
-    const newRequests: MakeUpRequest[] = validRows.map((r) => {
-      let mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
-      if (r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day') {
-        mappedStatus = 'APPROVED';
-      } else if (r.sourceStatus === 'rejected') {
-        mappedStatus = 'CANCELLED';
-      }
-
-      const stableId = `REQ-${activeSession?.shortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
-
-      return {
-        id: stableId,
-        schoolSessionId: activeSession ? activeSession.id : 'sess-sept-2026',
-        studentId: `stu-imp-${r.rowNumber}`,
-        studentName: r.studentName,
-        studentPhone: r.phone,
-        level: r.level,
-        // The Google Form does not supply group, schedule, or teacher.
-        // These stay empty until verified against Planning — never invented.
-        regularGroupId: '',
-        regularSchedule: '',
-        regularTeacherId: '',
-        regularTeacherName: '',
-        missedLessonNumber: 0,
-        missedLessonTitle: r.missedLesson,
-        missedDate: r.missedDate,
-        // The sheet pipeline maps no absence-reason column. The reason stays
-        // empty (shown as "Motif non indiqué") — never a technical label.
-        reason: '',
-        submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || new Date().toISOString().split('T')[0],
-        // Full original Horodateur, preserved verbatim and separate from
-        // the normalized submission date used by the scheduling engine.
-        submittedAtRaw: r.horodateur || '',
-        status: mappedStatus,
-        priority: 'NORMAL',
-        availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
-        zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
-        sourceStatus: r.sourceStatus,
-        auditLog: [
-          {
-            id: 'aud-' + Date.now() + '-' + r.rowNumber,
-            timestamp: new Date().toLocaleString(),
-            action: 'SHEETS_IMPORT',
-            performedBy: 'Pipeline ODAK',
-            details: `${selectedSheetTab} (Ligne #${r.rowNumber}, Horodateur: ${r.horodateur || 'N/A'})`,
-          },
-        ],
-      };
-    });
+    // Shared builder (also used by automatic server sync): identical records.
+    const ctx = {
+      sessionId: activeSession ? activeSession.id : 'sess-sept-2026',
+      sessionShortCode: activeSession?.shortCode || 'SESS',
+      performedBy: 'Pipeline ODAK',
+      tabLabel: selectedSheetTab,
+    };
+    const newRequests: MakeUpRequest[] = validRows.map((r) => previewRowToRequest(r, ctx));
 
     onImportRequests(newRequests);
     setHasCommitted(true);

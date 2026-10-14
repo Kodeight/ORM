@@ -292,27 +292,6 @@ export default function App() {
     showToast(`${updated.id} mise à jour avec succès.`);
   };
 
-  // Authorized manual creation: internal record only (never Google Forms).
-  // Guard against double-submit: an existing ID is never duplicated.
-  const handleAddRequest = (created: MakeUpRequest) => {
-    if (requests.some((r) => r.id === created.id)) {
-      showToast('Demande déjà enregistrée : doublon ignoré.', 'info');
-      return;
-    }
-    const nextRequests = [created, ...requests];
-    setRequests(nextRequests);
-    setCurrentSection('requests');
-    syncToServer({ requests: nextRequests }).then(async (ok) => {
-      if (!ok) {
-        setRequests(requests);
-        showToast('Échec de la création : aucune donnée enregistrée.', 'error');
-        return;
-      }
-      await loadPersistedData();
-      showToast('Demande créée avec succès.');
-    });
-  };
-
   const handleResolveException = (exceptionId: string, resolutionAction: string) => {
     const nextExceptions = exceptions.map((e) => {
       if (e.id === exceptionId) {
@@ -439,7 +418,7 @@ export default function App() {
       }
       await loadPersistedData();
       const parts = [`${freshCount} nouvelle(s)`];
-      if (conflictCount > 0) parts.push(`${conflictCount} conflit(s) de couleur à vérifier`);
+      if (conflictCount > 0) parts.push(`${conflictCount} conflit(s) source à vérifier`);
       showToast(`Import : ${parts.join(', ')}.`);
     });
     setCurrentSection('requests');
@@ -584,9 +563,7 @@ export default function App() {
                 schedulingConfig={schedulingConfig}
                 initialFilter={requestsInitialFilter}
                 onUpdateRequest={handleUpdateRequest}
-                onCreateRequest={handleAddRequest}
                 onNavigateToImports={() => setCurrentSection('imports')}
-                validSessionIds={schoolSessions.map((s) => s.id)}
               />
             )}
 

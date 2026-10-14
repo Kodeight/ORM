@@ -219,6 +219,8 @@ export interface MakeUpRequest {
   studentName: string;
   studentPhone: string;
   studentTelegram?: string;
+  /** Form-submitted student email, verbatim ('' when the source has no email column). */
+  studentEmail?: string;
   level: string;
   regularGroupId: string;
   regularSchedule: string;
@@ -318,6 +320,18 @@ export interface ImportPreviewRow {
   validationErrors: string[];
   isTreated: boolean;
   sourceStatus?: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
+  /** Form-submitted email, verbatim ('' when unmapped). */
+  studentEmail?: string;
+  /** Form-submitted group label, verbatim — never normalized ('' when unmapped). */
+  submittedGroup?: string;
+  /** Form-submitted absence reason, verbatim ('' when unmapped). */
+  reason?: string;
+  /** Raw source cell values for this row, untrimmed. */
+  rawValues?: string[];
+  /** True when any field fell back to the legacy positional index. */
+  usedPositionalFallback?: boolean;
+  /** Resolved header alias → column index map used for this row. */
+  headerMap?: Record<string, number>;
 }
 
 // ---------------------------------------------------------------------------

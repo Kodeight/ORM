@@ -71,5 +71,143 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
   // Session short code scoping.
   check('Session short code applied', far.rows[0]?.schoolSession === 'SEPT-26');
 
+  // Unknown header cells are reported, never silently ignored.
+  check(
+    'Unrecognized headers reported (X)',
+    Array.isArray((far as unknown as { headersUnrecognized: string[] }).headersUnrecognized) &&
+      (far as unknown as { headersUnrecognized: string[] }).headersUnrecognized.includes('X')
+  );
+
+  // (A) Mixed column orders resolve by header name: 7 genuinely-new rows.
+  const mixedHeader = {
+    rowNumber: 1,
+    values: ['Niveau', 'Email', 'Nom', 'Groupe', 'Horodateur', 'Motif', 'Cours manqué', 'Téléphone'],
+    isTreated: false,
+  };
+  const mixedNames = ['Amina', 'Bilal', 'Chloe', 'Dounia', 'Elias', 'Farah', 'Ghani'];
+  const mixed = mapSheetRowsToPreview(
+    [
+      mixedHeader,
+      ...mixedNames.map((n, i) => ({
+        rowNumber: i + 2,
+        values: [
+          `A1.${i}`,
+          `${n.toLowerCase()}@exemple.com`,
+          n,
+          `GRP A${i} SOIR`,
+          `2026-10-0${i + 1} 10:00`,
+          `Motif ${i}`,
+          `2026-10-1${i} Lecon ${i}`,
+          `0555000${i}`,
+        ],
+        isTreated: false,
+      })),
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Header-alias mapping: 7 genuinely-new rows across mixed column order',
+    mixed.totalRead === 7 &&
+      mixed.newCount === 7 &&
+      mixed.rows.every((r) => r.importCategory === 'NEW' && r.isValid)
+  );
+  check(
+    'Header-alias mapping: identities/fields exact for first row',
+    mixed.rows[0]?.rowNumber === 2 &&
+      mixed.rows[0]?.studentName === 'Amina' &&
+      mixed.rows[0]?.level === 'A1.0' &&
+      mixed.rows[0]?.studentEmail === 'amina@exemple.com' &&
+      mixed.rows[0]?.submittedGroup === 'GRP A0 SOIR' &&
+      mixed.rows[0]?.reason === 'Motif 0' &&
+      mixed.rows[0]?.phone === '05550000' &&
+      mixed.rows[0]?.horodateur === '2026-10-01 10:00' &&
+      mixed.rows[0]?.missedLesson === '2026-10-10 Lecon 0' &&
+      mixed.rows[0]?.usedPositionalFallback === false
+  );
+
+  // (B) Group label preserved verbatim, never normalized.
+  const grp = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Nom', 'Niveau', 'Groupe'], isTreated: false },
+      { rowNumber: 2, values: ['Sara', 'A2.1', 'GRP A2 SOIR'], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Group GRP A2 SOIR preserved verbatim (never normalized)',
+    grp.rows[0]?.submittedGroup === 'GRP A2 SOIR' && grp.rows[0]?.importCategory === 'NEW'
+  );
+
+  // (C) Email preserved verbatim; empty email stays ''.
+  const mail = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Nom', 'Niveau', 'Email'], isTreated: false },
+      { rowNumber: 2, values: ['Lina', 'B1.1', 'Lina.Benali@Exemple.COM'], isTreated: false },
+      { rowNumber: 3, values: ['Omar', 'B1.1', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Email preserved verbatim, empty email stays empty',
+    mail.rows[0]?.studentEmail === 'Lina.Benali@Exemple.COM' &&
+      mail.rows[1]?.studentEmail === '' &&
+      mail.newCount === 2
+  );
+
+  // (D) Positional fallback flagged when headers are absent.
+  const fb = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: [], isTreated: false },
+      {
+        rowNumber: 2,
+        values: ['2026-10-01', 'Yasmine', '0555', 'A2.2', '', '2026-10-06 L4', ''],
+        isTreated: false,
+      },
+    ],
+    'SEPT-26',
+    []
+  );
+  check(
+    'Positional fallback flagged when headers absent',
+    fb.rows[0]?.usedPositionalFallback === true &&
+      fb.rows[0]?.studentName === 'Yasmine' &&
+      fb.rows[0]?.level === 'A2.2' &&
+      fb.rows[0]?.importCategory === 'NEW'
+  );
+
+  // (E) Malformed row (missing name) REJECTED with a named reason; valid rows pass.
+  const mix = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Nom', 'Niveau', 'Cours manqué'], isTreated: false },
+      { rowNumber: 2, values: ['Valid Name', 'A1.1', '2026-10-06 L1'], isTreated: false },
+      { rowNumber: 3, values: ['', 'A1.1', '2026-10-06 L1'], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Malformed row REJECTED with named reason while valid rows pass',
+    mix.rows[0]?.importCategory === 'NEW' &&
+      mix.rows[1]?.rowNumber === 3 &&
+      mix.rows[1]?.importCategory === 'REJECTED' &&
+      mix.rows[1]?.validationErrors.some((e) => /nom/i.test(e)) &&
+      mix.flaggedExceptions === 1 &&
+      mix.newCount === 1
+  );
+
+  // (F) Retrieval independent of cell colors/statuses: all rows returned.
+  const colors = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Nom', 'Niveau'], isTreated: false },
+      { rowNumber: 10, values: ['A', 'A1.1'], isTreated: false, sourceStatus: 'planned_today' as const },
+      { rowNumber: 11, values: ['B', 'A1.1'], isTreated: true, sourceStatus: 'rejected' as const },
+      { rowNumber: 12, values: ['C', 'A1.1'], isTreated: false, sourceStatus: 'needs_review' as const },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Retrieval independent of cell colors/statuses (all rows returned)',
+    colors.totalRead === 3 && colors.rows.map((r) => r.rowNumber).join(',') === '10,11,12'
+  );
+
   return { passed, failed, logs };
 }

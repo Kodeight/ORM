@@ -320,4 +320,99 @@ export class ApiClient {
     const json = await res.json();
     return json.data;
   }
+
+  /**
+   * List registered users (authenticated directory, avatarUrl included, never password secrets).
+   */
+  static async listUsers(): Promise<AuthenticatedUser[]> {
+    const res = await fetch('/api/users', {
+      headers: getAuthHeaders(),
+      credentials: 'include',
+    });
+
+    if (res.status === 401) {
+      const err = new Error('UNAUTHORIZED');
+      (err as any).code = 'UNAUTHORIZED';
+      (err as any).status = 401;
+      throw err;
+    }
+
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || !Array.isArray((json as any).users)) {
+      const err = new Error((json as any)?.error || 'USERS_LOAD_FAILED');
+      (err as any).code = (json as any)?.error || 'USERS_LOAD_FAILED';
+      (err as any).status = res.status;
+      throw err;
+    }
+    return (json as any).users as AuthenticatedUser[];
+  }
+
+  /**
+   * Create a new user account (Administrateur role required server-side;
+   * 403 USER_CREATION_FORBIDDEN and 409 USER_EXISTS surface as error codes).
+   */
+  static async createUser(input: {
+    email: string;
+    name: string;
+    password: string;
+    username?: string;
+    role?: string;
+  }): Promise<{ success: boolean; user: AuthenticatedUser; message?: string }> {
+    const res = await fetch('/api/users', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(input),
+    });
+
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      const code =
+        (json as any)?.error ||
+        (res.status === 403
+          ? 'USER_CREATION_FORBIDDEN'
+          : res.status === 409
+            ? 'USER_EXISTS'
+            : 'USER_CREATION_FAILED');
+      const err = new Error(code);
+      (err as any).code = code;
+      (err as any).status = res.status;
+      (err as any).serverMessage = (json as any)?.message;
+      throw err;
+    }
+    return json;
+  }
+
+  /**
+   * Update the current session user's own profile (name and/or avatar data URL).
+   */
+  static async updateProfile(patch: {
+    name?: string;
+    avatarDataUrl?: string;
+  }): Promise<{ success: boolean; user: AuthenticatedUser }> {
+    const res = await fetch('/api/profile', {
+      method: 'PATCH',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(patch),
+    });
+
+    if (res.status === 401) {
+      const err = new Error('UNAUTHORIZED');
+      (err as any).code = 'UNAUTHORIZED';
+      (err as any).status = 401;
+      throw err;
+    }
+
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      const code = (json as any)?.error || 'PROFILE_UPDATE_FAILED';
+      const err = new Error(code);
+      (err as any).code = code;
+      (err as any).status = res.status;
+      (err as any).serverMessage = (json as any)?.message;
+      throw err;
+    }
+    return json;
+  }
 }

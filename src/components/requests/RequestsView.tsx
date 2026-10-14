@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   Search,
-  Plus,
   Sparkles,
   Video,
   X,
@@ -20,7 +19,6 @@ import {
   ZoomLinkStatus,
 } from '../../types';
 import { SlotRecommendationModal } from './SlotRecommendationModal';
-import { CreateRequestModal } from './CreateRequestModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
@@ -35,9 +33,7 @@ interface RequestsViewProps {
   activeSession: SchoolSession | undefined;
   schedulingConfig: SchedulingRuleConfig;
   onUpdateRequest: (updated: MakeUpRequest) => void;
-  onCreateRequest: (created: MakeUpRequest) => void;
   onNavigateToImports?: () => void;
-  validSessionIds: string[];
   initialFilter?: string;
 }
 
@@ -48,9 +44,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   activeSession,
   schedulingConfig,
   onUpdateRequest,
-  onCreateRequest,
   onNavigateToImports,
-  validSessionIds,
   initialFilter,
 }) => {
   const { t } = useLanguage();
@@ -68,7 +62,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [isRecommendationModalOpen, setIsRecommendationModalOpen] = useState(false);
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
 
   // AI analysis state (per selected request — no auto-fetch on render)
   const [aiLoading, setAiLoading] = useState(false);
@@ -477,19 +470,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
         </div>
 
-        {/* Create actions */}
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-          <button
-            onClick={() => setIsCreateOpen(true)}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t.requests.newRequestBtn}</span>
-          </button>
+        {/* Bulk create entry */}
+        <div className="sm:flex sm:items-center">
           {onNavigateToImports && (
             <button
               onClick={onNavigateToImports}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-95 border border-white/10 text-neutral-100 text-xs font-bold transition cursor-pointer min-h-[40px]"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-95 border border-white/10 text-neutral-100 text-xs font-bold transition cursor-pointer min-h-[40px]"
             >
               <FileSpreadsheet className="w-4 h-4 text-red-400" />
               <span>{t.requests.bulkCreateBtn}</span>
@@ -965,15 +951,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       )}
 
       {/* Manual Create Modal Component */}
-      {isCreateOpen && (
-        <CreateRequestModal
-          requests={requests}
-          activeSession={activeSession}
-          validSessionIds={validSessionIds}
-          onClose={() => setIsCreateOpen(false)}
-          onCreate={onCreateRequest}
-        />
-      )}
     </PageContainer>
   );
 };

@@ -3,8 +3,17 @@
  * Pure mapping from fetched Google Sheets rows to import-preview rows.
  * Client-safe (no secrets, no network). Physical source-row numbers pass
  * through untouched: filtering or normalization must never renumber records.
+ *
+ * Fields resolve by HEADER NAME (French + English aliases, case/accent/
+ * whitespace-insensitive). The legacy fixed column positions are used ONLY
+ * as a fallback when the matching alias is absent from the header, and any
+ * row that used the fallback is flagged via `usedPositionalFallback`.
+ * Unmapped optional fields stay '' — values are never invented. Submitted
+ * strings are preserved verbatim (trimmed of surrounding whitespace only;
+ * no case changes, no group-name normalization).
  */
-import type { ImportPreviewRow } from '../types/index.ts';
+import type { ImportPreviewRow, MakeUpRequest } from '../types/index.ts';
+import { normalizeDateToISO } from './dashboardStats.ts';
 
 export interface SheetApiRow {
   rowNumber: number;
@@ -25,60 +34,248 @@ export interface PreviewReport {
   existingCount: number;
   updatedCount: number;
   flaggedExceptions: number;
+  /** Header cells (verbatim, trimmed) that matched no known alias. */
+  headersUnrecognized: string[];
   rows: PreviewRow[];
+}
+
+/**
+ * Canonical field → accepted header spellings (raw forms; both sides are
+ * normalized with normalizeHeaderName() before comparison).
+ */
+export const HEADER_ALIASES: Record<string, string[]> = {
+  horodateur: ['horodateur', 'horodatage', 'timestamp', 'submission', 'date de soumission'],
+  name: ['nom', 'name', 'full name', 'élève', 'eleve', "nom de l'élève", 'nom complet', 'student'],
+  email: ['email', 'e-mail', 'adresse e-mail', 'adresse email', 'adresse mail', 'courriel', 'mail'],
+  phone: [
+    'téléphone',
+    'telephone',
+    'tel',
+    'tél',
+    'phone',
+    'portable',
+    'numéro de téléphone',
+    'numero de telephone',
+    'numéro',
+    'numero',
+  ],
+  level: ['niveau', 'level'],
+  group: ['groupe', 'group'],
+  lesson: [
+    'cours manqué',
+    'cours manque',
+    'leçon manquée',
+    'lecon manquee',
+    'séance manquée',
+    'seance manquee',
+    'cours',
+    'séance',
+    'seance',
+    'leçon',
+    'lecon',
+    'lesson',
+    'course',
+    'séance ratée',
+    'seance ratee',
+    'cours raté',
+    'cours rate',
+  ],
+  date: [
+    'date',
+    'date demandée',
+    'date demandee',
+    'date du cours manqué',
+    'date du cours manque',
+    'date du cours',
+    'date de la séance manquée',
+    'date de la seance manquee',
+    'date de la séance',
+    'date de la seance',
+    'missed date',
+    'requested date',
+    'date of missed lesson',
+  ],
+  reason: ['motif', 'raison', 'reason', "motif d'absence", 'motif absence', 'justification'],
+};
+
+/** Legacy fixed column positions, used ONLY when the alias is absent. */
+const LEGACY_INDEX: Record<string, number[]> = {
+  horodateur: [0],
+  name: [1],
+  phone: [6, 2],
+  level: [3],
+  lesson: [5],
+};
+
+/**
+ * Case/accent/whitespace-insensitive header normalization: lowercase,
+ * strip diacritics, unify apostrophes/hyphens/underscores as spaces,
+ * collapse runs of whitespace.
+ */
+export function normalizeHeaderName(value: string): string {
+  return (value || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’‘`']/g, ' ')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface HeaderIndex {
+  /** Canonical field → column index (first matching column wins). */
+  map: Record<string, number>;
+  /** Header cells (verbatim, trimmed) that matched no known alias. */
+  unrecognized: string[];
+}
+
+/** Builds the header-alias → column-index map for one header line. */
+export function buildHeaderMap(headers: string[]): HeaderIndex {
+  const aliasToField = new Map<string, string>();
+  for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
+    for (const alias of aliases) {
+      const key = normalizeHeaderName(alias);
+      if (!aliasToField.has(key)) aliasToField.set(key, field);
+    }
+  }
+  const map: Record<string, number> = {};
+  const matched = new Set<number>();
+  (headers || []).forEach((h, idx) => {
+    const field = aliasToField.get(normalizeHeaderName(h));
+    if (field === undefined) return;
+    matched.add(idx);
+    if (!(field in map)) map[field] = idx;
+  });
+  const unrecognized = (headers || [])
+    .filter((h, idx) => !matched.has(idx) && (h || '').trim() !== '')
+    .map((h) => (h || '').trim());
+  return { map, unrecognized };
+}
+
+export interface ResolveOptions {
+  isTreated?: boolean;
+  sourceStatus?: SheetApiRow['sourceStatus'];
+  missedLessonFallback?: string;
+}
+
+function cellAt(cols: string[], idx: number | undefined): string {
+  if (idx === undefined) return '';
+  const v = cols[idx];
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/**
+ * Resolves one source row (raw cell array + header map) into a preview row.
+ * Shared by the Google Sheets path and the CSV path so both honor the same
+ * header-alias logic. Submitted strings pass through verbatim (surrounding
+ * whitespace trimmed only).
+ */
+export function resolvePreviewRow(
+  cols: string[],
+  headerMap: Record<string, number>,
+  rowNumber: number,
+  sessionShortCode: string,
+  opts: ResolveOptions = {}
+): PreviewRow {
+  const cells = Array.isArray(cols) ? cols : [];
+  let usedPositionalFallback = false;
+
+  // Header alias wins; legacy positional index applies ONLY when the alias
+  // is absent from the header (fields with no legacy index stay '').
+  const take = (field: string): string => {
+    const headerIdx = headerMap[field];
+    if (headerIdx !== undefined) return cellAt(cells, headerIdx);
+    const legacy = LEGACY_INDEX[field];
+    if (!legacy || legacy.length === 0) return '';
+    usedPositionalFallback = true;
+    for (const li of legacy) {
+      const v = cellAt(cells, li);
+      if (v) return v;
+    }
+    return '';
+  };
+
+  const horodateur = take('horodateur');
+  const studentName = take('name');
+  const level = take('level');
+  const lessonVal = take('lesson');
+  const dateVal = take('date');
+  const phone = take('phone');
+  const studentEmail = take('email');
+  const submittedGroup = take('group');
+  const reason = take('reason');
+
+  const dateBase = dateVal || lessonVal;
+  const missedDate = dateBase.slice(0, 10) || new Date().toISOString().split('T')[0];
+  const missedLesson = lessonVal || dateVal || opts.missedLessonFallback || 'Cours raté';
+
+  const isTreated = Boolean(opts.isTreated);
+  const sourceStatus = opts.sourceStatus || 'untreated';
+
+  // Required-missing → REJECTED with an explicit, field-naming error.
+  // Nothing is defaulted ('Inconnu'/level placeholders are gone).
+  const validationErrors: string[] = [];
+  if (!studentName) validationErrors.push("Nom de l'élève manquant");
+  if (!level) validationErrors.push('Niveau non renseigné');
+  const isValid = validationErrors.length === 0;
+
+  let importCategory: PreviewRow['importCategory'] = 'NEW';
+  if (!isValid) {
+    importCategory = 'REJECTED';
+  } else if (isTreated) {
+    importCategory = 'EXISTING';
+  }
+
+  return {
+    rowNumber,
+    studentName,
+    level,
+    missedDate,
+    missedLesson,
+    phone: phone || '—',
+    schoolSession: sessionShortCode || 'SEPT-26',
+    isValid,
+    validationErrors,
+    isTreated,
+    sourceStatus,
+    horodateur,
+    importCategory,
+    studentEmail,
+    submittedGroup,
+    reason,
+    rawValues: [...cells],
+    usedPositionalFallback,
+    headerMap: { ...headerMap },
+  };
 }
 
 /**
  * Converts raw sheet rows (row 1 = header) into a validated preview report.
  * Row 1 is consumed as the header; every data row keeps its PHYSICAL
  * rowNumber so source identity survives preview, import, and audit.
+ *
+ * @param headers Optional explicit header line (e.g. server `source.headers`).
+ *   Defaults to the physical header row (apiRows[0].values).
  */
 export function mapSheetRowsToPreview(
   apiRows: SheetApiRow[],
-  sessionShortCode: string
+  sessionShortCode: string,
+  headers?: string[]
 ): PreviewReport {
+  const headerCells =
+    headers !== undefined ? [...headers] : apiRows.length > 0 ? [...(apiRows[0].values || [])] : [];
+  const { map: headerMap, unrecognized: headersUnrecognized } = buildHeaderMap(headerCells);
+
   // Row 1 is the header; data starts at physical row 2.
   const dataRows = apiRows.slice(1);
 
-  const rows: PreviewRow[] = dataRows.map((item) => {
-    const cols = item.values || [];
-    const rowNumber = item.rowNumber;
-    const horodateur = cols[0] ? cols[0].trim() : '';
-    const studentName = cols[1] ? cols[1].trim() : 'Inconnu';
-    const level = cols[3] ? cols[3].trim() : 'A1.2';
-    const missedDateLesson = cols[5] ? cols[5].trim() : '';
-    const phone = cols[6] ? cols[6].trim() : cols[2] ? cols[2].trim() : '';
-    const isTreated = Boolean(item.isTreated);
-    const sourceStatus = item.sourceStatus || 'untreated';
-
-    const isValid = Boolean(studentName && studentName !== 'Inconnu' && level);
-    const validationErrors: string[] = [];
-    if (!studentName || studentName === 'Inconnu') validationErrors.push("Nom de l'élève manquant");
-    if (!level) validationErrors.push('Niveau non renseigné');
-
-    let importCategory: PreviewRow['importCategory'] = 'NEW';
-    if (!isValid) {
-      importCategory = 'REJECTED';
-    } else if (isTreated) {
-      importCategory = 'EXISTING';
-    }
-
-    return {
-      rowNumber,
-      studentName,
-      level,
-      missedDate: missedDateLesson.slice(0, 10) || new Date().toISOString().split('T')[0],
-      missedLesson: missedDateLesson || 'Cours raté',
-      phone: phone || '—',
-      schoolSession: sessionShortCode || 'SEPT-26',
-      isValid,
-      validationErrors,
-      isTreated,
-      sourceStatus,
-      horodateur,
-      importCategory,
-    };
-  });
+  const rows: PreviewRow[] = dataRows.map((item) =>
+    resolvePreviewRow(item.values || [], headerMap, item.rowNumber, sessionShortCode, {
+      isTreated: item.isTreated,
+      sourceStatus: item.sourceStatus,
+    })
+  );
 
   return {
     totalRead: rows.length,
@@ -86,6 +283,74 @@ export function mapSheetRowsToPreview(
     existingCount: rows.filter((r) => r.importCategory === 'EXISTING').length,
     updatedCount: rows.filter((r) => r.importCategory === 'UPDATED').length,
     flaggedExceptions: rows.filter((r) => r.importCategory === 'REJECTED').length,
+    headersUnrecognized,
     rows,
+  };
+}
+
+export interface PreviewRequestContext {
+  sessionId: string;
+  sessionShortCode: string;
+  /** Audit attribution, e.g. 'Pipeline ODAK' or 'Synchronisation automatique'. */
+  performedBy: string;
+  /** Worksheet/tab label recorded in the audit trail. */
+  tabLabel: string;
+}
+
+/**
+ * Single source of truth mapping a validated preview row to a MakeUpRequest.
+ * Used by the manual Sheets/CSV commit AND the automatic server sync so both
+ * produce identical records: source-driven status, stable physical-row IDs,
+ * verbatim submitted fields, empty unmapped fields (never invented), and a
+ * traceable audit entry. Callers filter to valid rows first.
+ */
+export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): MakeUpRequest {
+  let mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
+  if (r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day') {
+    mappedStatus = 'APPROVED';
+  } else if (r.sourceStatus === 'rejected') {
+    mappedStatus = 'CANCELLED';
+  }
+
+  const stableId = `REQ-${ctx.sessionShortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
+
+  return {
+    id: stableId,
+    schoolSessionId: ctx.sessionId,
+    studentId: `stu-imp-${r.rowNumber}`,
+    studentName: r.studentName,
+    studentPhone: r.phone,
+    studentEmail: r.studentEmail || '',
+    level: r.level,
+    // The form-submitted group label passes through verbatim ('' when
+    // the source has no group column). Never invented or normalized.
+    regularGroupId: r.submittedGroup || '',
+    regularSchedule: '',
+    regularTeacherId: '',
+    regularTeacherName: '',
+    missedLessonNumber: 0,
+    missedLessonTitle: r.missedLesson,
+    missedDate: r.missedDate,
+    // The form-submitted absence reason passes through verbatim ('' when
+    // unmapped, shown as "Motif non indiqué") — never a technical label.
+    reason: r.reason || '',
+    submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || new Date().toISOString().split('T')[0],
+    // Full original Horodateur, preserved verbatim and separate from
+    // the normalized submission date used by the scheduling engine.
+    submittedAtRaw: r.horodateur || '',
+    status: mappedStatus,
+    priority: 'NORMAL',
+    availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
+    zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
+    sourceStatus: r.sourceStatus,
+    auditLog: [
+      {
+        id: 'aud-' + Date.now() + '-' + r.rowNumber,
+        timestamp: new Date().toLocaleString(),
+        action: 'SHEETS_IMPORT',
+        performedBy: ctx.performedBy,
+        details: `${ctx.tabLabel} (Ligne #${r.rowNumber}, Horodateur: ${r.horodateur || 'N/A'})`,
+      },
+    ],
   };
 }

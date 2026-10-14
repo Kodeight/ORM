@@ -705,11 +705,15 @@ export interface ImportReconciliation {
 /**
  * Reconciles an import batch against existing records. Rules:
  * - Unknown stable IDs → created as-is.
- * - Known IDs with unchanged source color → skipped (idempotent retry).
+ * - Known IDs with unchanged source color AND unchanged identity fields
+ *   (horodateur, student, level) → skipped (idempotent retry).
  * - Known IDs with a changed source color → ORM status, session assignment,
  *   and workflow fields are preserved; only the stored source color moves
  *   forward, and one unresolved SOURCE_CONFLICT exception is recorded
  *   (existing open conflicts are refreshed, never duplicated).
+ * - Known IDs whose identity fields changed (row shift/deletion in the
+ *   sheet) → stored source values are NOT overwritten; a SOURCE_CONFLICT
+ *   exception flags the suspected row shift for human review.
  * - A failed save is the caller's concern: this function never deletes.
  */
 export function reconcileImport(
@@ -722,16 +726,14 @@ export function reconcileImport(
   const updatedById = new Map<string, MakeUpRequest>();
   const newExceptions: ExceptionItem[] = [];
 
-  for (const incoming of incomingScoped) {
-    const existing = byId.get(incoming.id);
-    if (!existing) {
-      fresh.push(incoming);
-      continue;
-    }
-    const prevSource = existing.sourceStatus || 'untreated';
-    const nextSource = incoming.sourceStatus || 'untreated';
-    if (prevSource === nextSource) continue;
-    updatedById.set(existing.id, { ...existing, sourceStatus: incoming.sourceStatus });
+  const identityOf = (r: MakeUpRequest) =>
+    [r.submittedAtRaw || '', r.studentName || '', r.level || ''].join('§');
+
+  const flagConflict = (
+    existing: MakeUpRequest,
+    explanation: string,
+    suggestedAction: string
+  ) => {
     const alreadyOpen = existingExceptions.some(
       (e) => e.requestId === existing.id && e.type === 'SOURCE_CONFLICT' && !e.resolved
     );
@@ -743,17 +745,46 @@ export function reconcileImport(
         studentName: existing.studentName,
         type: 'SOURCE_CONFLICT',
         severity: 'WARNING',
-        explanation: `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
+        explanation,
         submittedInfo: {
           rawStudentName: existing.studentName,
           rawLesson: existing.missedLessonTitle,
           rawDate: existing.missedDate,
           rawPhone: existing.studentPhone,
         },
-        suggestedAction: 'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.',
+        suggestedAction,
         resolved: false,
       });
     }
+  };
+
+  for (const incoming of incomingScoped) {
+    const existing = byId.get(incoming.id);
+    if (!existing) {
+      fresh.push(incoming);
+      continue;
+    }
+    // Row-shift guard: same stable ID but different source identity means
+    // spreadsheet rows moved (insertion/deletion above). Never overwrite the
+    // stored original values with another row's data — flag for review.
+    if (identityOf(existing) !== identityOf(incoming)) {
+      flagConflict(
+        existing,
+        `La ligne source de « ${existing.id} » semble avoir changé (Horodateur, élève ou niveau différent). Valeurs ORM conservées en attendant vérification.`,
+        'Vérifier la ligne dans le tableur source : une ligne a peut-être été insérée ou supprimée au-dessus.'
+      );
+      updatedById.set(existing.id, existing);
+      continue;
+    }
+    const prevSource = existing.sourceStatus || 'untreated';
+    const nextSource = incoming.sourceStatus || 'untreated';
+    if (prevSource === nextSource) continue;
+    updatedById.set(existing.id, { ...existing, sourceStatus: incoming.sourceStatus });
+    flagConflict(
+      existing,
+      `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
+      'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.'
+    );
   }
 
   return {
@@ -762,81 +793,4 @@ export function reconcileImport(
     freshCount: fresh.length,
     conflictCount: updatedById.size,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Manual request creation (authorized internal records — never Google Forms)
-// ---------------------------------------------------------------------------
-
-export interface ManualRequestInput {
-  studentName: string;
-  studentPhone?: string;
-  level: string;
-  missedLessonTitle: string;
-  missedDate: string; // YYYY-MM-DD
-  reason?: string;
-  groupId?: string;
-  schoolSessionId: string;
-}
-
-export type ManualRequestError =
-  | 'name'
-  | 'level'
-  | 'lesson'
-  | 'date'
-  | 'session';
-
-function isRealCalendarDate(iso: string): boolean {
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return false;
-  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12, 0, 0));
-  return (
-    dt.getUTCFullYear() === +m[1] &&
-    dt.getUTCMonth() + 1 === +m[2] &&
-    dt.getUTCDate() === +m[3]
-  );
-}
-
-/**
- * Validates an authorized manual request before persistence. Returns a list
- * of failing fields (empty = valid). Never fabricates defaults: invalid
- * input is rejected, not corrected.
- */
-export function validateManualRequest(
-  input: ManualRequestInput,
-  validSessionIds: string[]
-): ManualRequestError[] {
-  const errors: ManualRequestError[] = [];
-  if (!input.studentName || !input.studentName.trim()) errors.push('name');
-  if (!/^(A1|A2|B1|B2)\.[12]$/.test((input.level || '').trim().toUpperCase())) {
-    errors.push('level');
-  }
-  if (!input.missedLessonTitle || !input.missedLessonTitle.trim()) errors.push('lesson');
-  if (!isRealCalendarDate((input.missedDate || '').trim())) errors.push('date');
-  if (!input.schoolSessionId || !validSessionIds.includes(input.schoolSessionId)) {
-    errors.push('session');
-  }
-  return errors;
-}
-
-/**
- * Likely-duplicate guard: same normalized student + level + missed date in
- * the same session. The caller decides (warn + explicit confirm), this
- * function never blocks or creates anything.
- */
-export function findLikelyDuplicate(
-  requests: MakeUpRequest[],
-  candidate: Pick<ManualRequestInput, 'studentName' | 'level' | 'missedDate' | 'schoolSessionId'>
-): MakeUpRequest | undefined {
-  const normName = (candidate.studentName || '').trim().toLowerCase();
-  const normLevel = (candidate.level || '').trim().toUpperCase();
-  const normDate = (candidate.missedDate || '').trim();
-  if (!normName || !normLevel || !normDate || !candidate.schoolSessionId) return undefined;
-  return requests.find(
-    (r) =>
-      r.schoolSessionId === candidate.schoolSessionId &&
-      (r.studentName || '').trim().toLowerCase() === normName &&
-      (r.level || '').trim().toUpperCase() === normLevel &&
-      (r.missedDate || '').slice(0, 10) === normDate
-  );
 }
