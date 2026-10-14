@@ -273,7 +273,9 @@ app.patch('/api/profile', requireAuth, async (req, res) => {
     const fresh = createSession(updated);
     invalidateSession(oldToken);
     res.cookie(COOKIE_NAME, fresh.token, COOKIE_OPTIONS);
-    res.json({ success: true, user: fresh.user });
+    // Return the rotated token too: Bearer clients must replace the
+    // invalidated one or the new name/avatar won't survive refresh/sign-in.
+    res.json({ success: true, user: fresh.user, token: fresh.token });
   } catch (err: any) {
     const code = String(err.message || 'PROFILE_UPDATE_FAILED');
     const status = code === 'PROFILE_NOT_FOUND' ? 404 : 400;

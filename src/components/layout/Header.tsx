@@ -53,8 +53,8 @@ const SessionPill: React.FC<SessionPillProps> = ({
           aria-label="Select school session"
           value={activeSessionId}
           onChange={(e) => onSelectSession(e.target.value)}
-          className={`bg-transparent font-bold text-white focus:outline-none cursor-pointer pr-5 text-xs font-mono appearance-none ${
-            fullWidth ? 'flex-1 min-w-0' : ''
+          className={`bg-transparent font-bold text-white focus:outline-none cursor-pointer pr-5 text-xs font-mono appearance-none truncate ${
+            fullWidth ? 'flex-1 min-w-0 max-sm:min-h-[44px] max-sm:py-2' : ''
           }`}
         >
           {sessions.map((s) => {

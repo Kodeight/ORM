@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { NavSection } from './Sidebar';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { pathForSection } from '../../services/routing';
 
 interface MobileNavProps {
   currentSection: NavSection;
@@ -49,9 +50,13 @@ export const MobileNav: React.FC<MobileNavProps> = ({
           const Icon = tab.icon;
           const isActive = currentSection === tab.id;
           return (
-            <button
+            <a
               key={tab.id}
-              onClick={() => onSelectSection(tab.id)}
+              href={pathForSection(tab.id)}
+              onClick={(e) => {
+                e.preventDefault();
+                onSelectSection(tab.id);
+              }}
               aria-current={isActive ? 'page' : undefined}
               className={`flex flex-col items-center justify-center h-full min-h-[44px] relative transition-colors ${
                 isActive ? 'text-red-500 font-bold' : 'text-neutral-400 hover:text-neutral-200'
@@ -66,13 +71,17 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                 ) : null}
               </div>
               <span className="text-[10px] mt-1 truncate max-w-[58px]">{tab.label}</span>
-            </button>
+            </a>
           );
         })}
 
         {/* More → dedicated page, never the desktop sidebar */}
-        <button
-          onClick={() => onSelectSection('more')}
+        <a
+          href={pathForSection('more')}
+          onClick={(e) => {
+            e.preventDefault();
+            onSelectSection('more');
+          }}
           aria-current={moreActive ? 'page' : undefined}
           aria-label={t.nav.more}
           className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
@@ -81,7 +90,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         >
           <LayoutGrid className="w-5 h-5" />
           <span className="text-[10px] mt-1">{t.nav.more}</span>
-        </button>
+        </a>
       </div>
     </nav>
   );

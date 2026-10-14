@@ -18,6 +18,7 @@ import { SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
 import { Logo } from './Logo';
+import { pathForSection } from '../../services/routing';
 
 export type NavSection =
   | 'dashboard'
@@ -229,9 +230,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const Icon = item.icon;
                 const isActive = currentSection === item.id;
                 return (
-                  <button
+                  <a
                     key={item.id}
-                    onClick={() => onSelectSection(item.id)}
+                    href={pathForSection(item.id)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelectSection(item.id);
+                    }}
                     title={collapsed ? item.label : undefined}
                     aria-label={item.label}
                     aria-current={isActive ? 'page' : undefined}
@@ -273,7 +278,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {item.badge}
                       </span>
                     )}
-                  </button>
+                  </a>
                 );
               })}
             </div>

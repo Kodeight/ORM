@@ -46,6 +46,44 @@ import {
 } from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
+/**
+ * Count-up number: animates from the previous value to the new one on first
+ * load and on genuine data changes. Respects prefers-reduced-motion (jumps
+ * straight to the value). Integers only — all dashboard counts are whole.
+ */
+const CountUp: React.FC<{ value: number; className?: string }> = ({ value, className }) => {
+  const reduce = useReducedMotion();
+  const [display, setDisplay] = useState(value);
+  const prevRef = React.useRef(value);
+  React.useEffect(() => {
+    const from = prevRef.current;
+    prevRef.current = value;
+    if (reduce || from === value) {
+      setDisplay(value);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const duration = 600;
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / duration);
+      setDisplay(Math.round(from + (value - from) * (1 - Math.pow(1 - p, 3))));
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, reduce]);
+  return <span className={className}>{display}</span>;
+};
+
+/** Skeleton card matching the stat-card layout (no fake zeros). */
+const StatCardSkeleton: React.FC = () => (
+  <div className="odak-glass rounded-xl p-4 min-h-[105px] animate-pulse motion-reduce:animate-none space-y-3" aria-hidden="true">
+    <div className="h-3 w-2/3 rounded bg-white/10" />
+    <div className="h-7 w-1/2 rounded bg-white/10" />
+  </div>
+);
+
 interface DashboardViewProps {
   requests: MakeUpRequest[];
   exceptions: ExceptionItem[];
@@ -56,6 +94,8 @@ interface DashboardViewProps {
   currentUser?: unknown;
   /** Non-auth load failure: dashboard must show an error, never fake zeros. */
   dataError?: string | null;
+  /** True only before the first data load settles — skeletons show instead of zeros. */
+  isLoading?: boolean;
   onNavigate: (section: NavSection, filter?: string) => void;
   onOpenRequest: (request: MakeUpRequest) => void;
   onSelectSession?: (sessionId: string) => void;
@@ -90,6 +130,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   timetable = [],
   activeSession,
   dataError = null,
+  isLoading = false,
   onNavigate,
   onOpenRequest,
   onRetryLoad,
@@ -201,10 +242,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .filter((r) => (r.status === 'READY_FOR_REVIEW' || r.status === 'NEW' || r.status === 'NEEDS_REVIEW' || r.status === 'AWAITING_STUDENT') && isAwaitingTreatment(r))
       .slice(0, 6);
   }, [filteredRequests]);
-
-  const sessionSlots = useMemo(() => {
-    return sessionId ? slots.filter((s) => s.schoolSessionId === sessionId && s.isActive !== false) : slots;
-  }, [slots, sessionId]);
 
   const resetFilters = () => {
     setLevelFilter('ALL');
@@ -330,19 +367,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
 
-        {/* Overview indicator: open make-up slots only (request total lives
-            on the Total card — never duplicated here). Zero is genuine when
-            no rattrapage slots were opened for the session. */}
-        <div className="flex items-center gap-3 text-xs text-neutral-300 shrink-0">
-          <span
-            className="flex items-center gap-1.5"
-            title={sessionSlots.length === 0 ? d.slotsEmptyHint : d.slotsHint}
-          >
-            <CalendarDays className={`w-3.5 h-3.5 ${sessionSlots.length === 0 ? 'text-amber-300' : 'text-neutral-400'}`} />
-            <strong className="text-white font-semibold">{sessionSlots.length}</strong>
-            <span>{d.openSlots.replace('{count}', String(sessionSlots.length))}</span>
-          </span>
-        </div>
       </PageSection>
 
       {/* 2. FILTER BAR — selective liquid glass over the dark stage */}
@@ -391,7 +415,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   value={teacherFilter}
                   onChange={(e) => setTeacherFilter(e.target.value)}
                   aria-label={d.allTeachers}
-                  className="bg-black/60 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[200px] cursor-pointer"
+                  className="bg-black/60 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 max-sm:min-h-[44px] max-sm:py-2.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[200px] max-sm:max-w-full truncate cursor-pointer"
                 >
                   <option value="ALL">
                     {teacherOptions.length > 0 ? d.allTeachersCount.replace('{count}', String(teacherOptions.length)) : d.allTeachers}
@@ -426,41 +450,55 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </PageSection>
 
       {/* 3. STATISTICS — frosted glass, black/gold/red hierarchy */}
-      <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        {statCards.map((card) => (
-          <button
-            key={card.key}
-            onClick={() => onNavigate('requests', card.target)}
-            className={`odak-glass rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/50 active:scale-[0.99] active:translate-y-0 ${card.cardClass}`}
-          >
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-neutral-300 min-w-0">{card.title}</span>
-              <span className={`w-2 h-2 rounded-full shrink-0 ${card.dot}`} aria-hidden="true" />
-            </div>
-            <div>
-              <span className={`text-2xl font-bold tabular-nums tracking-tight ${card.valueClass}`}>{card.value}</span>
-              <span className="text-[11px] text-neutral-400 block mt-0.5 leading-snug">{card.sub}</span>
-            </div>
-          </button>
-        ))}
-      </PageSection>
+      {isLoading ? (
+        <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" aria-busy="true" aria-label={d.chartTitle}>
+          {Array.from({ length: 6 }).map((_, i) => (
+            <StatCardSkeleton key={i} />
+          ))}
+        </PageSection>
+      ) : (
+        <PageSection className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          {statCards.map((card) => (
+            <button
+              key={card.key}
+              onClick={() => onNavigate('requests', card.target)}
+              className={`odak-glass rounded-xl p-4 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[105px] group hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/50 active:scale-[0.99] active:translate-y-0 ${card.cardClass}`}
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-neutral-300 min-w-0">{card.title}</span>
+                <span className={`w-2 h-2 rounded-full shrink-0 ${card.dot}`} aria-hidden="true" />
+              </div>
+              <div>
+                <CountUp value={card.value} className={`text-2xl font-bold tabular-nums tracking-tight ${card.valueClass}`} />
+                <span className="text-[11px] text-neutral-400 block mt-0.5 leading-snug">{card.sub}</span>
+              </div>
+            </button>
+          ))}
+        </PageSection>
+      )}
 
       {/* Treatment-status summary (adds the review-cause split — its reason to exist beside the cards) */}
-      <PageSection className="odak-glass rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
-        <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wide">{d.stripTitle}</span>
-        {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
-          <button
-            key={cat}
-            onClick={() => onNavigate('requests', cat)}
-            title={d.stripViewTooltip}
-            className="flex items-center gap-1.5 text-xs cursor-pointer group active:scale-95 transition"
-          >
-            <span className={`w-2 h-2 rounded-full ${TREATMENT_DOT_CLASSES[cat]}`} />
-            <span className="text-neutral-300 group-hover:text-white transition">{TREATMENT_CATEGORY_LABELS[cat]}</span>
-            <span className="font-bold text-white tabular-nums">{catCounts[cat]}</span>
-          </button>
-        ))}
-      </PageSection>
+      {isLoading ? (
+        <PageSection className="odak-glass rounded-xl px-4 py-3" aria-busy="true" aria-hidden="true">
+          <div className="h-4 w-3/4 rounded bg-white/10 animate-pulse motion-reduce:animate-none" />
+        </PageSection>
+      ) : (
+        <PageSection className="odak-glass rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+          <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wide">{d.stripTitle}</span>
+          {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
+            <button
+              key={cat}
+              onClick={() => onNavigate('requests', cat)}
+              title={d.stripViewTooltip}
+              className="flex items-center gap-1.5 text-xs cursor-pointer group active:scale-95 transition"
+            >
+              <span className={`w-2 h-2 rounded-full ${TREATMENT_DOT_CLASSES[cat]}`} />
+              <span className="text-neutral-300 group-hover:text-white transition">{TREATMENT_CATEGORY_LABELS[cat]}</span>
+              <CountUp value={catCounts[cat]} className="font-bold text-white tabular-nums" />
+            </button>
+          ))}
+        </PageSection>
+      )}
 
       {/* 4. TWO-COLUMN OPERATIONS */}
       <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -478,7 +516,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
               <button
                 onClick={() => onNavigate('requests')}
-                className="text-xs font-semibold text-red-300 hover:text-red-200 flex items-center gap-1 cursor-pointer transition active:scale-95 shrink-0"
+                className="text-xs font-semibold text-red-500 hover:text-red-400 flex items-center gap-1 cursor-pointer transition active:scale-95 shrink-0"
               >
                 <span>{d.viewAll}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -486,7 +524,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="divide-y divide-white/10">
-              {priorityQueue.map((req) => {
+              {isLoading &&
+                Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="p-4 space-y-2 animate-pulse motion-reduce:animate-none" aria-hidden="true">
+                    <div className="h-3.5 w-1/2 rounded bg-white/10" />
+                    <div className="h-3 w-3/4 rounded bg-white/10" />
+                  </div>
+                ))}
+              {!isLoading &&
+                priorityQueue.map((req) => {
                 const meta = STATUS_META[req.status] || { labelKey: req.status, dot: 'bg-neutral-500', pill: 'bg-white/5 text-neutral-300' };
                 return (
                   <div
@@ -518,7 +564,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 );
               })}
 
-              {priorityQueue.length === 0 && (
+              {!isLoading && priorityQueue.length === 0 && (
                 <div className="p-8 text-center space-y-3">
                   <Inbox className="w-8 h-8 text-neutral-600 mx-auto" />
                   <div>
@@ -627,30 +673,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 text-center">
-              {[
-                // Same source-truthful category as the main card above
-                // (not the status-based intel count) so both agree exactly.
-                { label: d.aiTileReview, value: catCounts.NEEDS_REVIEW, onClick: () => onNavigate('requests', 'NEEDS_REVIEW') },
-                // Incomplete = missing scheduling-required fields (student,
-                // level, missed date) or AI-flagged gaps. Imported rows carry
-                // all three, so zero here is a genuine zero, not a failure.
-                { label: d.aiTileIncomplete, value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
-                // Validated = coordinator-approved persisted assignments
-                // (SLOT_APPROVED → proposedSlotId/confirmedSlotId). Zero
-                // means the approval workflow hasn't been used, not an error.
-                { label: d.aiTileValidated, value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
-              ].map((item) => (
-                <button
-                  key={item.label}
-                  onClick={item.onClick}
-                  className="p-3 rounded-xl bg-black/40 border border-white/10 hover:border-white/20 active:scale-[0.98] transition cursor-pointer"
-                >
-                  <span className="text-xl font-bold text-white tabular-nums">{item.value}</span>
-                  <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
-                </button>
-              ))}
-            </div>
+            {!isLoading && (
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                {[
+                  // Same source-truthful category as the main card above
+                  // (not the status-based intel count) so both agree exactly.
+                  { label: d.aiTileReview, value: catCounts.NEEDS_REVIEW, onClick: () => onNavigate('requests', 'NEEDS_REVIEW') },
+                  // Incomplete = missing scheduling-required fields (student,
+                  // level, missed date) or AI-flagged gaps. Imported rows carry
+                  // all three, so zero here is a genuine zero, not a failure.
+                  { label: d.aiTileIncomplete, value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
+                  // Validated = coordinator-approved persisted assignments
+                  // (SLOT_APPROVED → proposedSlotId/confirmedSlotId). Zero
+                  // means the approval workflow hasn't been used, not an error.
+                  { label: d.aiTileValidated, value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    onClick={item.onClick}
+                    className="p-3 rounded-xl bg-black/40 border border-white/10 hover:border-white/20 active:scale-[0.98] transition cursor-pointer"
+                  >
+                    <CountUp value={item.value} className="text-xl font-bold text-white tabular-nums" />
+                    <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {aiError && (
               <p className="text-xs text-red-200 bg-red-950/50 border border-red-800/80 rounded-lg px-3 py-2">

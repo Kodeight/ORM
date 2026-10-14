@@ -28,6 +28,38 @@ import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
 
+/**
+ * De-duplicates the missed-lesson cell: the date already has its own line,
+ * so a title that merely repeats it ("2026-10-06 L4" → "L4", or a bare date
+ * → hidden) shows each detail once. Distinct lesson information is always
+ * preserved — only the already-displayed date token is stripped.
+ */
+export function displayLessonTitle(title: string, missedDate: string): string {
+  const t = (title || '').trim();
+  const d = (missedDate || '').trim();
+  if (!t) return '';
+  if (!d) return t;
+  if (t.toLowerCase() === d.toLowerCase()) return '';
+  const variants = new Set<string>([d.toLowerCase()]);
+  const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    variants.add(`${m[3]}/${m[2]}/${m[1]}`);
+    variants.add(`${m[3]}-${m[2]}-${m[1]}`);
+  }
+  let out = t;
+  for (const v of variants) {
+    const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const next = out
+      .replace(new RegExp(`^${esc}\\s*[-–:·|/]*\\s*`, 'i'), '')
+      .replace(new RegExp(`\\s*[-–:·|/]*\\s*${esc}$`, 'i'), '');
+    if (next !== out) {
+      out = next.trim();
+      break;
+    }
+  }
+  return out;
+}
+
 interface RequestsViewProps {
   requests: MakeUpRequest[];
   slots: MakeUpSlot[];
@@ -39,6 +71,8 @@ interface RequestsViewProps {
   onSendToExceptions?: (requestId: string, reason: string) => void;
   onNavigateToImports?: () => void;
   initialFilter?: string;
+  /** Shareable search text from the URL (?q=), applied on navigation. */
+  initialSearchQuery?: string;
   /** Non-auth data-load failure: shown honestly, never replaced by fake zeros. */
   loadError?: string | null;
 }
@@ -54,10 +88,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   onSendToExceptions,
   onNavigateToImports,
   initialFilter,
+  initialSearchQuery = '',
   loadError = null,
 }) => {
   const { t } = useLanguage();
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
+
+  // Sync search text when navigating via URL (Back/Forward/shared links).
+  useEffect(() => {
+    setSearchQuery(initialSearchQuery);
+  }, [initialSearchQuery]);
   const isTreatmentInitial =
     !!initialFilter &&
     (Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).includes(
@@ -537,18 +577,23 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
+  // Vercel-style treatment status: plain readable text with a small status
+  // dot — no pill background, border, or rounded container. Light mode maps
+  // text-white to dark ink via index.css, so both themes stay readable.
+  // NEEDS_REVIEW renders as plain text (spec lists no dot for it); genuinely
+  // stuck rows keep their red row tint for visibility.
   const renderTreatmentBadge = (req: MakeUpRequest) => {
     const cat = categorizeRequest(req, slots, getTodayInAlgiers());
-    const dots: Record<TreatmentCategory, string> = {
-      UNTREATED: 'bg-neutral-300',
-      REJECTED: 'bg-red-400',
-      PLANNED_TODAY: 'bg-emerald-300',
-      PLANNED_OTHER: 'bg-amber-300',
-      NEEDS_REVIEW: 'bg-rose-300',
+    const dots: Record<TreatmentCategory, string | null> = {
+      UNTREATED: null,
+      REJECTED: 'bg-red-500',
+      PLANNED_TODAY: 'bg-emerald-500',
+      PLANNED_OTHER: 'bg-amber-400',
+      NEEDS_REVIEW: null,
     };
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-white/5 border border-white/10 text-neutral-100">
-        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[cat]}`} />
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-white whitespace-nowrap">
+        {dots[cat] && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[cat]}`} aria-hidden="true" />}
         {TREATMENT_CATEGORY_LABELS[cat]}
       </span>
     );
@@ -619,13 +664,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         );
       case 'group':
         return renderGroupCell(req);
-      case 'lesson':
+      case 'lesson': {
+        const lessonTitle = displayLessonTitle(req.missedLessonTitle, req.missedDate);
         return (
           <div className="min-w-0">
-            <div className="text-xs text-neutral-100 truncate" title={req.missedLessonTitle}>{req.missedLessonTitle}</div>
+            {lessonTitle && (
+              <div className="text-xs text-neutral-100 truncate" title={req.missedLessonTitle}>{lessonTitle}</div>
+            )}
             <div className="text-[11px] text-neutral-400 font-mono">{req.missedDate}</div>
           </div>
         );
+      }
       case 'treatment':
         return renderTreatmentBadge(req);
       case 'actions':
@@ -654,8 +703,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       )}
       {/* Control Bar: Search, Filters, Add Request */}
       <PageSection className="bg-[#0B0B0D] p-4 rounded-xl border border-white/10 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
-        {/* Search */}
-        <div className="relative flex-1 min-w-0">
+        {/* Search (takes the freed space on desktop) */}
+        <div className="relative flex-1 min-w-0 xl:flex-[1.6]">
           <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -667,7 +716,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
 
         {/* Filters — 2-col grid on phones, balanced row on larger screens */}
-        <div className="grid grid-cols-2 gap-2 min-w-0 sm:flex sm:flex-wrap sm:items-center">
+        <div className="grid grid-cols-2 gap-2 min-w-0 sm:flex sm:flex-wrap sm:items-center xl:shrink-0">
           {/* Status Filter */}
           <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
             <span className="text-neutral-400 text-[11px] font-medium truncate">{t.common.status} :</span>
@@ -675,7 +724,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -694,7 +743,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1">A1 (A1.1 + A1.2)</option>
@@ -717,7 +766,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.sourceAll}</option>
               <option value="planned_today">{t.requests.sourceToday}</option>
@@ -735,7 +784,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.treatmentAll}</option>
               {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
@@ -800,7 +849,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 id="req-sort"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as RequestSortKey)}
-                className="text-xs px-2 py-1.5 max-w-full rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+                className="text-xs px-2 py-1.5 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
               >
                 <option value="newest">{t.requests.sortNewest}</option>
                 <option value="oldest">{t.requests.sortOldest}</option>
@@ -938,8 +987,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-neutral-300 leading-snug">
-                    {req.missedLessonTitle}
-                    <span className="text-neutral-400"> · {req.missedDate}</span>
+                    {(() => {
+                      const lessonTitle = displayLessonTitle(req.missedLessonTitle, req.missedDate);
+                      return lessonTitle ? (<>{lessonTitle}<span className="text-neutral-400"> · {req.missedDate}</span></>) : (<span className="text-neutral-400">{req.missedDate}</span>);
+                    })()}
                   </p>
                   <p className="text-xs text-neutral-300 leading-snug">
                     <span className="text-neutral-500">{t.requests.colGroup} : </span>

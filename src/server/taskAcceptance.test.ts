@@ -245,6 +245,8 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   check('Rejected → red tint class', treatmentRowClass('REJECTED') === 'orm-row-rejected');
   check('Untreated rows stay uncolored', treatmentRowClass('UNTREATED') === '');
   check('Needs-review rows surface in red (status-driven, recolorable)', treatmentRowClass('NEEDS_REVIEW') === 'orm-row-review');
+  check('Same-day rows stay green', treatmentRowClass('PLANNED_TODAY') === 'orm-row-today');
+  check('Other-day rows stay yellow', treatmentRowClass('PLANNED_OTHER') === 'orm-row-other');
 
   // §6 — user-facing screens show no internal identifiers. Line-based scan:
   // flags simple `{xxx.id}` / `{xxx.schoolSessionId}` interpolations that
@@ -271,6 +273,47 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   check(
     'Availability column fully removed from the requests table',
     !/['"]availability['"]/.test(rvText) && !/renderAvailabilityCell/.test(rvText)
+  );
+  // Manual request creation absent from every responsive layout.
+  check(
+    'No manual request creation UI anywhere',
+    !/newRequestBtn|Créer la demande|createRequest|MANUAL_CREATE/.test(rvText)
+  );
+
+  // Dashboard contract (TODO §2): brand-red action, no slots indicator,
+  // animated counts, skeleton-gated first load.
+  const dashSrc = fs.readFileSync(path.join(compDir, 'dashboard/DashboardView.tsx'), 'utf-8');
+  check(
+    'Voir-tout uses brand red, not pink',
+    dashSrc.includes('text-red-500') && !/text-pink|text-red-300 hover:text-red-200/.test(dashSrc)
+  );
+  check('Slots indicator removed from dashboard top bar', !dashSrc.includes('openSlots'));
+  check(
+    'Stat values animate through a reduced-motion-aware counter',
+    dashSrc.includes('CountUp') && dashSrc.includes('useReducedMotion') && dashSrc.includes('requestAnimationFrame')
+  );
+  check(
+    'First-load skeletons gate cards, strip, and queue (never fake zeros)',
+    dashSrc.includes('isLoading') && dashSrc.includes('StatCardSkeleton') && dashSrc.includes('aria-busy')
+  );
+
+  // Routing contract (TODO §3): real URLs, anchors, popstate, no wait-gap.
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
+  check(
+    'App syncs section state with the address bar',
+    appSrc.includes('pushState') && appSrc.includes('popstate') && appSrc.includes('sectionFromPath')
+  );
+  for (const nav of ['layout/Sidebar.tsx', 'layout/MobileNav.tsx', 'layout/MorePage.tsx']) {
+    const navSrc = fs.readFileSync(path.join(compDir, nav), 'utf-8');
+    check(
+      `${nav} navigates through real links`,
+      navSrc.includes('pathForSection') && /<a[\s>]/.test(navSrc)
+    );
+  }
+  const motionSrc = fs.readFileSync(path.join(compDir, 'layout/PageMotion.tsx'), 'utf-8');
+  check(
+    'Page transitions are gap-free fades (no wait mode, no slide offset)',
+    !motionSrc.includes('y: reduce') && !appSrc.includes('mode="wait"')
   );
   check('User-facing screens display no internal REQ-/SESS- identifiers', idLeaks.length === 0, idLeaks.join('; '));
 

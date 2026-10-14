@@ -1109,6 +1109,23 @@ export function normalizeGroupName(value: string): string {
     .trim();
 }
 
+/**
+ * Strips session labels for COMPARISON ONLY (never rewrites the original):
+ * trailing session tokens (`SEP`, `SEPT`, month names, `26`, `2026`) and
+ * glued suffixes (`SEPT26`, `2026`) are dropped. Bare short digit runs that
+ * could be part of a real code (e.g. the `2` in `A2`) are never touched.
+ * Returns '' when nothing meaningful remains.
+ */
+export function stripSessionLabel(normalized: string): string {
+  const tokens = (normalized || '').split(' ').filter(Boolean);
+  while (tokens.length > 0 && /^(SEPT?|SEPTEMBRE|JANV?|FEV|FEVRIER|MARS?|AVR|MAI|JUIN?|JUIL?|AOUT?|OCT|NOV|D[ée]C|20\d{2}|\d{2})$/.test(tokens[tokens.length - 1])) {
+    tokens.pop();
+  }
+  if (tokens.length === 0) return '';
+  tokens[tokens.length - 1] = tokens[tokens.length - 1].replace(/(SEPT?(EMBRE)?\d*|20\d{2})$/, '');
+  return tokens.join(' ').trim();
+}
+
 export type GroupMatchState = 'exact' | 'normalized' | 'ambiguous' | 'missing' | 'unmatched';
 
 export interface GroupMatch {
@@ -1125,9 +1142,11 @@ export interface GroupMatch {
  * Passes, in order of confidence:
  *   1. Exact string match
  *   2. Normalized match (accent/case/separator/trailing-digit stripping)
+ *   2.5 Session-label stripped match (`A1G`, `A1 G`, `A1G - SEP 26` resolve
+ *      against a planning group like `A1G-SEPT26`; unique hit only)
  *   3. Prefix-stripped match — a planning group like "Allemand 2BCPGE" is
  *      checked by dropping the first token (subject prefix) so "2BCPGE"
- *      can match it. Only applied when no hits were found in pass 2.
+ *      can match it. Only applied when no hits were found above.
  */
 export function matchSubmittedGroup(
   submitted: string,
@@ -1149,6 +1168,25 @@ export function matchSubmittedGroup(
   const hits = pool.filter((g) => normalizeGroupName(g) === normSubmitted);
   if (hits.length === 1) return { state: 'normalized', candidates: hits };
   if (hits.length > 1) return { state: 'ambiguous', candidates: hits };
+
+  // Pass 2.5 – session-label stripped: students write `A1G`, `A1 G`,
+  // `A1G - SEP 26` for a planning group like `A1G-SEPT26`. Compare cores
+  // with session labels removed, then space-insensitively. Unique hit
+  // resolves; several plausible cores stay ambiguous (never guessed).
+  const coreSubmitted = stripSessionLabel(normSubmitted);
+  if (coreSubmitted) {
+    const coreHits = pool.filter((g) => stripSessionLabel(normalizeGroupName(g)) === coreSubmitted);
+    if (coreHits.length === 1) return { state: 'normalized', candidates: coreHits };
+    if (coreHits.length > 1) return { state: 'ambiguous', candidates: coreHits };
+    const flatSubmitted = coreSubmitted.replace(/\s+/g, '');
+    if (flatSubmitted) {
+      const flatHits = pool.filter(
+        (g) => stripSessionLabel(normalizeGroupName(g)).replace(/\s+/g, '') === flatSubmitted
+      );
+      if (flatHits.length === 1) return { state: 'normalized', candidates: flatHits };
+      if (flatHits.length > 1) return { state: 'ambiguous', candidates: flatHits };
+    }
+  }
 
   // Pass 3 – prefix-stripped: strip the first word from each pool group name
   // and re-compare against the submitted (normalized). This handles planning

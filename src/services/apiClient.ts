@@ -389,7 +389,7 @@ export class ApiClient {
   static async updateProfile(patch: {
     name?: string;
     avatarDataUrl?: string;
-  }): Promise<{ success: boolean; user: AuthenticatedUser }> {
+  }): Promise<{ success: boolean; user: AuthenticatedUser; token?: string }> {
     const res = await fetch('/api/profile', {
       method: 'PATCH',
       headers: getAuthHeaders(),
@@ -412,6 +412,11 @@ export class ApiClient {
       (err as any).status = res.status;
       (err as any).serverMessage = (json as any)?.message;
       throw err;
+    }
+    // Persist the rotated session token (mirrors login) so the new profile
+    // survives refresh and sign-in-again flows.
+    if ((json as any)?.token) {
+      setAuthToken((json as any).token);
     }
     return json;
   }

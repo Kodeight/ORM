@@ -24,6 +24,7 @@ import {
   replacePlanningLessons,
   resolveTeachers,
   sortRequests,
+  stripSessionLabel,
   validateLessonPatch,
 } from './planningManage.ts';
 import type { TimetableSlot } from '../types/index.ts';
@@ -540,6 +541,28 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Multiple normalized hits stay ambiguous',
     matchSubmittedGroup('A', ['A-1', 'A.1']).state === 'ambiguous'
+  );
+  // --- Session-label stripping: valid names written differently resolve ---
+  const septGroups = ['A1G-SEPT26', 'A1B-SEPT26'];
+  check(
+    'Bare group code resolves against session-suffixed planning name',
+    matchSubmittedGroup('A1G', septGroups).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'Spaced variant resolves',
+    matchSubmittedGroup('A1 G', septGroups).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'Session-suffixed variant resolves',
+    matchSubmittedGroup('A1G - SEP 26', septGroups).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'Level-only input stays unresolved for review (never silently chosen)',
+    matchSubmittedGroup('A1', ['A1G-SEPT26', 'A1B-SEPT26']).state === 'unmatched'
+  );
+  check(
+    'Short level codes are never mutilated by stripping',
+    stripSessionLabel(normalizeGroupName('A2')) === 'A2'
   );
 
   // --- Group ordering: start date, never hardcoded names ---

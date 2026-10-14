@@ -86,8 +86,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('no-canvas');
         ctx.drawImage(img, 0, 0, w, h);
-        // JPEG keeps photos small; PNG fallback preserves transparency.
-        const url = canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.9);
+        // Transparency-capable inputs (PNG, WebP) stay PNG so alpha pixels
+        // survive; JPEG photos use JPEG. Never flatten transparency to black.
+        const keepAlpha = file.type === 'image/png' || file.type === 'image/webp';
+        const url = canvas.toDataURL(keepAlpha ? 'image/png' : 'image/jpeg', 0.9);
         if (url.length > 4194304) {
           setProfileMsg({ kind: 'err', text: t.settings.avatarSizeError });
           return;

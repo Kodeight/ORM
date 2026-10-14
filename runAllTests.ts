@@ -9,6 +9,7 @@ import { runTreatmentTests } from './src/server/treatmentRoutes.test.ts';
 import { runTaskAcceptanceTests } from './src/server/taskAcceptance.test.ts';
 import { runRequestsRenderTests } from './src/components/requests/requestsRender.test.ts';
 import { runSecurityAsyncTests, runSecurityTests } from './src/server/security.test.ts';
+import { runRoutingTests } from './src/services/routing.test.ts';
 
 async function main() {
   console.log('--- Running Complete ORM Test Suite ---');
@@ -74,6 +75,11 @@ async function main() {
   console.log(`securityAsync: ${secAsyncRes.passed} passed, ${secAsyncRes.failed} failed`);
   totalPassed += secAsyncRes.passed;
   totalFailed += secAsyncRes.failed;
+
+  const routingRes = runRoutingTests();
+  console.log(`routing: ${routingRes.passed} passed, ${routingRes.failed} failed`);
+  totalPassed += routingRes.passed;
+  totalFailed += routingRes.failed;
 
   console.log(`\n========================================`);
   console.log(`TOTAL SUITE RESULTS: ${totalPassed} passed, ${totalFailed} failed`);

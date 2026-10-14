@@ -3,7 +3,7 @@
  * Regression tests for ApiClient hardening around large planning payloads
  * and initialization robustness (auth shape, concurrency, no fabrication).
  */
-import { ApiClient, clearInflight, setAuthToken } from './apiClient.ts';
+import { ApiClient, clearInflight, getAuthHeaders, setAuthToken } from './apiClient.ts';
 
 export interface ApiClientTestSummary {
   passed: number;
@@ -289,6 +289,25 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
       check('Token change issues a fresh request', calls === 2, `calls=${calls}`);
     } finally {
       (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 14. Profile update persists the rotated session token (avatar/name
+  // survive refresh and sign-in-again flows).
+  {
+    const restore = mockFetch({
+      status: 200,
+      ok: true,
+      json: async () => ({ success: true, user: { id: 'u1' }, token: 'rotated-token-123' }),
+    });
+    try {
+      setAuthToken('stale-token');
+      await ApiClient.updateProfile({ name: 'New Name' });
+      const headers = getAuthHeaders() as Record<string, string>;
+      check('Rotated profile token replaces the invalidated Bearer', headers['Authorization'] === 'Bearer rotated-token-123');
+      setAuthToken(null);
+    } finally {
+      restore();
     }
   }
 

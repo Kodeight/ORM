@@ -19,6 +19,7 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
 import { PageContainer, PageSection } from './PageMotion';
 import { Logo } from './Logo';
+import { pathForSection } from '../../services/routing';
 
 interface MorePageProps {
   currentSection: NavSection;
@@ -101,9 +102,13 @@ export const MorePage: React.FC<MorePageProps> = ({
               const Icon = item.icon;
               const isActive = currentSection === item.id;
               return (
-                <button
+                <a
                   key={item.id}
-                  onClick={() => onSelectSection(item.id)}
+                  href={pathForSection(item.id)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onSelectSection(item.id);
+                  }}
                   aria-current={isActive ? 'page' : undefined}
                   className={`w-full flex items-center justify-between px-5 py-3.5 min-h-[60px] text-left transition cursor-pointer ${
                     isActive ? 'bg-red-500/15' : 'hover:bg-white/5 active:bg-white/10'
@@ -129,7 +134,7 @@ export const MorePage: React.FC<MorePageProps> = ({
                     )}
                   </span>
                   <ChevronRight className="w-4 h-4 text-neutral-300 shrink-0" />
-                </button>
+                </a>
               );
             })}
           </div>

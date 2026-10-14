@@ -90,5 +90,26 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   check('Desktop sidebar behavior intact', sidebar.includes('odak-sidebar') && sidebar.includes('onToggleCollapsed'));
   check('Desktop header keeps lg padding rule', header.includes('lg:py-4'));
 
+  // 7. Mobile dropdown triggers: comfortable touch targets scoped to
+  // max-sm only — desktop spacing, dimensions, and colors untouched.
+  const requests = readRel('components/requests/RequestsView.tsx');
+  const dashboard = readRel('components/dashboard/DashboardView.tsx');
+  const countTouch = (text: string) => (text.match(/max-sm:min-h-\[44px\]/g) || []).length;
+  const touchTotal = countTouch(requests) + countTouch(dashboard) + countTouch(header);
+  check(
+    'Mobile selects meet touch minimums via max-sm overrides',
+    touchTotal >= 7,
+    `${touchTotal} max-sm:min-h-[44px] overrides found`
+  );
+  check(
+    'Desktop select padding untouched (only max-sm: overrides added)',
+    !/(?<!max-)sm:min-h/.test(requests) && !/(?<!max-)sm:min-h/.test(dashboard),
+    'desktop sizing altered'
+  );
+  check(
+    'Dropdown labels truncate instead of overflowing',
+    requests.includes('truncate') && header.includes('truncate')
+  );
+
   return { passed, failed, logs };
 }

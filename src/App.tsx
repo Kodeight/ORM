@@ -30,6 +30,7 @@ import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
 import { isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
+import { parseRequestsQuery, pathForSection, sectionFromPath } from './services/routing';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { shouldPausePolling } from './services/pollBackoff';
@@ -54,12 +55,62 @@ export default function App() {
   const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
   const [schedulingConfig, setSchedulingConfig] = useState<SchedulingRuleConfig>(DEFAULT_SCHEDULING_CONFIG);
 
-  // Navigation State
-  const [currentSection, setCurrentSection] = useState<NavSection>('dashboard');
+  // Navigation State — synced with the address bar (real page URLs).
+  const [currentSection, setCurrentSection] = useState<NavSection>(() =>
+    sectionFromPath(window.location.pathname) || 'dashboard'
+  );
   // Last data-load failure (non-auth). Distinguishes a failed API load from
   // genuinely empty records so views never render fake successful zeros.
   const [dataError, setDataError] = useState<string | null>(null);
-  const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>('ALL');
+  // True after the first load settles (success or failure) — dashboard shows
+  // skeletons instead of misleading zeros only before this point, never on
+  // background refreshes.
+  const [dataReady, setDataReady] = useState(false);
+  const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>(() =>
+    sectionFromPath(window.location.pathname) === 'requests'
+      ? parseRequestsQuery(window.location.search).treatment
+      : 'ALL'
+  );
+  const [requestsInitialSearch, setRequestsInitialSearch] = useState<string>(() =>
+    sectionFromPath(window.location.pathname) === 'requests'
+      ? parseRequestsQuery(window.location.search).q
+      : ''
+  );
+
+  /**
+   * Central navigation: section state + address bar stay in sync so every
+   * page has a working URL (direct open, refresh, Back/Forward, new tab).
+   */
+  const navigate = (section: NavSection, filter?: string) => {
+    if (filter !== undefined && section === 'requests') {
+      setRequestsInitialFilter(filter);
+    }
+    setCurrentSection(section);
+    try {
+      const url =
+        section === 'requests' && filter !== undefined
+          ? pathForSection(section, { treatment: filter })
+          : pathForSection(section);
+      window.history.pushState({ section }, '', url);
+    } catch {
+      /* non-browser/test environments */
+    }
+  };
+
+  // Browser Back/Forward restores section + shareable requests state.
+  useEffect(() => {
+    const onPopState = () => {
+      const section = sectionFromPath(window.location.pathname) || 'dashboard';
+      setCurrentSection(section);
+      if (section === 'requests') {
+        const parsed = parseRequestsQuery(window.location.search);
+        setRequestsInitialFilter(parsed.treatment);
+        setRequestsInitialSearch(parsed.q);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [selectedRequestForDetail, setSelectedRequestForDetail] = useState<MakeUpRequest | null>(null);
   // Sidebar collapsed state — single source of truth, persisted per device.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => AppState.getSidebarCollapsed());
@@ -164,6 +215,7 @@ export default function App() {
   const loadPersistedData = async (): Promise<boolean> => {
     try {
       const data = await ApiClient.getAppData();
+      if (aliveRef.current) setDataReady(true);
       if (!aliveRef.current) return false;
       const rawSessions = data.schoolSessions || [];
       const enrichedSessions = enrichSessionsWithComputedStatus(rawSessions);
@@ -198,6 +250,7 @@ export default function App() {
       return true;
     } catch (err: any) {
       if (!aliveRef.current) return false;
+      setDataReady(true);
       if (err.message === 'UNAUTHORIZED') {
         setCurrentUser(null);
         return false;
@@ -502,7 +555,7 @@ export default function App() {
     );
     if (freshCount === 0 && conflictCount === 0 && refreshedCount === 0) {
       showToast('Aucune nouvelle demande : doublons ignorés.', 'info');
-      setCurrentSection('requests');
+      navigate('requests');
       return;
     }
     setRequests(nextRequests);
@@ -520,7 +573,7 @@ export default function App() {
       if (conflictCount > 0) parts.push(`${conflictCount} conflit(s) source à vérifier`);
       showToast(`Import : ${parts.join(', ')}.`);
     });
-    setCurrentSection('requests');
+    navigate('requests');
   };
 
   // Development Fixtures Loader (RULE 2)
@@ -563,10 +616,7 @@ export default function App() {
 
   // Navigation from Dashboard
   const handleDashboardNavigate = (section: NavSection, filter?: string) => {
-    if (filter) {
-      setRequestsInitialFilter(filter);
-    }
-    setCurrentSection(section);
+    navigate(section, filter);
   };
 
   // 2. Initial Session Check Screen (logoless, centered, large spinner)
@@ -596,7 +646,7 @@ export default function App() {
       {/* Desktop Dark Sidebar */}
       <Sidebar
         currentSection={currentSection}
-        onSelectSection={setCurrentSection}
+        onSelectSection={navigate}
         pendingRequestsCount={pendingRequestsCount}
         exceptionsCount={exceptionsCount}
         activeSession={activeSession}
@@ -629,7 +679,7 @@ export default function App() {
             + 16px breathing room, so the last action scrolls fully above
             the fixed navigation. Desktop keeps its own spacing. */}
         <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8'}`}>
-          <AnimatePresence mode="wait">
+          <AnimatePresence>
             {currentSection === 'dashboard' && (
               <DashboardView
                 key="dashboard"
@@ -641,12 +691,13 @@ export default function App() {
                 schoolSessions={schoolSessions}
                 currentUser={currentUser}
                 dataError={dataError}
+                isLoading={!dataReady}
                 onNavigate={handleDashboardNavigate}
                 onSelectSession={handleSelectActiveSession}
                 onRetryLoad={handleManualRefresh}
                 onOpenRequest={(req) => {
                   setSelectedRequestForDetail(req);
-                  setCurrentSection('requests');
+                  navigate('requests');
                 }}
               />
             )}
@@ -660,11 +711,12 @@ export default function App() {
                 activeSession={activeSession}
                 schedulingConfig={schedulingConfig}
                 initialFilter={requestsInitialFilter}
+                initialSearchQuery={requestsInitialSearch}
                 onUpdateRequest={handleUpdateRequest}
                 onBulkUpdate={handleBulkRequests}
                 onSendToExceptions={handleSendToExceptions}
                 loadError={dataError}
-                onNavigateToImports={() => setCurrentSection('imports')}
+                onNavigateToImports={() => navigate('imports')}
               />
             )}
 
@@ -678,8 +730,7 @@ export default function App() {
                 activeSession={activeSession}
                 onResolveException={handleResolveException}
                 onNavigateToRequest={() => {
-                  setRequestsInitialFilter('ALL');
-                  setCurrentSection('requests');
+                  navigate('requests', 'ALL');
                 }}
               />
             )}
@@ -772,7 +823,7 @@ export default function App() {
               <MorePage
                 key="more"
                 currentSection={currentSection}
-                onSelectSection={setCurrentSection}
+                onSelectSection={navigate}
                 pendingRequestsCount={pendingRequestsCount}
                 exceptionsCount={exceptionsCount}
                 activeSession={activeSession}
@@ -799,7 +850,7 @@ export default function App() {
       {/* Mobile Bottom Navigation (dedicated More page — no desktop sidebar) */}
       <MobileNav
         currentSection={currentSection}
-        onSelectSection={setCurrentSection}
+        onSelectSection={navigate}
         pendingRequestsCount={pendingRequestsCount}
         exceptionsCount={exceptionsCount}
       />

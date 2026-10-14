@@ -10,7 +10,7 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { LanguageProvider } from '../../i18n/LanguageContext.tsx';
-import { RequestsView } from './RequestsView.tsx';
+import { RequestsView, displayLessonTitle } from './RequestsView.tsx';
 import { TreatmentWorkflowModal } from './TreatmentWorkflowModal.tsx';
 import { BulkTreatmentModal } from './BulkTreatmentModal.tsx';
 import { DEFAULT_SCHEDULING_CONFIG } from '../../services/schedulingEngine.ts';
@@ -99,6 +99,22 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
   check('BulkTreatmentModal initial render does not crash', () => {
     render(React.createElement(BulkTreatmentModal, { requests: [req()], onClose: () => {}, onComplete: () => {} }));
   });
+
+  // Missed-lesson cell de-duplication: the date has its own line, so a
+  // title repeating it is trimmed — distinct lesson info always survives.
+  const lessonCases: Array<[string, string, string, string]> = [
+    ['date-prefixed title keeps the lesson part', '2026-10-06 L4', '2026-10-06', 'L4'],
+    ['bare date title collapses to the date line', '2026-10-06', '2026-10-06', ''],
+    ['french-format date prefix stripped', '06/10/2026 : Perfekt', '2026-10-06', 'Perfekt'],
+    ['genuine lesson title untouched', 'Lektion 5 : Perfekt', '2026-10-06', 'Lektion 5 : Perfekt'],
+    ['empty title stays empty', '', '2026-10-06', ''],
+  ];
+  for (const [name, title, date, want] of lessonCases) {
+    check(name, () => {
+      const got = displayLessonTitle(title, date);
+      if (got !== want) throw new Error(`got "${got}"`);
+    });
+  }
 
   return { passed, failed, logs };
 }

@@ -2,14 +2,15 @@ import React from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 
 /**
- * Shared entrance-motion primitives (fade-up, staggered).
+ * Shared entrance-motion primitives (fade, staggered).
  * - PageContainer: wrap a page root; staggers direct PageSection children.
  * - PageSection: one logical animation unit (heading, card row, panel...).
  *
  * Entrance replays only when the component remounts (page navigation via
  * keyed views). Filter toggles and minor state updates do not remount,
  * so animations do not replay. Respects prefers-reduced-motion.
- * Opacity/transform only — no layout-triggering animation.
+ * Opacity only — no transform offsets, so pages never slide in with a
+ * visible gap above the content and no layout jump occurs.
  */
 
 const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
@@ -43,11 +44,10 @@ export const PageSection: React.FC<{
   return (
     <motion.div
       variants={{
-        hidden: { opacity: 0, y: reduce ? 0 : 12 },
+        hidden: { opacity: 0 },
         visible: {
           opacity: 1,
-          y: 0,
-          transition: { duration: reduce ? 0 : 0.4, ease: EASE },
+          transition: { duration: reduce ? 0 : 0.3, ease: EASE },
         },
       }}
       className={className}
