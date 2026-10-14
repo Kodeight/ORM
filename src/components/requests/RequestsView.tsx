@@ -261,15 +261,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     return distinctGroups(scoped);
   };
 
-  const slotById = React.useCallback(
-    (id?: string) => (id ? slots.find((s) => s.id === id) : undefined),
-    [slots]
-  );
-
   // Column order + widths (desktop table), persisted locally. Mobile cards
-  // use a fixed sensible order.
-  type ReqColumn = 'select' | 'num' | 'student' | 'submitted' | 'level' | 'group' | 'lesson' | 'treatment' | 'availability' | 'actions';
-  const DEFAULT_COL_ORDER: ReqColumn[] = ['select', 'num', 'student', 'submitted', 'level', 'group', 'lesson', 'treatment', 'availability', 'actions'];
+  // use a fixed sensible order. No availability column: slot assignment
+  // lives in the treatment workflow and the request details.
+  type ReqColumn = 'select' | 'num' | 'student' | 'submitted' | 'level' | 'group' | 'lesson' | 'treatment' | 'actions';
+  const DEFAULT_COL_ORDER: ReqColumn[] = ['select', 'num', 'student', 'submitted', 'level', 'group', 'lesson', 'treatment', 'actions'];
   const [colOrder, setColOrder] = useState<ReqColumn[]>(() => {
     try {
       const saved = AppState.getRequestsTableLayout()?.order || [];
@@ -316,30 +312,56 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     persistLayout(DEFAULT_COL_ORDER, {});
   };
 
+  // Smooth column resize: during the drag only the live <th> width is
+  // mutated directly (no React state updates, no table re-renders per
+  // pixel). The final width commits to state + localStorage on release,
+  // so persistence matches exactly what was previewed — no jump.
+  const resizeDrag = React.useRef<{ col: ReqColumn; startX: number; baseW: number; th: HTMLElement | null; latest: number } | null>(null);
+
   const onResizeStart = (e: React.PointerEvent, col: ReqColumn) => {
     e.preventDefault();
     e.stopPropagation();
-    const startX = e.clientX;
-    const startW = colWidths[col] || 0;
-    const el = (e.target as HTMLElement).closest('th');
-    const baseW = startW || el?.getBoundingClientRect().width || 120;
+    const th = (e.target as HTMLElement).closest('th');
+    const baseW = Math.round(colWidths[col] || th?.getBoundingClientRect().width || 120);
+    if (th) th.style.width = `${baseW}px`;
+    resizeDrag.current = { col, startX: e.clientX, baseW, th, latest: baseW };
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
     const move = (ev: PointerEvent) => {
-      const w = Math.max(64, Math.round(baseW + (ev.clientX - startX)));
-      setColWidths((prev) => {
-        const next = { ...prev, [col]: w };
-        return next;
+      const r = resizeDrag.current;
+      if (!r) return;
+      // rAF-throttled: at most one style write per frame, computed from the
+      // drag origin (no accumulated rounding drift).
+      if ((r as { queued?: boolean }).queued) return;
+      (r as { queued?: boolean }).queued = true;
+      requestAnimationFrame(() => {
+        const live = resizeDrag.current;
+        if (live) {
+          (live as { queued?: boolean }).queued = false;
+          live.latest = Math.max(64, Math.round(live.baseW + (ev.clientX - live.startX)));
+          if (live.th) live.th.style.width = `${live.latest}px`;
+        }
       });
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      const r = resizeDrag.current;
+      resizeDrag.current = null;
+      if (!r) return;
+      const finalW = r.latest;
       setColWidths((prev) => {
-        persistLayout(colOrder, prev);
-        return prev;
+        const next = { ...prev, [r.col]: finalW };
+        persistLayout(colOrder, next);
+        return next;
       });
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const onColumnDrop = (e: React.DragEvent, target: ReqColumn) => {
@@ -510,7 +532,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       case 'group': return t.requests.colGroup;
       case 'lesson': return t.requests.colLesson;
       case 'treatment': return t.requests.colTreatment;
-      case 'availability': return t.requests.colAvailability;
       case 'actions': return t.requests.colAction;
       default: return col;
     }
@@ -549,37 +570,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             ⚠ {t.requests.groupMatchReview}
           </div>
         ) : null}
-      </div>
-    );
-  };
-
-  const renderAvailabilityCell = (req: MakeUpRequest) => {
-    const confirmed = slotById(req.confirmedSlotId);
-    if (confirmed) {
-      return (
-        <div className="text-[11px] leading-snug">
-          <span className="font-bold text-emerald-300 block">{t.requests.availConfirmed}</span>
-          <span className="text-neutral-300 font-mono">{confirmed.dayOfWeek} {confirmed.date} · {confirmed.startTime}</span>
-        </div>
-      );
-    }
-    const proposed = slotById(req.proposedSlotId);
-    if (proposed) {
-      return (
-        <div className="text-[11px] leading-snug">
-          <span className="font-bold text-amber-300 block">{t.requests.availProposed}</span>
-          <span className="text-neutral-300 font-mono">{proposed.dayOfWeek} {proposed.date} · {proposed.startTime}</span>
-        </div>
-      );
-    }
-    return (
-      <div className="text-[11px] leading-snug">
-        <span className="text-neutral-400 block">
-          {t.availability[req.availabilityStatus] || req.availabilityStatus}
-        </span>
-        {(req.status === 'NEW' || req.status === 'READY_FOR_REVIEW') && (
-          <span className="text-neutral-500">{t.requests.availWaiting}</span>
-        )}
       </div>
     );
   };
@@ -638,8 +628,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         );
       case 'treatment':
         return renderTreatmentBadge(req);
-      case 'availability':
-        return renderAvailabilityCell(req);
       case 'actions':
         return (
           <button
@@ -871,6 +859,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       )}
                       <span
                         onPointerDown={(e) => onResizeStart(e, col)}
+                        onDragStart={(e) => {
+                          // Never start a column reorder from the resize grip.
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
                         title={t.requests.colResizeHint}
                         className="absolute right-0 top-0 h-full w-2 cursor-col-resize touch-none"
                       />
@@ -893,7 +886,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       {colOrder.map((col) => (
                         <td
                           key={col}
-                          className={`px-4 py-3 min-w-0 ${col === 'actions' ? 'text-right whitespace-nowrap' : ''} ${col === 'treatment' || col === 'availability' ? 'whitespace-nowrap' : ''}`}
+                          className={`px-4 py-3 min-w-0 ${col === 'actions' ? 'text-right whitespace-nowrap' : ''} ${col === 'treatment' ? 'whitespace-nowrap' : ''}`}
                         >
                           {renderCell(col, req, rowIdx)}
                         </td>
@@ -965,7 +958,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     {renderTreatmentBadge(req)}
                     {getSourceStatusBadge(req.sourceStatus)}
                   </div>
-                  <div>{renderAvailabilityCell(req)}</div>
                   <button
                     onClick={() => setSelectedRequest(req)}
                     className="w-full py-2 rounded-lg border border-white/10 bg-white/5 text-neutral-100 hover:bg-white/10 text-xs font-bold transition cursor-pointer min-h-[40px]"

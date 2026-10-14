@@ -38,6 +38,8 @@ export interface SessionSyncResult {
   /** Valid rows mapped to requests (fresh + matched-existing). */
   valid: number;
   fresh: number;
+  /** Existing rows whose source fields were backfilled/refreshed. */
+  refreshed: number;
   conflicts: number;
   skippedRows: number;
   failedRows: number;
@@ -110,6 +112,7 @@ export async function syncSessionFromSheet(
     inspected: 0,
     valid: 0,
     fresh: 0,
+    refreshed: 0,
     conflicts: 0,
     skippedRows: 0,
     failedRows: 0,
@@ -156,7 +159,7 @@ export async function syncSessionFromSheet(
 
     const current = await getAppDataAsync('sheets-sync:base');
     const scoped = current.requests.filter((rq) => rq.schoolSessionId === session.id);
-    const { nextRequests, nextExceptions, freshCount, conflictCount } = reconcileImport(
+    const { nextRequests, nextExceptions, freshCount, conflictCount, refreshedCount } = reconcileImport(
       scoped,
       incoming,
       current.exceptions.filter((e) => e.schoolSessionId === session.id)
@@ -184,6 +187,7 @@ export async function syncSessionFromSheet(
       inspected: report.totalRead,
       valid: validRows.length,
       fresh: freshCount,
+      refreshed: refreshedCount,
       conflicts: conflictCount,
       skippedRows: rejectedRows.length,
       failedRows: 0,
@@ -224,7 +228,7 @@ export async function syncAllSessionsFromSheets(): Promise<SheetsSyncSummary> {
       if (!r) return s;
       const summary =
         r.outcome === 'synced'
-          ? `OK ${r.fresh} nouvelles, ${r.conflicts} conflit(s), ${r.skippedRows} ignorée(s) sur ${r.inspected}`
+          ? `OK ${r.fresh} nouvelles, ${r.refreshed} actualisée(s), ${r.conflicts} conflit(s), ${r.skippedRows} ignorée(s) sur ${r.inspected}`
           : r.outcome === 'skipped'
             ? `Ignorée (${r.skipReason || 'non configurée'})`
             : `Échec (${r.errorCode || 'SYNC_FAILED'})`;

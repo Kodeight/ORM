@@ -54,6 +54,7 @@ export interface RecommendResponse {
   missedLesson?: ResolvedMissedLessonDTO;
   regularSchedule?: ResolvedScheduleDTO;
   preferredDate: string | null;
+  preferredAfter?: string | null;
   aiAnalysis?: RequestAIAnalysis;
   aiUnavailable?: string;
   candidates: RankedCandidate[];

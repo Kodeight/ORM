@@ -27,6 +27,7 @@ import {
   INITIAL_TIMETABLE,
 } from '../services/mockData.ts';
 import { enrichSessionsWithComputedStatus } from '../services/sessionService.ts';
+import { applyRowLevelSecurity } from './rls.ts';
 import { isPlaceholderSpreadsheetId, extractSpreadsheetId } from './googleSheets.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
 
@@ -60,7 +61,10 @@ if (rawDbUrlData) {
         payload TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-    `).catch(err => {
+    `).then(() => {
+      // Row Level Security lockdown (best-effort, never blocks boot).
+      applyRowLevelSecurity((sql) => pgPool!.query(sql)).catch(() => {});
+    }).catch(err => {
       console.error('Failed to initialize app_data table in PostgreSQL:', err);
     });
   } catch (err) {

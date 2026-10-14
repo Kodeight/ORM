@@ -32,7 +32,6 @@ import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, appl
 import { isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
-import { Logo } from './components/layout/Logo';
 import { shouldPausePolling } from './services/pollBackoff';
 import { useLanguage } from './i18n/LanguageContext';
 import { motion, AnimatePresence } from 'motion/react';
@@ -496,12 +495,12 @@ export default function App() {
     // Reconciliation (pure helper): fresh rows pass, identical re-imports
     // are skipped, source-color changes preserve ORM decisions and open
     // reviewable conflicts instead of overwriting.
-    const { nextRequests, nextExceptions, freshCount, conflictCount } = reconcileImport(
+    const { nextRequests, nextExceptions, freshCount, conflictCount, refreshedCount } = reconcileImport(
       requests,
       scoped,
       exceptions
     );
-    if (freshCount === 0 && conflictCount === 0) {
+    if (freshCount === 0 && conflictCount === 0 && refreshedCount === 0) {
       showToast('Aucune nouvelle demande : doublons ignorés.', 'info');
       setCurrentSection('requests');
       return;
@@ -517,6 +516,7 @@ export default function App() {
       }
       await loadPersistedData();
       const parts = [`${freshCount} nouvelle(s)`];
+      if (refreshedCount > 0) parts.push(`${refreshedCount} actualisée(s) depuis le tableur`);
       if (conflictCount > 0) parts.push(`${conflictCount} conflit(s) source à vérifier`);
       showToast(`Import : ${parts.join(', ')}.`);
     });
@@ -569,12 +569,11 @@ export default function App() {
     setCurrentSection(section);
   };
 
-  // 2. Initial Session Check Screen
+  // 2. Initial Session Check Screen (logoless, centered, large spinner)
   if (isVerifyingSession) {
     return (
-      <div className="min-h-screen bg-neutral-950 flex flex-col justify-center items-center p-6 text-white select-none">
-        <Logo className="h-14 w-auto" wrapClassName="mb-4" />
-        <div className="w-6 h-6 border-2 border-neutral-700 border-t-red-600 rounded-full animate-spin mb-3" />
+      <div className="min-h-dvh bg-neutral-950 flex flex-col justify-center items-center p-6 text-white select-none">
+        <div className="w-10 h-10 border-[3px] border-neutral-700 border-t-red-600 rounded-full animate-spin mb-4" role="status" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...
         </p>

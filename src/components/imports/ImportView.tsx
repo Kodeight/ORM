@@ -477,10 +477,11 @@ export const ImportView: React.FC<ImportViewProps> = ({
       }
       const sessions = Array.isArray(data.sessions) ? data.sessions : [];
       const fresh = sessions.reduce((n: number, s: any) => n + (s.fresh || 0), 0);
+      const refreshed = sessions.reduce((n: number, s: any) => n + (s.refreshed || 0), 0);
       const conflicts = sessions.reduce((n: number, s: any) => n + (s.conflicts || 0), 0);
       const failed = sessions.filter((s: any) => s.outcome === 'failed');
       setAutoSyncResult(
-        `Synchronisation terminée : ${fresh} nouvelle(s), ${conflicts} conflit(s)` +
+        `Synchronisation terminée : ${fresh} nouvelle(s), ${refreshed} actualisée(s), ${conflicts} conflit(s)` +
           (failed.length > 0 ? `, ${failed.length} session(s) en échec.` : '.')
       );
       onSyncCompleted?.();

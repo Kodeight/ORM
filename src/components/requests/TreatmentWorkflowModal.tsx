@@ -81,6 +81,30 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     }
   };
 
+  // Marks the request as genuinely impossible for now: persisted
+  // NEEDS_REVIEW (red row, status-driven — changing the status recolors).
+  // Client-side decision like the availability tracker; the request stays
+  // eligible for a later retry.
+  const handleMarkImpossible = () => {
+    if (confirming) return;
+    const updated: MakeUpRequest = {
+      ...request,
+      status: 'NEEDS_REVIEW',
+      auditLog: [
+        {
+          id: `aud-${Date.now().toString(36)}`,
+          timestamp: new Date().toLocaleString(),
+          action: 'TREATMENT_IMPOSSIBLE',
+          performedBy: 'coordinateur',
+          details: `Aucune séance éligible — marqué impossible à traiter pour l’instant.${data?.noSessionExplanation?.length ? ` Contraintes : ${data.noSessionExplanation.join(' ; ')}` : ''}`.slice(0, 500),
+        },
+        ...request.auditLog,
+      ],
+    };
+    setDone(updated);
+    onTreated(updated);
+  };
+
   const contactLine = (r: MakeUpRequest) => {
     const bits = [r.studentName, r.studentPhone || r.studentEmail || '', r.scheduledDate || '', r.level].filter(Boolean);
     return bits.join(' · ');
@@ -204,16 +228,32 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 {t.treatment.studentPreference} <span className="font-bold text-white font-mono">{data.preferredDate}</span>
               </p>
             )}
+            {data.preferredAfter && (
+              <p className="text-[11px] text-neutral-300">
+                {t.treatment.studentPreferenceAfter} <span className="font-bold text-white font-mono">{data.preferredAfter}</span>
+              </p>
+            )}
 
             {/* Proposed sessions */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">{t.treatment.proposedSessions}</h3>
               {data.candidates.filter((c) => c.eligible).length === 0 ? (
-                <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs text-center space-y-1.5">
+                <div className="p-4 rounded-xl border border-red-500/30 bg-red-500/10 text-red-200 text-xs text-center space-y-1.5">
                   <p className="font-bold">{t.treatment.noSession}</p>
                   {(data.noSessionExplanation || []).map((reason, i) => (
-                    <p key={i} className="text-amber-200/90">{reason}</p>
+                    <p key={i} className="text-red-200/90">{reason}</p>
                   ))}
+                  {request.status === 'NEEDS_REVIEW' ? (
+                    <p className="font-bold">{t.treatment.impossibleMarked}</p>
+                  ) : (
+                    <button
+                      onClick={handleMarkImpossible}
+                      disabled={confirming}
+                      className="mt-1 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                    >
+                      {t.treatment.markImpossible}
+                    </button>
+                  )}
                 </div>
               ) : (
                 data.candidates.filter((c) => c.eligible).map((c) => (
@@ -235,6 +275,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                         {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
                         {c.matchesPreference && (
                           <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                        )}
+                        {!c.matchesPreference && c.satisfiesAfter && (
+                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
                         )}
                       </p>
                       <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
@@ -271,11 +314,18 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
 
         {done && (
           <div className="space-y-3">
-            <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs text-center space-y-1">
-              <CheckCircle className="w-6 h-6 mx-auto" />
-              <p className="font-bold text-sm">{t.treatment.done}</p>
-              <p className="font-mono">{contactLine(done)}</p>
-            </div>
+            {done.status === 'NEEDS_REVIEW' && !done.confirmedSlotId ? (
+              <div className="p-4 rounded-xl border border-red-500/30 bg-red-500/10 text-red-200 text-xs text-center space-y-1">
+                <AlertTriangle className="w-6 h-6 mx-auto" />
+                <p className="font-bold text-sm">{t.treatment.impossibleDone}</p>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs text-center space-y-1">
+                <CheckCircle className="w-6 h-6 mx-auto" />
+                <p className="font-bold text-sm">{t.treatment.done}</p>
+                <p className="font-mono">{contactLine(done)}</p>
+              </div>
+            )}
             <div className="flex gap-2">
               <button onClick={copyContact} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
                 <Copy className="w-3.5 h-3.5" /> {copied ? t.common.copied : t.common.copy}

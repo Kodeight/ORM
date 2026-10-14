@@ -127,6 +127,20 @@ export async function runGeminiTests(): Promise<GeminiTestSummary> {
   const valid = await analyzeRequest(SRC_INPUT, { generate: mockGenerate(VALID_JSON) });
   check('Valid structured response validates', valid.summary === 'Résumé de test.' && valid.needsManualContact === true);
 
+  let captured = '';
+  const capture: GenerateFn = async (args) => {
+    captured = args.contents;
+    return VALID_JSON;
+  };
+  await analyzeRequest(
+    { ...SRC_INPUT, candidateGroups: ['A1G-SEPT26', 'A1B-SEPT26'], planningContext: '2026-10-06 | A1G-SEPT26 | Mardi 18:00-20:00 | Dr Test | Lektion 1' },
+    { generate: capture }
+  );
+  check(
+    'Group-aware analysis receives candidate groups + planning extract',
+    captured.includes('A1G-SEPT26') && captured.includes('Lektion 1') && captured.includes('CANDIDATE PLANNING GROUPS')
+  );
+
   await expectCode('Malformed JSON → GEMINI_BAD_RESPONSE', () => analyzeRequest(SRC_INPUT, { generate: mockGenerate('not json at all') }), 'GEMINI_BAD_RESPONSE');
   await expectCode(
     'Schema-invalid output → GEMINI_BAD_RESPONSE',

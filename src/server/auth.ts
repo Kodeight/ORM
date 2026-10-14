@@ -13,6 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
+import { applyRowLevelSecurity } from './rls.ts';
 
 // Defensive check: prevent client-side execution
 if (typeof window !== 'undefined') {
@@ -145,6 +146,9 @@ export async function ensureDatabaseTables(): Promise<void> {
     // Idempotent profile-management migrations (safe to re-run on every boot).
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`).catch(() => {});
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`).catch(() => {});
+
+    // Row Level Security lockdown (best-effort, never blocks boot or login).
+    await applyRowLevelSecurity((sql) => pgPool.query(sql)).catch(() => {});
 
     // Synchronize configured administrator hash from store or environment into PostgreSQL
     let seedHash = process.env.ADMIN_PASSWORD_HASH || '';

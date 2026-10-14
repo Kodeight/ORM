@@ -219,7 +219,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                             >
                               {row.data.candidates.filter((c) => c.eligible).map((c) => (
                                 <option key={c.slotId} value={c.slotId}>
-                                  {c.date} {c.startTime} · {c.teacherName}{c.matchesPreference ? ' ★' : ''}
+                                  {c.date} {c.startTime} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
                                 </option>
                               ))}
                               {row.data.candidates.filter((c) => c.eligible).length === 0 && (

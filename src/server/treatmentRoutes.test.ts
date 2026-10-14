@@ -8,8 +8,11 @@
  *   revalidation at commit time).
  */
 import {
+  buildPlanningContext,
+  parseStudentPreferredAfter,
   parseStudentPreferredDate,
   rankCandidatesWithPreference,
+  scopeTimetableForConflict,
   validateTreatmentConfirm,
 } from './treatmentRoutes.ts';
 import type { MakeUpRequest } from '../types/index.ts';
@@ -170,6 +173,68 @@ export function runTreatmentTests(): TreatmentTestSummary {
     'rejected'
   );
   check('Duplicate rejection is idempotent', dupReject.ok === true && dupReject.duplicate === true);
+
+  // -- "After date" preference ------------------------------------------------
+  check(
+    'French after-date preference extracted',
+    parseStudentPreferredAfter(baseRequest({ missedDate: '', reason: 'préférablement après le 15/10/2026' })) === '2026-10-15'
+  );
+  check(
+    'ISO after-date preference extracted',
+    parseStudentPreferredAfter(baseRequest({ missedDate: '', reason: 'à partir du 2026-10-20, merci' })) === '2026-10-20'
+  );
+  check(
+    'Unrelated missed-lesson date never becomes a lower bound',
+    parseStudentPreferredAfter(baseRequest({ missedDate: '2026-10-06', reason: 'Absent malade' })) === null
+  );
+  check(
+    'Marker without a nearby date yields no bound',
+    parseStudentPreferredAfter(baseRequest({ missedDate: '', reason: 'après les vacances' })) === null
+  );
+  const afterRanked = rankCandidatesWithPreference(
+    [cand('s1', '2026-10-18', 90, true), cand('s2', '2026-10-25', 40, true)],
+    null,
+    '2026-10-20'
+  );
+  check(
+    'Slots before the after-date bound are demoted (closest valid kept first)',
+    afterRanked[0].slotId === 's2' && afterRanked[0].satisfiesAfter === true && afterRanked[1].satisfiesAfter === false
+  );
+
+  // -- Own-group conflict scoping ---------------------------------------------
+  const tt = [
+    { schoolSessionId: 'sess-a', groupName: 'MINE' },
+    { schoolSessionId: 'sess-a', groupName: 'OTHER' },
+    { schoolSessionId: 'sess-b', groupName: 'MINE' },
+  ];
+  check(
+    'Conflict detection scoped to the student own group',
+    scopeTimetableForConflict(tt, 'sess-a', ['mine']).length === 1
+  );
+  check(
+    'Unresolved group falls back to the full session timetable',
+    scopeTimetableForConflict(tt, 'sess-a', []).length === 2
+  );
+  check(
+    'Resolved group with no entries falls back safely',
+    scopeTimetableForConflict(tt, 'sess-a', ['GHOST']).length === 2
+  );
+
+  // -- Planning extract for Gemini ----------------------------------------------
+  const ctxLessons = [
+    { date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'MINE', level: 'A1.1', teacherName: 'T', lessonTitle: 'L1' },
+    { date: '2026-10-13', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'OTHER', level: 'A1.1', teacherName: 'T', lessonTitle: 'L2' },
+    { date: '2026-09-01', dayName: 'Lundi', startTime: '18:00', endTime: '20:00', groupName: 'MINE', level: 'A1.1', teacherName: 'T', lessonTitle: 'L0' },
+  ];
+  const ctx = buildPlanningContext(ctxLessons, ['MINE'], 'A1.1', '2026-10-01');
+  check(
+    'Planning extract lists real own-group lessons chronologically',
+    ctx.includes('2026-10-06 | MINE') && ctx.indexOf('2026-10-06') < ctx.indexOf('2026-10-13')
+  );
+  check(
+    'Planning extract excludes lessons before the anchor',
+    !ctx.includes('2026-09-01')
+  );
 
   // -- Translation parity (Phase 8): every new treatment/bulk/sync key exists
   // in both locales so language switching never renders blanks ------------

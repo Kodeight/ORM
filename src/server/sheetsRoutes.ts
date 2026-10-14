@@ -23,6 +23,7 @@ import {
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import { syncAllSessionsFromSheets, syncSessionFromSheet } from './sheetsSync.ts';
 import { canManageUsers } from './auth.ts';
+import { sheetsReadLimit, sheetsWriteLimit } from './rateLimit.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsRoutes.ts is server-only and must never be loaded in browser bundles.');
@@ -84,7 +85,7 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
    * Verifies access AND, when a worksheet is given, that the exact tab
    * exists — returning the real tab inventory plus rename suggestions.
    */
-  router.post('/test-spreadsheet', requireAuth, async (req, res) => {
+  router.post('/test-spreadsheet', requireAuth, sheetsReadLimit(), async (req, res) => {
     try {
       const { spreadsheetId, worksheetName } = req.body || {};
       if (!spreadsheetId || typeof spreadsheetId !== 'string' || !spreadsheetId.trim()) {
@@ -144,8 +145,8 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
     }
   };
 
-  router.post('/worksheets', requireAuth, handleWorksheets);
-  router.get('/worksheets', requireAuth, handleWorksheets);
+  router.post('/worksheets', requireAuth, sheetsReadLimit(), handleWorksheets);
+  router.get('/worksheets', requireAuth, sheetsReadLimit(), handleWorksheets);
 
   /**
    * POST / GET /api/sheets/import-session { spreadsheetId, worksheetName, schoolSessionId? }
@@ -190,8 +191,8 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
     }
   };
 
-  router.post('/import-session', requireAuth, handleImportSession);
-  router.get('/import-session', requireAuth, handleImportSession);
+  router.post('/import-session', requireAuth, sheetsReadLimit(), handleImportSession);
+  router.get('/import-session', requireAuth, sheetsReadLimit(), handleImportSession);
 
   /**
    * POST /api/sheets/sync — manual trigger of the automatic sync pipeline
@@ -199,7 +200,7 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
    * idempotent, decisions preserved. Per-session outcomes reported honestly:
    * synced | skipped (not configured) | failed (error code, no secrets).
    */
-  router.post('/sync', requireAuth, async (_req, res) => {
+  router.post('/sync', requireAuth, sheetsWriteLimit(), async (_req, res) => {
     try {
       const summary = await syncAllSessionsFromSheets();
       res.json({ success: true, ...summary });
@@ -231,7 +232,7 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
    *    booking counters from persisted assignments.
    * The Google Sheet itself is never modified.
    */
-  router.post('/reset-import', requireAuth, async (req, res) => {
+  router.post('/reset-import', requireAuth, sheetsWriteLimit(), async (req, res) => {
     if (!canManageUsers((req as any).user?.role)) {
       return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Reset requires an administrator account.' });
     }
@@ -345,7 +346,7 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         `${opId}:restore`
       );
 
-      const duplicatesSkipped = Math.max(0, (syncResult.valid || 0) - syncResult.fresh - syncResult.conflicts);
+      const duplicatesSkipped = Math.max(0, (syncResult.valid || 0) - syncResult.fresh - syncResult.conflicts - (syncResult.refreshed || 0));
       return res.json({
         success: true,
         completedAt,

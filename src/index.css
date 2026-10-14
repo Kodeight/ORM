@@ -346,6 +346,8 @@ html[data-theme="light"] .font-mono { color: inherit; }
 .orm-row-today { background-color: rgba(16, 185, 129, 0.10); }
 .orm-row-other { background-color: rgba(245, 158, 11, 0.10); }
 .orm-row-rejected { background-color: rgba(239, 68, 68, 0.10); }
+.orm-row-review { background-color: rgba(239, 68, 68, 0.10); }
 html[data-theme="light"] .orm-row-today { background-color: rgba(4, 120, 87, 0.12); }
 html[data-theme="light"] .orm-row-other { background-color: rgba(245, 158, 11, 0.14); }
 html[data-theme="light"] .orm-row-rejected { background-color: rgba(220, 38, 38, 0.10); }
+html[data-theme="light"] .orm-row-review { background-color: rgba(220, 38, 38, 0.10); }

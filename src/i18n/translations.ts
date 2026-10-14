@@ -364,6 +364,11 @@ export const translations = {
       fromPlanning: 'Planning',
       persistedStatus: 'Statut de traitement enregistré',
       scheduledOn: 'Séance planifiée le',
+      studentPreferenceAfter: 'Préférence : à partir du',
+      satisfiesAfter: 'Après la date souhaitée',
+      markImpossible: 'Marquer comme impossible pour l’instant',
+      impossibleMarked: 'Déjà marquée impossible — ligne rouge, modifiable via le statut.',
+      impossibleDone: 'Marquée impossible — ligne rouge jusqu’à changement de statut.',
     },
     bulk: {
       action: 'Traiter en masse',
@@ -1023,6 +1028,11 @@ export const translations = {
       fromPlanning: 'Planning',
       persistedStatus: 'Recorded treatment status',
       scheduledOn: 'Session scheduled on',
+      studentPreferenceAfter: 'Preference: from',
+      satisfiesAfter: 'After requested date',
+      markImpossible: 'Mark as impossible for now',
+      impossibleMarked: 'Already marked impossible — red row, change the status to recolor.',
+      impossibleDone: 'Marked impossible — red row until the status changes.',
     },
     bulk: {
       action: 'Bulk treat',

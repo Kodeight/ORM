@@ -35,6 +35,7 @@ import {
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
 import { distinctGroups, matchSubmittedGroup } from '../services/planningManage.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
+import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
   AI_ANALYSIS_SCHEMA_VERSION,
   MakeUpRequest,
@@ -186,6 +187,32 @@ export function resolveRegularSchedule(
   };
 }
 
+/**
+ * Extracts a "preferably on/after a date" constraint from free text, e.g.
+ * "préférablement après le 15/10/2026", "à partir du 2026-10-20", "after
+ * Oct 20". Returns ISO YYYY-MM-DD or null. Explicit exact-date preferences
+ * (parseStudentPreferredDate) take precedence over this lower bound.
+ */
+export function parseStudentPreferredAfter(
+  req: Pick<MakeUpRequest, 'missedDate' | 'reason' | 'missedLessonTitle'>
+): string | null {
+  const text = `${req.reason || ''}\n${req.missedLessonTitle || ''}\n${req.missedDate || ''}`;
+  const lowered = text.toLowerCase();
+  const markers = ['après le', 'apres le', 'à partir du', 'a partir du', 'partir du', 'after', 'starting', 'from'];
+  const hasMarker = markers.some((m) => lowered.includes(m));
+  if (!hasMarker) return null;
+  // Only a date written right after the marker counts: an 80-char window
+  // past the first marker. Unrelated dates elsewhere (e.g. the missed
+  // lesson date) must not become a lower bound by accident.
+  let idx = -1;
+  for (const m of markers) {
+    const i = lowered.indexOf(m);
+    if (i !== -1 && (idx === -1 || i < idx)) idx = i;
+  }
+  const dates = extractMentionedDates(text.slice(idx, idx + 80));
+  return dates.length > 0 ? dates[0] : null;
+}
+
 export interface RankedCandidate {
   slotId: string;
   date: string;
@@ -198,6 +225,8 @@ export interface RankedCandidate {
   score: number;
   eligible: boolean;
   matchesPreference: boolean;
+  /** Eligible slot on/after the student's "after date" lower bound. */
+  satisfiesAfter: boolean;
   explanation: string;
   rejectionReasons: string[];
 }
@@ -205,8 +234,9 @@ export interface RankedCandidate {
 /**
  * Ranks engine recommendations with the mandated decision priority:
  * 1. eligible candidates matching an explicit student date preference first
- *    (by engine score), 2. then remaining eligible by engine score
- *    (engine already encodes proximity), 3. ineligible last (for honest
+ *    (by engine score), 2. then eligible candidates satisfying the
+ *    "after date" lower bound, 3. then remaining eligible by engine score
+ *    (engine already encodes proximity), 4. ineligible last (for honest
  *    "no session available" reporting). Pure — no network, no Gemini.
  */
 export function rankCandidatesWithPreference(
@@ -217,7 +247,8 @@ export function rankCandidatesWithPreference(
     explanation: string;
     rejectionReasons: string[];
   }>,
-  preferredDate: string | null
+  preferredDate: string | null,
+  preferredAfter: string | null = null
 ): RankedCandidate[] {
   const mapped: RankedCandidate[] = recs.map((r) => ({
     slotId: r.slot.id,
@@ -231,15 +262,61 @@ export function rankCandidatesWithPreference(
     score: r.score,
     eligible: r.isEligible,
     matchesPreference: Boolean(preferredDate && r.isEligible && r.slot.date === preferredDate),
+    satisfiesAfter: Boolean(r.isEligible && preferredAfter && r.slot.date >= preferredAfter),
     explanation: r.explanation,
     rejectionReasons: r.rejectionReasons,
   }));
   return mapped.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
     if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
+    if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
     if (b.score !== a.score) return b.score - a.score;
     return a.date.localeCompare(b.date);
   });
+}
+
+/**
+ * Builds the bounded authoritative Planning extract sent to Gemini so it
+ * reasons about the student's actual group and real lessons (never
+ * invented ones). Resolved-group lessons first, then same-level lessons,
+ * chronological, capped. Pure.
+ */
+export function buildPlanningContext(
+  timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string }>,
+  resolvedGroups: string[],
+  level: string,
+  since: string | null,
+  limit = 12
+): string {
+  const lowered = new Set(resolvedGroups.map((g) => g.toLowerCase()));
+  const levelRows = timetableScoped.filter(
+    (l) => l.date && (!since || l.date >= since) && levelsCompatible(l.level, level)
+  );
+  const own = levelRows.filter((l) => lowered.has((l.groupName || '').toLowerCase()));
+  const pool = [...own, ...levelRows.filter((l) => !own.includes(l))]
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''))
+    .slice(0, limit);
+  return pool
+    .map((l) => `${l.date} | ${l.groupName} | ${l.dayName} ${l.startTime}${l.endTime ? `-${l.endTime}` : ''} | ${l.teacherName} | ${l.lessonTitle || ''}`)
+    .join('\n')
+    .slice(0, 2000);
+}
+
+/**
+ * Narrows the timetable used for conflict detection to the student's own
+ * resolved group(s). A make-up in another same-level group must not be
+ * rejected because some unrelated group has class that day — only the
+ * student's own sessions are real conflicts. Falls back to the full
+ * session timetable when the group is unresolved (safe direction).
+ */
+export function scopeTimetableForConflict<
+  T extends { schoolSessionId: string; groupName: string },
+>(timetable: T[], sessionId: string, resolvedGroups: string[]): T[] {
+  const scoped = timetable.filter((t) => t.schoolSessionId === sessionId);
+  if (resolvedGroups.length === 0) return scoped;
+  const lowered = new Set(resolvedGroups.map((g) => g.toLowerCase()));
+  const own = scoped.filter((t) => lowered.has((t.groupName || '').toLowerCase()));
+  return own.length > 0 ? own : scoped;
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +409,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
    * candidates ranked with student-preference priority, Gemini request
    * interpretation best-effort (never fabricated on failure).
    */
-  router.post('/recommend', requireAuth, async (req, res) => {
+  router.post('/recommend', requireAuth, treatmentLimit(), async (req, res) => {
     const { requestId } = req.body || {};
     if (!requestId || typeof requestId !== 'string') {
       return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
@@ -389,7 +466,13 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         }
       }
 
-      // Gemini request interpretation (best-effort). On failure the engine
+      // Student scheduling constraints from free text: exact preferred date
+      // plus an "after date" lower bound ("préférablement après le …").
+      const preferredAfter = parseStudentPreferredAfter(target);
+
+      // Gemini request interpretation (best-effort), grounded in the real
+      // candidate groups + Planning extract so it interprets the submitted
+      // group and dates against authoritative records. On failure the engine
       // ranking still runs on real Planning data; the failure is reported.
       let aiAnalysis: RequestAIAnalysis | undefined;
       let aiUnavailable: string | undefined;
@@ -399,6 +482,12 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
           target.aiAnalysis.status !== 'AVAILABLE' ||
           target.aiAnalysis.sourceHash !== computeRequestSourceHash(target);
         if (needsFresh) {
+          const planningContext = buildPlanningContext(
+            scopedTimetable,
+            groupMatch.candidates || [],
+            target.level,
+            preferredAfter || parseStudentPreferredDate(target)
+          );
           const validated = await analyzeRequest({
             requestId: target.id,
             sessionShortCode: session.shortCode,
@@ -411,6 +500,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             missedDate: target.missedDate,
             reason: target.reason,
             submissionDate: target.submissionDate,
+            candidateGroups: groupCandidates.slice(0, 40),
+            planningContext,
           });
           aiAnalysis = {
             requestId: target.id,
@@ -442,22 +533,28 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
 
       // Step 3 — locate the actual missed lesson + regular schedule in the
       // real Planning. Both are advisory: unknown values are explained and
-      // the alternative search continues regardless.
-      const missedLesson = resolveMissedLesson(current, scopedTimetable, resolvedGroups);
-      const regularSchedule = resolveRegularSchedule(current, scopedTimetable, resolvedGroups);
+      // the alternative search continues regardless. Uses `target` (the
+      // record loaded above) — `current` is only defined after the reload
+      // below; referencing it here threw a TDZ ReferenceError (HTTP 500).
+      const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups);
+      const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
 
       // Authoritative engine evaluation + preference-priority ranking.
+      // Conflict detection is scoped to the student's own resolved group:
+      // a same-level make-up must not be rejected because an unrelated
+      // group has class at that time.
       const fresh = await getAppDataAsync(`${opId}:slots`);
       const current = fresh.requests.find((r) => r.id === target.id) || target;
+      const conflictTimetable = scopeTimetableForConflict(fresh.timetable, target.schoolSessionId, resolvedGroups);
       const recs = evaluateCandidateSlots(
         current,
         fresh.slots,
-        fresh.timetable,
+        conflictTimetable,
         fresh.requests.filter((r) => r.id !== current.id && (r.status === 'CONFIRMED' || r.status === 'APPROVED')),
         fresh.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
       );
       const preferredDate = parseStudentPreferredDate(current);
-      const candidates = rankCandidatesWithPreference(recs, preferredDate);
+      const candidates = rankCandidatesWithPreference(recs, preferredDate, preferredAfter);
 
       // Honest zero-result explanation: aggregate the real blocking
       // constraints instead of a generic warning.
@@ -489,6 +586,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         missedLesson,
         regularSchedule,
         preferredDate,
+        preferredAfter,
         aiAnalysis,
         aiUnavailable,
         candidates,
@@ -506,7 +604,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
    * revalidated immediately before commit; slot booking counters moved
    * together with the request update.
    */
-  router.post('/confirm', requireAuth, async (req, res) => {
+  router.post('/confirm', requireAuth, treatmentLimit(), async (req, res) => {
     const { requestId, decision, slotId, scheduledDate } = req.body || {};
     if (!requestId || typeof requestId !== 'string') {
       return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
@@ -607,7 +705,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
    * commits: successes persist even when siblings fail; each result reported
    * individually; retries skip already-confirmed identical decisions.
    */
-  router.post('/bulk', requireAuth, async (req, res) => {
+  router.post('/bulk', requireAuth, treatmentBulkLimit(), async (req, res) => {
     const { items } = req.body || {};
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'MISSING_ITEMS', message: 'Non-empty items array required.' });

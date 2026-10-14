@@ -244,7 +244,7 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   check('Other-day → yellow tint class', treatmentRowClass('PLANNED_OTHER') === 'orm-row-other');
   check('Rejected → red tint class', treatmentRowClass('REJECTED') === 'orm-row-rejected');
   check('Untreated rows stay uncolored', treatmentRowClass('UNTREATED') === '');
-  check('Needs-review rows stay uncolored', treatmentRowClass('NEEDS_REVIEW') === '');
+  check('Needs-review rows surface in red (status-driven, recolorable)', treatmentRowClass('NEEDS_REVIEW') === 'orm-row-review');
 
   // §6 — user-facing screens show no internal identifiers. Line-based scan:
   // flags simple `{xxx.id}` / `{xxx.schoolSessionId}` interpolations that
@@ -266,6 +266,12 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     if (/compactRequestNumber/.test(text)) idLeaks.push(`${rel}: compactRequestNumber`);
     if (/Non vérifié/.test(text)) idLeaks.push(`${rel}: misleading schedule fallback`);
   }
+  // Availability column removed: no column key, header, or cell renderer left.
+  const rvText = fs.readFileSync(path.join(compDir, 'requests/RequestsView.tsx'), 'utf-8');
+  check(
+    'Availability column fully removed from the requests table',
+    !/['"]availability['"]/.test(rvText) && !/renderAvailabilityCell/.test(rvText)
+  );
   check('User-facing screens display no internal REQ-/SESS- identifiers', idLeaks.length === 0, idLeaks.join('; '));
 
   // Delete-ALL: every request removed, nothing seeded, scope preserved

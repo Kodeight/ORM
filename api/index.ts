@@ -29,6 +29,8 @@ import {
 import { createAIRouter } from '../src/server/aiRoutes.ts';
 import { createTreatmentRouter } from '../src/server/treatmentRoutes.ts';
 import { createTimetableRouter } from '../src/server/timetableRoutes.ts';
+import { dataWriteLimit, devLimit } from '../src/server/rateLimit.ts';
+import { appWaf } from '../src/server/waf.ts';
 import { createSheetsRouter } from '../src/server/sheetsRoutes.ts';
 import { getHealth } from '../src/server/health.ts';
 
@@ -36,6 +38,7 @@ const app = express();
 // Planning imports persist ~1200 lessons per PUT (~0.5MB); the Express
 // default 100kb JSON limit rejects them with 413. Well under Vercel's
 // ~4.5MB function payload ceiling.
+app.use(appWaf);
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
@@ -216,7 +219,7 @@ app.get('/api/data', requireAuth, async (req, res) => {
     res.status(500).json({ error: 'DATA_READ_FAILED', message: 'Impossible de charger les données persistées.' });
   }
 });
-app.put('/api/data', requireAuth, async (req, res) => {
+app.put('/api/data', requireAuth, dataWriteLimit(), async (req, res) => {
   try {
     if (!req.body || typeof req.body !== 'object') {
       return res.status(400).json({ error: 'INVALID_PAYLOAD', message: 'Corps de requête invalide.' });
@@ -235,7 +238,7 @@ app.put('/api/data', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/dev/load-fixture', requireAuth, async (req, res) => {
+app.post('/api/dev/load-fixture', requireAuth, devLimit(), async (req, res) => {
   try {
     const fixture = await loadDevFixtureAsync();
     res.json({
@@ -249,7 +252,7 @@ app.post('/api/dev/load-fixture', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
+app.post('/api/dev/clear-data', requireAuth, devLimit(), async (req, res) => {
   try {
     const cleared = await clearAllDataAsync();
     res.json({
@@ -270,7 +273,7 @@ app.post('/api/dev/clear-data', requireAuth, async (req, res) => {
  * definitions, teachers, users, and manual exceptions are preserved; seat
  * counters are recomputed.
  */
-app.post('/api/dev/clear-requests', requireAuth, async (req, res) => {
+app.post('/api/dev/clear-requests', requireAuth, devLimit(), async (req, res) => {
   try {
     if (!canManageUsers((req as any).user?.role)) {
       return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Suppression réservée à l’administrateur.' });

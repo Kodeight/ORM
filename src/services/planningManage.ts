@@ -633,6 +633,11 @@ export function treatmentRowClass(cat: TreatmentCategory): string {
       return 'orm-row-other';
     case 'REJECTED':
       return 'orm-row-rejected';
+    case 'NEEDS_REVIEW':
+      // Genuinely stuck cases (e.g. no session available) surface in red;
+      // the color always follows the persisted status, so changing the
+      // status recolors the row.
+      return 'orm-row-review';
     default:
       return '';
   }
@@ -745,7 +750,30 @@ export interface ImportReconciliation {
   nextExceptions: ExceptionItem[];
   freshCount: number;
   conflictCount: number;
+  /** Matched rows whose source fields were backfilled/refreshed from the sheet. */
+  refreshedCount: number;
 }
+
+/**
+ * Source-owned fields refreshed from the sheet on re-import (old requests
+ * are imported exactly like new ones). Incoming non-empty values win; an
+ * empty incoming cell never blanks a stored value (protects against column
+ * mapping changes). ORM decision fields are never in this list.
+ */
+const SOURCE_REFRESH_FIELDS: Array<{ key: keyof MakeUpRequest; label: string }> = [
+  { key: 'studentName', label: 'Nom' },
+  { key: 'studentPhone', label: 'Téléphone' },
+  { key: 'studentEmail', label: 'E-mail' },
+  { key: 'studentTelegram', label: 'Telegram' },
+  { key: 'level', label: 'Niveau' },
+  { key: 'regularGroupId', label: 'Groupe' },
+  { key: 'submittedGroup', label: 'Groupe (brut)' },
+  { key: 'missedLessonTitle', label: 'Cours manqué' },
+  { key: 'missedDate', label: 'Date manquée' },
+  { key: 'reason', label: 'Motif' },
+  { key: 'submissionDate', label: 'Soumission' },
+  { key: 'submittedAtRaw', label: 'Horodateur' },
+];
 
 /**
  * Reconciles an import batch against existing records. Rules:
@@ -828,6 +856,9 @@ export function reconcileImport(
     }
   };
 
+  let conflictCount = 0;
+  let refreshedCount = 0;
+
   for (const incoming of incomingScoped) {
     let existing = byId.get(incoming.id);
     if (!existing) {
@@ -857,19 +888,61 @@ export function reconcileImport(
         'Vérifier la ligne dans le tableur source : une ligne a peut-être été insérée ou supprimée au-dessus.'
       );
       updatedById.set(existing.id, existing);
+      conflictCount += 1;
       continue;
+    }
+    // Source-field refresh: old requests are imported exactly like new
+    // ones. Incoming non-empty values win (backfills missing groups, phone
+    // numbers, lessons…); empty cells never blank stored values. ORM
+    // decision fields (status, slots, dates, availability, zoom, AI) are
+    // never touched here.
+    const merged: MakeUpRequest = { ...existing };
+    const changedLabels: string[] = [];
+    for (const { key, label } of SOURCE_REFRESH_FIELDS) {
+      const next = (incoming as Record<string, unknown>)[key];
+      if (typeof next === 'string' && next.trim() !== '' && next !== (existing as Record<string, unknown>)[key]) {
+        (merged as Record<string, unknown>)[key] = next;
+        changedLabels.push(label);
+      }
+    }
+    if (
+      typeof incoming.missedLessonNumber === 'number' &&
+      incoming.missedLessonNumber > 0 &&
+      incoming.missedLessonNumber !== existing.missedLessonNumber
+    ) {
+      merged.missedLessonNumber = incoming.missedLessonNumber;
+      changedLabels.push('N° leçon');
+    }
+    if (changedLabels.length > 0) {
+      // A stale group suggestion follows the old group — drop it so a fresh
+      // interpretation can be made; the submitted text itself is preserved.
+      if (changedLabels.includes('Groupe')) merged.groupMatchSuggestion = undefined;
+      merged.auditLog = [
+        {
+          id: `aud-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`,
+          timestamp: new Date().toLocaleString(),
+          action: 'SOURCE_REFRESH',
+          performedBy: 'Import',
+          details: `Champs source actualisés depuis le tableur : ${changedLabels.join(', ')}.`.slice(0, 500),
+        },
+        ...merged.auditLog,
+      ];
+      refreshedCount += 1;
     }
     const prevSource = existing.sourceStatus || 'untreated';
     const nextSource = incoming.sourceStatus || 'untreated';
-    if (prevSource === nextSource) continue;
-    updatedById.set(existing.id, { ...existing, sourceStatus: incoming.sourceStatus });
+    if (prevSource === nextSource && changedLabels.length === 0) continue;
+    updatedById.set(existing.id, { ...merged, sourceStatus: incoming.sourceStatus });
     // Only flag conflict if there was a real manual ORM decision already recorded
-    if (hasManualDecision(existing)) {
-      flagConflict(
-        existing,
-        `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
-        'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.'
-      );
+    if (prevSource !== nextSource) {
+      conflictCount += 1;
+      if (hasManualDecision(existing)) {
+        flagConflict(
+          existing,
+          `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
+          'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.'
+        );
+      }
     }
   }
 
@@ -877,7 +950,8 @@ export function reconcileImport(
     nextRequests: [...fresh, ...existingRequests.map((r) => updatedById.get(r.id) || r)],
     nextExceptions: [...newExceptions, ...existingExceptions],
     freshCount: fresh.length,
-    conflictCount: updatedById.size,
+    conflictCount,
+    refreshedCount,
   };
 }
 

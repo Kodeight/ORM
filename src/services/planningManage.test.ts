@@ -588,5 +588,75 @@ export function runPlanningManageTests(): PlanningManageSummary {
     repaired.requests.find((r) => r.id === 'REQ-OK')!.auditLog.length === 0
   );
 
+  // --- Source-field refresh: old requests import exactly like new ones ---
+  const stale = req({
+    id: 'REQ-OLD-1',
+    status: 'NEW',
+    sourceStatus: 'untreated',
+    regularGroupId: '',
+    submittedGroup: '',
+    studentPhone: '',
+    missedLessonTitle: 'Lektion 1',
+    auditLog: [],
+  });
+  const refreshed = reconcileImport(
+    [stale],
+    [{ ...stale, regularGroupId: 'A1G-SEPT26', submittedGroup: 'A1G Sept26', studentPhone: '0555111111' }],
+    []
+  );
+  const backfilled = refreshed.nextRequests.find((r) => r.id === 'REQ-OLD-1')!;
+  check(
+    'Missing group backfilled from the sheet on re-import',
+    refreshed.refreshedCount === 1 &&
+      backfilled.regularGroupId === 'A1G-SEPT26' &&
+      backfilled.submittedGroup === 'A1G Sept26' &&
+      backfilled.studentPhone === '0555111111'
+  );
+  check(
+    'Refresh preserves workflow state and appends an audit entry',
+    backfilled.status === 'NEW' &&
+      refreshed.nextExceptions.length === 0 &&
+      backfilled.auditLog.some((a) => a.action === 'SOURCE_REFRESH')
+  );
+  const keptBlank = reconcileImport(
+    [req({ id: 'REQ-OLD-2', studentPhone: '0555000000', regularGroupId: 'KEEP-ME', auditLog: [] })],
+    [{ ...req({ id: 'REQ-OLD-2', studentPhone: '', regularGroupId: '', auditLog: [] }) }],
+    []
+  );
+  const keptBlankRec = keptBlank.nextRequests.find((r) => r.id === 'REQ-OLD-2')!;
+  check(
+    'Empty sheet cells never blank stored values',
+    keptBlank.refreshedCount === 0 &&
+      keptBlankRec.studentPhone === '0555000000' &&
+      keptBlankRec.regularGroupId === 'KEEP-ME'
+  );
+  const colorOnly = reconcileImport(
+    [req({ id: 'REQ-OLD-3', sourceStatus: 'untreated', auditLog: [] })],
+    [{ ...req({ id: 'REQ-OLD-3', sourceStatus: 'rejected', auditLog: [] }) }],
+    []
+  );
+  check(
+    'Color-only change moves the color without refresh audit spam',
+    colorOnly.conflictCount === 1 &&
+      colorOnly.refreshedCount === 0 &&
+      colorOnly.nextRequests.find((r) => r.id === 'REQ-OLD-3')!.auditLog.length === 0
+  );
+  const staleSuggestion = reconcileImport(
+    [
+      req({
+        id: 'REQ-OLD-4',
+        regularGroupId: 'OLD-GROUP',
+        auditLog: [],
+        groupMatchSuggestion: { candidate: 'OLD-GROUP', confidence: 1, explanation: 'x', suggestedAt: 't', source: 'deterministic' },
+      }),
+    ],
+    [{ ...req({ id: 'REQ-OLD-4', regularGroupId: 'NEW-GROUP', auditLog: [] }) }],
+    []
+  );
+  check(
+    'Group change drops the stale group suggestion (submitted text preserved)',
+    staleSuggestion.nextRequests.find((r) => r.id === 'REQ-OLD-4')!.groupMatchSuggestion === undefined
+  );
+
   return { passed, failed, logs };
 }

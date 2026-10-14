@@ -83,11 +83,12 @@ export function runLogoAuditTests(): LogoAuditSummary {
   );
   check('Shared logo wrap class defined once', (css.match(/\.odak-logo-wrap\s*\{/g) || []).length === 1);
 
+  // The session-verification loader is intentionally logoless (spinner
+  // only), so App.tsx carries no Logo placement.
   const placements: Array<{ file: string; min: number }> = [
     { file: 'components/layout/Sidebar.tsx', min: 1 },
     { file: 'components/layout/MorePage.tsx', min: 1 },
     { file: 'components/auth/LoginView.tsx', min: 1 },
-    { file: 'App.tsx', min: 1 },
   ];
   let placementsOk = true;
   for (const p of placements) {
@@ -95,7 +96,11 @@ export function runLogoAuditTests(): LogoAuditSummary {
     const uses = (text.match(/<Logo[\s/>]/g) || []).length;
     if (uses < p.min) placementsOk = false;
   }
-  check('Logo placements covered (sidebar, more, login, loader)', placementsOk);
+  check('Logo placements covered (sidebar, more, login)', placementsOk);
+  check(
+    'Session loader shows no logo (spinner only)',
+    !/<Logo[\s/>]/.test(readRel('App.tsx'))
+  );
 
   // All brand marks use the ODAK logo asset with no decorative effect.
   const sidebarSrc = readRel('components/layout/Sidebar.tsx');
