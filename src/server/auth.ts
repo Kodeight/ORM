@@ -936,8 +936,17 @@ export function invalidateSession(token: string | undefined): boolean {
 // Profile management & admin-gated account creation helpers (additive)
 // ---------------------------------------------------------------------------
 
-/** Maximum total length (chars) accepted for an avatar data URL (~96KB binary). */
-export const PROFILE_AVATAR_MAX_LENGTH = 131072;
+/**
+ * Maximum total length (chars) accepted for an avatar data URL (~3MB
+ * binary). The client downscales uploads to ≤1024px before sending, so even
+ * very large originals fit. This is the ceiling the stack allows: the
+ * ~4.5MB Vercel function payload limit binds every profile save — anything
+ * larger is rejected by the platform before our code runs, and a bigger
+ * stored avatar would be re-downloaded on every page load (auth session,
+ * user directory). Display size is 16–64px, so this cap costs no visible
+ * quality.
+ */
+export const PROFILE_AVATAR_MAX_LENGTH = 4194304;
 
 /** Maximum length (chars) accepted for a display name. */
 export const PROFILE_NAME_MAX_LENGTH = 80;

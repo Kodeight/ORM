@@ -64,23 +64,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  // Avatar uploads are downscaled in-browser (≤1024px, JPEG/PNG) so uploads
+  // of any size fit the server cap (PROFILE_AVATAR_MAX_LENGTH ≈ 3MB binary).
   const handleAvatarFile = (file: File | undefined) => {
     if (!file) return;
     if (!/^image\/(png|jpe?g|webp)$/.test(file.type)) {
       setProfileMsg({ kind: 'err', text: t.settings.avatarTypeError });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result || '');
-      if (url.length > 131072) {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      try {
+        const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no-canvas');
+        ctx.drawImage(img, 0, 0, w, h);
+        // JPEG keeps photos small; PNG fallback preserves transparency.
+        const url = canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.9);
+        if (url.length > 4194304) {
+          setProfileMsg({ kind: 'err', text: t.settings.avatarSizeError });
+          return;
+        }
+        setProfileAvatar(url);
+        setProfileMsg(null);
+      } catch {
         setProfileMsg({ kind: 'err', text: t.settings.avatarSizeError });
-        return;
       }
-      setProfileAvatar(url);
-      setProfileMsg(null);
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setProfileMsg({ kind: 'err', text: t.settings.avatarTypeError });
+    };
+    img.src = objectUrl;
   };
 
   const handleSaveProfile = async () => {

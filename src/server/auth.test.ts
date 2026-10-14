@@ -199,11 +199,11 @@ export async function runProfileManagementTests(): Promise<{
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const dataUrlPrefix = 'data:image/png;base64,';
 
-  // TEST 1: Avatar too large rejected (cap: 131072 chars total)
+  // TEST 1: Avatar too large rejected (cap: 4194304 chars total ≈ 3MB binary)
   const oversized = `${dataUrlPrefix}${'A'.repeat(PROFILE_AVATAR_MAX_LENGTH)}`;
   assert(
-    PROFILE_AVATAR_MAX_LENGTH === 131072,
-    'Profile Validation: Avatar size cap is exactly 131072 chars total'
+    PROFILE_AVATAR_MAX_LENGTH === 4194304,
+    'Profile Validation: Avatar size cap is exactly 4194304 chars total'
   );
   await expectCode(
     () => validateAvatarDataUrl(oversized),
