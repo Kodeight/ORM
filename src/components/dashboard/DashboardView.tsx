@@ -770,15 +770,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <stop offset="100%" stopColor="#DC2626" stopOpacity={0.0} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#a3a3a3' }} tickLine={false} axisLine={false} interval={Math.floor(chartDays / 6)} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#a3a3a3' }} tickLine={false} axisLine={false} domain={[0, maxBucket + 1]} />
+                    <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                    <XAxis dataKey="label" tick={{ fontSize: 10, fill: 'var(--chart-tick)' }} tickLine={false} axisLine={false} interval={Math.floor(chartDays / 6)} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: 'var(--chart-tick)' }} tickLine={false} axisLine={false} domain={[0, maxBucket + 1]} />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#0b0b0d',
-                        border: '1px solid rgba(255,255,255,0.12)',
+                        backgroundColor: 'var(--chart-tip-bg)',
+                        border: '1px solid var(--chart-tip-border)',
                         borderRadius: '10px',
-                        color: '#ffffff',
+                        color: 'var(--chart-tip-text)',
                         fontSize: '12px',
                         boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
                       }}

@@ -4,23 +4,18 @@ import {
   Globe,
   UserCheck,
   RotateCcw,
-  Save,
-  CheckCircle2,
   Lock,
   Download,
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { ApiClient } from '../../services/apiClient';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { AuthenticatedUser } from '../../server/auth';
 
 interface SettingsViewProps {
-  schedulingConfig: SchedulingRuleConfig;
   currentUser: AuthenticatedUser | null;
-  onSaveSchedulingConfig: (config: SchedulingRuleConfig) => void;
   onLoadDevFixture: () => void;
   onClearAllData: () => void;
   theme: 'dark' | 'light';
@@ -29,9 +24,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  schedulingConfig,
   currentUser,
-  onSaveSchedulingConfig,
   onLoadDevFixture,
   onClearAllData,
   theme,
@@ -40,9 +33,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const { language, setLanguage, t } = useLanguage();
   const shouldReduceMotion = useReducedMotion();
-
-  const [config, setConfig] = useState<SchedulingRuleConfig>({ ...schedulingConfig });
-  const [saveSuccess, setSaveSuccess] = useState(false);
 
   // Profile state
   const [profileName, setProfileName] = useState(currentUser?.name || '');
@@ -132,13 +122,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSaveAll = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSaveSchedulingConfig(config);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 2500);
-  };
-
   return (
     <motion.div
       initial={{ opacity: 0, y: shouldReduceMotion ? 0 : 12 }}
@@ -156,13 +139,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {t.settings.subtitle}
           </p>
         </div>
-
-        {saveSuccess && (
-          <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5 bg-emerald-500/15 px-3 py-1.5 rounded-lg border border-emerald-500/30">
-            <CheckCircle2 className="w-4 h-4" />
-            <span>Paramètres enregistrés</span>
-          </span>
-        )}
       </div>
 
       {/* SECTION 1: DEDICATED LANGUAGE PREFERENCE (RULE 5) */}
@@ -505,132 +481,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </div>
-
-      {/* Form: Algorithm weights */}
-      <form onSubmit={handleSaveAll} className="space-y-6">
-        {/* SECTION 4: SCHEDULING RULES CONFIG */}
-        <div className="bg-[#0B0B0D] rounded-xl border border-white/10 p-5 shadow-2xs space-y-4">
-          <div className="flex items-center gap-2.5 pb-3 border-b border-white/10">
-            <Sliders className="w-4 h-4 text-red-600" />
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                {t.settings.engineWeightsTitle}
-              </h3>
-              <p className="text-xs text-neutral-400">
-                {t.settings.engineWeightsDesc}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            {/* Same teacher weight */}
-            <div className="space-y-1.5 p-3 rounded-lg border border-white/10 bg-white/5">
-              <div className="flex items-center justify-between">
-                <label className="font-bold text-neutral-100">
-                  {t.settings.weightSameTeacher}
-                </label>
-                <span className="font-mono font-bold text-red-300 tabular-nums">
-                  {config.preferSameTeacherWeight} pts
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={config.preferSameTeacherWeight}
-                onChange={(e) =>
-                  setConfig({ ...config, preferSameTeacherWeight: parseInt(e.target.value, 10) })
-                }
-                className="w-full accent-red-600 cursor-pointer"
-              />
-              <p className="text-[11px] text-neutral-400">
-                {t.settings.weightSameTeacherDesc}
-              </p>
-            </div>
-
-            {/* Usual time match */}
-            <div className="space-y-1.5 p-3 rounded-lg border border-white/10 bg-white/5">
-              <div className="flex items-center justify-between">
-                <label className="font-bold text-neutral-100">
-                  {t.settings.weightUsualTime}
-                </label>
-                <span className="font-mono font-bold text-red-300 tabular-nums">
-                  {config.matchUsualTimeWeight} pts
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={config.matchUsualTimeWeight}
-                onChange={(e) =>
-                  setConfig({ ...config, matchUsualTimeWeight: parseInt(e.target.value, 10) })
-                }
-                className="w-full accent-red-600 cursor-pointer"
-              />
-              <p className="text-[11px] text-neutral-400">
-                {t.settings.weightUsualTimeDesc}
-              </p>
-            </div>
-
-            {/* Proximity / Earliest date */}
-            <div className="space-y-1.5 p-3 rounded-lg border border-white/10 bg-white/5">
-              <div className="flex items-center justify-between">
-                <label className="font-bold text-neutral-100">
-                  {t.settings.weightEarliest}
-                </label>
-                <span className="font-mono font-bold text-red-300 tabular-nums">
-                  {config.earliestDateWeight} pts
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="50"
-                value={config.earliestDateWeight}
-                onChange={(e) =>
-                  setConfig({ ...config, earliestDateWeight: parseInt(e.target.value, 10) })
-                }
-                className="w-full accent-red-600 cursor-pointer"
-              />
-              <p className="text-[11px] text-neutral-400">
-                {t.settings.weightEarliestDesc}
-              </p>
-            </div>
-
-            {/* Hard constraint toggle */}
-            <div className="p-3 rounded-lg border border-white/10 bg-white/5 flex items-center justify-between">
-              <div>
-                <label className="font-bold text-neutral-100 block">
-                  {t.settings.weightMandatoryTeacher}
-                </label>
-                <p className="text-[11px] text-neutral-400 mt-0.5">
-                  {t.settings.weightMandatoryTeacherDesc}
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.isTeacherMandatory}
-                onChange={(e) =>
-                  setConfig({ ...config, isTeacherMandatory: e.target.checked })
-                }
-                className="w-4 h-4 accent-red-600 rounded cursor-pointer"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Save Bar */}
-        <div className="flex items-center justify-end gap-3 pt-2">
-          <button
-            type="submit"
-            className="flex items-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs transition shadow-sm cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            <span>{t.settings.saveSettingsBtn}</span>
-          </button>
-        </div>
-      </form>
     </motion.div>
   );
 };

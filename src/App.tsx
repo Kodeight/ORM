@@ -697,12 +697,7 @@ export default function App() {
             {currentSection === 'settings' && (
               <SettingsView
                 key="settings"
-                schedulingConfig={schedulingConfig}
                 currentUser={currentUser}
-                onSaveSchedulingConfig={(c) => {
-                  setSchedulingConfig(c);
-                  syncToServer({ schedulingConfig: c });
-                }}
                 onLoadDevFixture={handleLoadDevFixture}
                 onClearAllData={handleClearAllData}
                 theme={theme}
