@@ -50,17 +50,17 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     })()
   );
   check(
-    'Bare ID passes through, blank tab falls back',
+    'Bare ID passes through, blank tab stays blank (never invented)',
     (() => {
       const out = normalizeSheetsConfigInput(REAL_ID, '   ');
-      return out.spreadsheetId === REAL_ID && out.worksheetName === 'Form Responses 1';
+      return out.spreadsheetId === REAL_ID && out.worksheetName === '';
     })()
   );
   check(
     'Non-string input normalizes safely',
     (() => {
       const out = normalizeSheetsConfigInput(null, undefined);
-      return out.spreadsheetId === '' && out.worksheetName === 'Form Responses 1';
+      return out.spreadsheetId === '' && out.worksheetName === '';
     })()
   );
 

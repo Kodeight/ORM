@@ -126,8 +126,9 @@ function applyEnvMigrationAndStatus(data: AppDataPayload): AppDataPayload {
           (sess.name && sess.name.toLowerCase().includes('sept'));
         if (isSeptSession && (!sess.spreadsheetId || isPlaceholderSpreadsheetId(sess.spreadsheetId))) {
           sess.spreadsheetId = envSheetId;
-          sess.worksheetName = sess.worksheetName || 'Form Responses 1';
-          sess.connectionStatus = 'CONNECTED';
+          // Worksheet name is never invented here: an unconfigured tab stays
+          // empty and surfaces as NOT_CONFIGURED instead of a default tab.
+          sess.connectionStatus = sess.worksheetName ? 'CONNECTED' : 'NOT_CONFIGURED';
         }
       }
     }

@@ -87,7 +87,7 @@ export interface NormalizedSheetsConfig {
 export function normalizeSheetsConfigInput(
   spreadsheetInput: unknown,
   worksheetInput: unknown,
-  fallbackWorksheet = 'Form Responses 1'
+  fallbackWorksheet = ''
 ): NormalizedSheetsConfig {
   return {
     spreadsheetId: extractSpreadsheetId(spreadsheetInput),

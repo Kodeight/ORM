@@ -71,7 +71,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
   const [sheetUrl, setSheetUrl] = useState('');
-  const [selectedSheetTab, setSelectedSheetTab] = useState('Form Responses 1');
+  const [selectedSheetTab, setSelectedSheetTab] = useState('');
   const [isSimulatingSync, setIsSimulatingSync] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncErrorCode, setSyncErrorCode] = useState<string | null>(null);
@@ -196,10 +196,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
   // Effective import source: explicit field values win over saved session
   // config (they express deliberate intent); saved config is the fallback.
-  // Nothing is sent silently — the resolved ID is displayed below.
+  // Never invented: an empty tab stays empty and the server reports
+  // MISSING_WORKSHEET instead of silently reading a default tab.
   const urlSpreadsheetId = extractSpreadsheetId(sheetUrl);
   const effectiveSpreadsheetId = urlSpreadsheetId || activeSession?.spreadsheetId || '';
-  const effectiveWorksheet = selectedSheetTab.trim() || 'Form Responses 1';
+  const effectiveWorksheet =
+    selectedSheetTab.trim() || activeSession?.worksheetName?.trim() || '';
   const differsFromSaved =
     Boolean(activeSession) &&
     ((Boolean(urlSpreadsheetId) &&
@@ -211,7 +213,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     Boolean(activeSession) && (!activeSession?.spreadsheetId || !activeSession?.worksheetName);
 
   const handleSaveToSession = () => {
-    if (!activeSession || !onUpdateSessionSheets || !effectiveSpreadsheetId) return;
+    if (!activeSession || !onUpdateSessionSheets || !effectiveSpreadsheetId || !effectiveWorksheet) return;
     onUpdateSessionSheets(
       activeSession.id,
       effectiveSpreadsheetId,

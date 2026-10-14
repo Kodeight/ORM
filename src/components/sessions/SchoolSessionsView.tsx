@@ -89,7 +89,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       status: computedStatus,
       totalStudents: 0,
       totalRequests: 0,
-      worksheetName: 'Form Responses 1',
+      worksheetName: '',
       connectionStatus: 'NOT_CONFIGURED',
     };
 
@@ -108,7 +108,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const handleOpenSheetsModal = (sess: SchoolSession) => {
     setEditingSession(sess);
     setSpreadsheetIdInput(sess.spreadsheetId || '');
-    setWorksheetNameInput(sess.worksheetName || 'Form Responses 1');
+    setWorksheetNameInput(sess.worksheetName || '');
     setTestResult(null);
     setDiscoveredTabs(null);
     setVerifiedTab(null);

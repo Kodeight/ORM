@@ -485,12 +485,12 @@ export async function testSheetsConnection(targetSpreadsheetId?: string): Promis
 /**
  * Fetches rows from a Google Sheet tab (read-only).
  */
-export async function fetchSheetRows(spreadsheetId: string, range?: string): Promise<any[][]> {
+export async function fetchSheetRows(spreadsheetId: string, range: string): Promise<any[][]> {
   const sheets = getSheetsClient();
   try {
     const response = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: range || buildWorksheetRange('Form Responses 1'),
+      range,
     });
     return response.data.values || [];
   } catch (err) {
@@ -519,7 +519,7 @@ export function extractSourceInfo(
  * Fetches rows and cell background formatting (colors) from Google Sheets to determine treatment status.
  * Business rule: colored rows indicate already-treated requests.
  */
-export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName = 'Form Responses 1'): Promise<{
+export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName: string): Promise<{
   sheetTitle: string | null;
   rows: Array<{
     rowNumber: number;
