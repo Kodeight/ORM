@@ -70,6 +70,12 @@ export default function App() {
       return !v;
     });
   };
+  // Appearance — Settings-only switch, persisted per device, dark default.
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => AppState.getTheme());
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    AppState.setTheme(theme);
+  }, [theme]);
 
   // Toast Feedback State
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(
@@ -685,6 +691,9 @@ export default function App() {
                 }}
                 onLoadDevFixture={handleLoadDevFixture}
                 onClearAllData={handleClearAllData}
+                theme={theme}
+                onThemeChange={setTheme}
+                onProfileUpdated={(u) => setCurrentUser(u)}
               />
             )}
           </AnimatePresence>

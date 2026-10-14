@@ -416,13 +416,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
             </div>
 
-            <div className="text-[11px] text-neutral-400 pr-1">
-              {requests.length === 0 ? (
+            {/* The header context row already shows the filtered count —
+                no duplicate total here, only the genuine empty state. */}
+            {requests.length === 0 && (
+              <div className="text-[11px] pr-1">
                 <span className="text-amber-300">{d.noImportedData}</span>
-              ) : (
-                <span>{d.scope.replace('{filtered}', String(filteredRequests.length)).replace('{total}', String(requests.length))}</span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </LiquidGlass>
       </PageSection>

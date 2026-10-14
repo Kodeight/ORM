@@ -52,11 +52,18 @@ export function runLogoAuditTests(): LogoAuditSummary {
   }
 
   const files = walk(SRC);
+  // Raw <img> is reserved for the shared Logo component — except user
+  // profile avatars (dynamic avatarUrl/profileAvatar sources), which are
+  // personal photos, never brand marks.
   const rawImgs = files.filter((f) => {
     const rel = path.relative(SRC, f).replace(/\\/g, '/');
     if (rel === 'components/layout/Logo.tsx') return false;
-    const text = fs.readFileSync(f, 'utf-8');
-    return /<img[\s>]/.test(text);
+    const lines = fs.readFileSync(f, 'utf-8').split('\n');
+    return lines.some((line, i) => {
+      if (!/<img[\s>]/.test(line)) return false;
+      const context = lines.slice(Math.max(0, i - 2), i + 1).join('\n');
+      return !/avatarUrl|profileAvatar|avatar/i.test(context);
+    });
   });
   check(
     'Every rendered logo uses the shared Logo component',

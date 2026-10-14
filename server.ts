@@ -264,7 +264,11 @@ app.post('/api/users', requireAuth, async (req, res) => {
 app.patch('/api/profile', requireAuth, async (req, res) => {
   try {
     const updated = await updateProfileAsync((req as any).user?.id, req.body || {});
-    res.json({ success: true, user: updated });
+    const oldToken = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    const fresh = createSession(updated);
+    invalidateSession(oldToken);
+    res.cookie(COOKIE_NAME, fresh.token, COOKIE_OPTIONS);
+    res.json({ success: true, user: fresh.user });
   } catch (err: any) {
     const code = String(err.message || 'PROFILE_UPDATE_FAILED');
     const status = code === 'PROFILE_NOT_FOUND' ? 404 : 400;
