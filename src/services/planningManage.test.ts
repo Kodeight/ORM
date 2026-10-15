@@ -7,6 +7,7 @@ import {
   applyLessonUpdateToState,
   categorizeRequest,
   countManualEdits,
+  displaySourceNumber,
   distinctGroups,
   distinctTeachers,
   explainNeedsReview,
@@ -24,6 +25,7 @@ import {
   replacePlanningLessons,
   resolveTeachers,
   sortRequests,
+  sourceRowNumberOf,
   stripSessionLabel,
   validateLessonPatch,
 } from './planningManage.ts';
@@ -611,6 +613,28 @@ export function runPlanningManageTests(): PlanningManageSummary {
     repaired.requests.find((r) => r.id === 'REQ-OK')!.auditLog.length === 0
   );
 
+  // --- Original source-row numbering: stable, never positional ---
+  check(
+    'Explicit source number wins over any ID parsing',
+    sourceRowNumberOf({ id: 'REQ-SEPT-0042', sourceRowNumber: 247 }) === 247
+  );
+  check(
+    'Row-based stable IDs yield their source number',
+    sourceRowNumberOf({ id: 'REQ-SEPT-0042' }) === 42 &&
+      sourceRowNumberOf({ id: 'REQ-TST-0002' }) === 2 &&
+      displaySourceNumber({ id: 'REQ-TST-0002' }) === '2'
+  );
+  check(
+    'Non-row IDs display honestly instead of inventing a number',
+    sourceRowNumberOf({ id: 'REQ-LEGACY-XYZ' }) === null &&
+      displaySourceNumber({ id: 'REQ-LEGACY-XYZ' }) === '—' &&
+      displaySourceNumber({ id: '' }) === '—'
+  );
+  check(
+    'Position in a sorted list never leaks into the source number',
+    displaySourceNumber({ id: 'REQ-SEPT-0247', sourceRowNumber: 247 }) === '247'
+  );
+
   // --- Source-field refresh: old requests import exactly like new ones ---
   const stale = req({
     id: 'REQ-OLD-1',
@@ -663,6 +687,16 @@ export function runPlanningManageTests(): PlanningManageSummary {
     colorOnly.conflictCount === 1 &&
       colorOnly.refreshedCount === 0 &&
       colorOnly.nextRequests.find((r) => r.id === 'REQ-OLD-3')!.auditLog.length === 0
+  );
+  const numbered = reconcileImport(
+    [req({ id: 'REQ-N-247', sourceRowNumber: 247, regularGroupId: '', auditLog: [] })],
+    [{ ...req({ id: 'REQ-N-247', auditLog: [] }), regularGroupId: 'A1G', sourceRowNumber: undefined }],
+    []
+  );
+  const numberedRec = numbered.nextRequests.find((r) => r.id === 'REQ-N-247')!;
+  check(
+    'Re-import refreshes fields but never renumbers the source row',
+    numberedRec.regularGroupId === 'A1G' && numberedRec.sourceRowNumber === 247
   );
   const staleSuggestion = reconcileImport(
     [

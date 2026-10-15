@@ -23,7 +23,7 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, distinctGroups, isAwaitingTreatment, matchSubmittedGroup, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchSubmittedGroup, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
@@ -788,7 +788,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       case 'num':
         return (
           <span className="font-mono text-[11px] font-bold text-neutral-300">
-            {rowIndex + 1}
+            {displaySourceNumber(req)}
           </span>
         );
       case 'student':
@@ -1126,7 +1126,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     <div className="min-w-0">
                       <p className="font-bold text-white text-sm truncate">{req.studentName}</p>
                       <p className="text-[11px] text-neutral-400 font-mono">
-                        <span>#{rowIdx + 1}</span>
+                        <span>#{displaySourceNumber(req)}</span>
                         {' · '}{req.submittedAtRaw || req.submissionDate}
                       </p>
                     </div>

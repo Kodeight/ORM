@@ -15,6 +15,7 @@ import {
   listUsersAsync,
   provisionAdministrator,
   provisionAdministratorAsync,
+  refreshSessionUserFromDb,
   updateProfileAsync,
   validateSession,
   verifyCredentialsAsync,
@@ -205,7 +206,7 @@ app.post('/api/auth/login', async (req, res) => {
  * GET /api/auth/me
  * Validates current session cookie or Bearer token and returns user profile.
  */
-app.get('/api/auth/me', (req, res) => {
+app.get('/api/auth/me', async (req, res) => {
   const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = validateSession(token);
 
@@ -216,9 +217,11 @@ app.get('/api/auth/me', (req, res) => {
     });
   }
 
+  // Re-attach DB-backed profile fields (avatar survives cold starts).
+  const user = await refreshSessionUserFromDb(session.user);
   res.json({
     authenticated: true,
-    user: session.user,
+    user,
   });
 });
 

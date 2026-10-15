@@ -94,6 +94,7 @@ export interface ResolvedMissedLesson {
   groupName?: string;
   teacherName?: string;
   lessonTitle?: string;
+  lessonNumber?: number;
   searchedDates?: string[];
   reason?: string;
 }
@@ -106,7 +107,7 @@ export interface ResolvedMissedLesson {
  */
 export function resolveMissedLesson(
   req: Pick<MakeUpRequest, 'missedDate' | 'missedLessonTitle' | 'level'>,
-  timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string }>,
+  timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
   resolvedGroups: string[]
 ): ResolvedMissedLesson {
   const dates = extractMentionedDates(`${req.missedDate || ''} ${req.missedLessonTitle || ''}`);
@@ -136,6 +137,7 @@ export function resolveMissedLesson(
       groupName: l.groupName,
       teacherName: l.teacherName,
       lessonTitle: l.lessonTitle,
+      lessonNumber: typeof (l as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as { lessonNumber: number }).lessonNumber : undefined,
       searchedDates: dates,
     };
   }
@@ -300,6 +302,151 @@ export function baseLevel(level: string): string {
   return (level || '').trim().toLowerCase().split('.')[0];
 }
 
+export interface LessonFilterItem {
+  lessonTitle: string;
+  lessonNumber?: number;
+  eligible: boolean;
+  explanation: string;
+  rejectionReasons: string[];
+}
+
+/**
+ * Shared lesson-identity gate (correctness before availability): keeps only
+ * occurrences of the exact missed lesson. Applied to BOTH dedicated slots
+ * and Planning lessons so individual and bulk treatment cannot diverge.
+ * - Identity known: mismatches become honestly ineligible (never silently
+ *   dropped — the reason names the required lesson).
+ * - Identity unknown (`strict` pools = Planning): everything ineligible
+ *   with a review reason instead of fabricated alternatives.
+ * - Identity unknown (non-strict pools = admin-curated slots): unchanged.
+ * Pure.
+ */
+export function applyLessonIdentityFilter<T extends LessonFilterItem>(
+  items: T[],
+  missedIdentity: string | null,
+  missedLabel: string,
+  strict: boolean
+): T[] {
+  if (!missedIdentity) {
+    if (!strict) return items;
+    return items.map((it) =>
+      it.eligible
+        ? {
+            ...it,
+            eligible: false,
+            explanation: 'Leçon manquée non résolue — à vérifier avant toute proposition.',
+            rejectionReasons: [...it.rejectionReasons, 'Leçon manquée non résolue.'],
+          }
+        : it
+    );
+  }
+  return items.map((it) => {
+    if (!it.eligible) return it;
+    if (lessonIdentity(it.lessonNumber, it.lessonTitle) === missedIdentity) return it;
+    const reason = `Autre leçon (${it.lessonTitle?.trim() || 'sans titre'}) — rattrapage requis : ${missedLabel}.`;
+    return { ...it, eligible: false, explanation: reason, rejectionReasons: [...it.rejectionReasons, reason] };
+  });
+}
+
+export interface ProximityItem {
+  date: string;
+  teacherName: string;
+  eligible: boolean;
+  matchesPreference: boolean;
+  satisfiesAfter: boolean;
+}
+
+/**
+ * Final ordering shared by both pools: correctness already enforced,
+ * then explicit preference, after-bound, proximity to the missed date
+ * (closest valid occurrence normally first), same-teacher tiebreak, date.
+ * A preference never overrides constraints (those were filtered already).
+ * Pure, stable for ineligible items.
+ */
+export function orderByProximityToMissed<T extends ProximityItem>(
+  items: T[],
+  missedDate: string | null,
+  missedTeacher: string | null
+): T[] {
+  const dist = (d: string): number => {
+    if (!missedDate || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return Number.MAX_SAFE_INTEGER;
+    return Math.abs(Date.parse(`${d}T12:00:00Z`) - Date.parse(`${missedDate}T12:00:00Z`));
+  };
+  const teacherHit = (t: string): number =>
+    missedTeacher && t && t.toLowerCase() === missedTeacher.toLowerCase() ? 0 : 1;
+  return [...items].sort((a, b) => {
+    if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    if (!a.eligible) return 0;
+    if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
+    if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
+    const dd = dist(a.date) - dist(b.date);
+    if (dd !== 0) return dd;
+    const th = teacherHit(a.teacherName) - teacherHit(b.teacherName);
+    if (th !== 0) return th;
+    return a.date.localeCompare(b.date);
+  });
+}
+
+const LESSON_KIND_ALIASES: Array<[RegExp, string]> = [
+  [/^(lektion|lecon|lesson|l)$/, 'lesson'],
+  [/^(revision|r)$/, 'revision'],
+  [/^(kapitel|chapter|k)$/, 'chapter'],
+  [/^(test|examen|exam|t)$/, 'test'],
+];
+
+/**
+ * Canonical lesson identity: the primary makeup-matching criterion.
+ * Explicit structured numbers win (`lessonNumber` + kind word from the
+ * title, defaulting to `lesson`); otherwise kind+number parsed from text
+ * (`Lektion 4`, `L4`, `R1`, `Kapitel 3` — cross-language aliases unified);
+ * otherwise the normalized title. `Lektion 2` and `Lektion 3` (or
+ * `Lektion 4` vs `Revision 4`) never share an identity. Returns null only
+ * when there is genuinely nothing to match on. Pure.
+ */
+export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: string): string | null {
+  const title = (lessonTitle || '').trim();
+  const num = typeof lessonNumber === 'number' && lessonNumber > 0 ? lessonNumber : null;
+  const norm = title
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const kindMatch = /(lektion|lecon|lesson|revision|kapitel|chapter|examen|exam|test|aufgabe)\b|\b([lrkt])\s?(\d+)\b/i.exec(norm);
+  let kind: string | null = null;
+  let parsedNum: number | null = null;
+  if (kindMatch) {
+    if (kindMatch[1]) {
+      const w = kindMatch[1].toLowerCase();
+      for (const [re, canon] of LESSON_KIND_ALIASES) {
+        if (re.test(w)) {
+          kind = canon;
+          break;
+        }
+      }
+      if (!kind && /aufgabe/.test(w)) kind = 'task';
+      const after = norm.slice((kindMatch.index || 0) + kindMatch[0].length);
+      const nm = /(\d+)/.exec(after);
+      if (nm) parsedNum = parseInt(nm[1], 10);
+    } else if (kindMatch[2] && kindMatch[3]) {
+      const letter = kindMatch[2].toLowerCase();
+      for (const [re, canon] of LESSON_KIND_ALIASES) {
+        if (re.test(letter)) {
+          kind = canon;
+          break;
+        }
+      }
+      parsedNum = parseInt(kindMatch[3], 10);
+    }
+  }
+  const finalNum = num ?? parsedNum;
+  if (finalNum !== null && finalNum > 0) {
+    return `${kind || 'lesson'}:${finalNum}`;
+  }
+  if (norm) return `title:${norm}`;
+  return null;
+}
+
 function toMinutes(t: string): number | null {
   const m = /^(\d{1,2}):(\d{2})/.exec((t || '').trim());
   if (!m) return null;
@@ -325,6 +472,7 @@ export interface PlanningCandidate {
   groupName: string;
   teacherName: string;
   lessonTitle: string;
+  lessonNumber?: number;
   level: string;
   eligible: boolean;
   matchesPreference: boolean;
@@ -346,6 +494,10 @@ export interface PlanningSearchInput {
   preferredAfter: string | null;
   missedGroup?: string;
   missedDate?: string;
+  /** Missed-lesson teacher (same-teacher tiebreak) and identity filter. */
+  missedTeacher?: string;
+  missedIdentity?: string | null;
+  missedLabel?: string;
 }
 
 /**
@@ -424,6 +576,7 @@ export function buildPlanningCandidates(
       groupName: l.groupName,
       teacherName: l.teacherName,
       lessonTitle: l.lessonTitle || '',
+      lessonNumber: typeof (l as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as { lessonNumber: number }).lessonNumber : undefined,
       level: l.level,
       eligible,
       matchesPreference: Boolean(eligible && input.preferredDate && date === input.preferredDate),
@@ -442,11 +595,13 @@ export function buildPlanningCandidates(
     });
   }
 
-  return out.sort((a, b) => {
+  const filtered = applyLessonIdentityFilter(out, input.missedIdentity ?? null, input.missedLabel || 'leçon manquée', true);
+  const ordered = orderByProximityToMissed(filtered, input.missedDate || null, input.missedTeacher || null);
+  // Preserve start-time order within identical dates (stable secondary).
+  return ordered.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
-    if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
-    if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
-    return a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime);
+    if (a.date !== b.date) return 0;
+    return a.startTime.localeCompare(b.startTime);
   });
 }
 
@@ -770,6 +925,22 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups);
       const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
 
+      // Lesson identity FIRST (correctness before availability): the exact
+      // missed lesson from resolved Planning data, falling back to the
+      // request's own structured fields. Null only when truly unknown.
+      const missedIdentity = lessonIdentity(
+        missedLesson.found ? missedLesson.lessonNumber : target.missedLessonNumber || undefined,
+        (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || ''
+      );
+      const missedLabel = (
+        (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || 'leçon manquée'
+      ).trim();
+      const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
+      const missedAnchor =
+        (missedLesson.found && missedLesson.date) ||
+        (/^\d{4}-\d{2}-\d{2}$/.test(target.missedDate || '') ? target.missedDate : null) ||
+        null;
+
       // Authoritative engine evaluation + preference-priority ranking.
       // Conflict detection is scoped to the student's own resolved group:
       // a same-level make-up must not be rejected because an unrelated
@@ -785,7 +956,20 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         fresh.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
       );
       const preferredDate = parseStudentPreferredDate(current);
-      const candidates = rankCandidatesWithPreference(recs, preferredDate, preferredAfter);
+      const lessonFiltered = applyLessonIdentityFilter(
+        recs.map((r) => ({
+          slot: r.slot,
+          score: r.score,
+          isEligible: r.isEligible,
+          explanation: r.explanation,
+          rejectionReasons: r.rejectionReasons,
+        })),
+        missedIdentity,
+        missedLabel,
+        false
+      );
+      const ranked = rankCandidatesWithPreference(lessonFiltered, preferredDate, preferredAfter);
+      const candidates = orderByProximityToMissed(ranked, missedAnchor, missedTeacher || null);
 
       // Planning-derived makeup pool: real same-level lessons from the
       // authoritative timetable. Present whenever dedicated slots yield
@@ -803,6 +987,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         preferredAfter,
         missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
         missedDate: missedLesson.found ? missedLesson.date : undefined,
+        missedTeacher: missedTeacher || undefined,
+        missedIdentity,
+        missedLabel,
       });
 
       // Honest zero-result explanation: aggregate the real blocking
@@ -843,6 +1030,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         submittedGroupOriginal: current.regularGroupId,
         groupMatch,
         missedLesson,
+        missedIdentity,
         regularSchedule,
         preferredDate,
         preferredAfter,

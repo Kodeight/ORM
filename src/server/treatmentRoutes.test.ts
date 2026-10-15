@@ -8,10 +8,13 @@
  *   revalidation at commit time).
  */
 import {
+  applyLessonIdentityFilter,
   baseLevel,
   buildPlanningCandidates,
   buildPlanningContext,
   computeStatusTransition,
+  lessonIdentity,
+  orderByProximityToMissed,
   parseStudentPreferredAfter,
   parseStudentPreferredDate,
   rangesOverlap,
@@ -198,6 +201,8 @@ export function runTreatmentTests(): TreatmentTestSummary {
     preferredAfter: null as string | null,
     missedGroup: 'A1A',
     missedDate: '2026-10-06',
+    missedIdentity: 'lesson:2',
+    missedLabel: 'L2',
   };
   const planCands = buildPlanningCandidates(planTt, planInput);
   const eligiblePlan = planCands.filter((c) => c.eligible);
@@ -218,6 +223,55 @@ export function runTreatmentTests(): TreatmentTestSummary {
     planCands.every((c) => planTt.some((l) => l.id === c.lessonId))
   );
   check('Base levels group sublevels together', baseLevel('A1.2') === 'a1' && baseLevel('B1') === 'b1');
+
+  // -- Lesson identity: the primary matching criterion --------------------------------
+  check('Explicit number wins with title kind', lessonIdentity(4, 'Lektion 4 : Perfekt') === 'lesson:4');
+  check('L4 equals Lektion 4 (cross-language alias)', lessonIdentity(undefined, 'L4') === lessonIdentity(undefined, 'Lektion 4'));
+  check('R1 equals Revision 1', lessonIdentity(undefined, 'R1') === lessonIdentity(undefined, 'Revision 1'));
+  check('Lektion 2 stays distinct from Lektion 3', lessonIdentity(undefined, 'Lektion 2') !== lessonIdentity(undefined, 'Lektion 3'));
+  check('Lektion 4 stays distinct from Revision 4', lessonIdentity(undefined, 'Lektion 4') !== lessonIdentity(undefined, 'Revision 4'));
+  check('Untitled lessons fall back to normalized title', lessonIdentity(undefined, 'Perfekt des verbes') === 'title:perfekt des verbes');
+  check('Empty lesson yields no identity', lessonIdentity(0, '') === null && lessonIdentity(undefined, '  ') === null);
+
+  // -- Lesson-identity gate shared by both pools -----------------------------------------
+  const gateItems = [
+    { key: 'a', lessonTitle: 'Lektion 4', lessonNumber: 4, eligible: true, explanation: '', rejectionReasons: [] as string[] },
+    { key: 'b', lessonTitle: 'Lektion 2', lessonNumber: 2, eligible: true, explanation: '', rejectionReasons: [] as string[] },
+  ];
+  const gated = applyLessonIdentityFilter(gateItems, 'lesson:4', 'Lektion 4', true);
+  check(
+    'Only the exact-lesson occurrence survives (nearer wrong lesson excluded)',
+    gated.find((g) => g.key === 'a')!.eligible === true &&
+      gated.find((g) => g.key === 'b')!.eligible === false &&
+      gated.find((g) => g.key === 'b')!.rejectionReasons.join(' ').includes('Lektion 4')
+  );
+  const strictEmpty = applyLessonIdentityFilter(gateItems, null, 'leçon manquée', true);
+  check(
+    'Unknown identity empties strict pools with review reasons (no fabrication)',
+    strictEmpty.every((g) => !g.eligible && g.rejectionReasons.join(' ').length > 0)
+  );
+  const lenient = applyLessonIdentityFilter(gateItems, null, 'leçon manquée', false);
+  check('Non-strict pools pass through when identity unknown', lenient.every((g) => g.eligible));
+
+  // -- Proximity-first ordering --------------------------------------------------------------
+  const proxItems = [
+    { date: '2026-10-25', teacherName: 'Other', eligible: true, matchesPreference: false, satisfiesAfter: false },
+    { date: '2026-10-18', teacherName: 'Missed-Teacher', eligible: true, matchesPreference: false, satisfiesAfter: false },
+    { date: '2026-10-12', teacherName: 'Other', eligible: false, matchesPreference: false, satisfiesAfter: false },
+  ];
+  const ordered = orderByProximityToMissed(proxItems, '2026-10-06', 'Missed-Teacher');
+  check(
+    'Closest valid occurrence ranks first, ineligible last',
+    ordered[0].date === '2026-10-18' && ordered[2].eligible === false
+  );
+  const sameDay = [
+    { date: '2026-10-20', teacherName: 'Other', eligible: true, matchesPreference: false, satisfiesAfter: false },
+    { date: '2026-10-20', teacherName: 'Missed-Teacher', eligible: true, matchesPreference: false, satisfiesAfter: false },
+  ];
+  check(
+    'Same teacher wins ties without overriding proximity',
+    orderByProximityToMissed(sameDay, '2026-10-06', 'Missed-Teacher')[0].teacherName === 'Missed-Teacher'
+  );
   check(
     'Time overlap detected honestly',
     rangesOverlap('18:00', '20:00', '19:00', '21:00') === true && rangesOverlap('18:00', '20:00', '20:00', '22:00') === false

@@ -233,7 +233,14 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                         <p className="text-neutral-400 text-[11px]">{row.request.studentPhone || row.request.studentEmail}</p>
                       </td>
                       <td className="px-3 py-2 text-neutral-300">{row.request.regularGroupId || '—'}</td>
-                      <td className="px-3 py-2 text-neutral-300">{row.request.missedDate}</td>
+                      <td className="px-3 py-2 text-neutral-300">
+                        <span className="block font-semibold text-neutral-100">
+                          {row.data?.missedLesson?.found
+                            ? `${row.data.missedLesson.lessonTitle || ''}${typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0 ? ` (#${row.data.missedLesson.lessonNumber})` : ''}` || row.request.missedLessonTitle
+                            : row.request.missedLessonTitle}
+                        </span>
+                        <span className="block text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</span>
+                      </td>
                       <td className="px-3 py-2">
                         {row.phase === 'failed' ? (
                           <span className="text-amber-300 text-[11px]">⚠ {row.error}</span>

@@ -922,6 +922,38 @@ export function validateSession(token: string | undefined): UserSession | null {
 }
 
 /**
+ * Re-attaches database-backed profile fields (avatar, status) to a session
+ * user. Stateless HMAC tokens deliberately carry only id/name/email/role
+ * (a data-URL avatar would blow up cookie/header limits), so after a cold
+ * start or cross-instance validation the avatar would otherwise vanish on
+ * refresh. Best-effort: never throws, returns the input user on any failure.
+ */
+export async function refreshSessionUserFromDb(user: AuthenticatedUser): Promise<AuthenticatedUser> {
+  if (!user || user.avatarUrl || !pgPool) return user;
+  try {
+    const id = (user.id || '').trim();
+    const res = id
+      ? await pgPool.query(`SELECT avatar_url, status FROM users WHERE id = $1 LIMIT 1`, [id])
+      : { rows: [] as Array<{ avatar_url?: string | null; status?: string }> };
+    let row = res.rows[0] || null;
+    if (!row && user.email) {
+      const byEmail = await pgPool.query(`SELECT avatar_url, status FROM users WHERE email = $1 LIMIT 1`, [
+        user.email.trim().toLowerCase(),
+      ]);
+      row = byEmail.rows[0] || null;
+    }
+    if (!row) return user;
+    return {
+      ...user,
+      status: row.status || user.status,
+      avatarUrl: row.avatar_url || undefined,
+    };
+  } catch {
+    return user;
+  }
+}
+
+/**
  * Invalidates and destroys a session.
  */
 export function invalidateSession(token: string | undefined): boolean {

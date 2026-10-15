@@ -513,7 +513,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
-                  <Clock className="w-4 h-4 text-red-400" />
+                  <Clock className="w-4 h-4 text-red-500" />
                   {d.queueTitle}
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">{d.queueSub}</p>

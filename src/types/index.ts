@@ -244,6 +244,11 @@ export interface MakeUpRequest {
   /** Assigned makeup-session date from a treatment decision (YYYY-MM-DD). */
   scheduledDate?: string;
 
+  /** Original Google Sheets physical row number (stable source identity).
+   * Set at import from the source row; never renumbered by sync, filters,
+   * sorting, or pagination. Displayed as-is in the Requests table. */
+  sourceRowNumber?: number;
+
   // AI analysis (Gemini) — optional intelligence layer, stored separately
   // from authoritative fields. Never the source of truth.
   aiAnalysis?: RequestAIAnalysis;

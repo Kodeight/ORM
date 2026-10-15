@@ -621,6 +621,30 @@ export function isManualQueueCase(e: { manual?: boolean }): boolean {
 }
 
 /**
+ * Original Google Sheets source-row number for display. Prefers the stored
+ * field; falls back to the trailing digits of row-based stable IDs
+ * (`REQ-CODE-0247` → 247) for previously imported records; null when
+ * neither exists (never the visual position, array index, or database ID).
+ */
+export function sourceRowNumberOf(req: Pick<MakeUpRequest, 'id' | 'sourceRowNumber'>): number | null {
+  if (typeof req.sourceRowNumber === 'number' && Number.isFinite(req.sourceRowNumber) && req.sourceRowNumber > 0) {
+    return Math.floor(req.sourceRowNumber);
+  }
+  const m = /-(\d+)$/.exec((req.id || '').trim());
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+/** Display string for the N° column: the source number, or '—' when unknown. */
+export function displaySourceNumber(req: Pick<MakeUpRequest, 'id' | 'sourceRowNumber'>): string {
+  const n = sourceRowNumberOf(req);
+  return n === null ? '—' : String(n);
+}
+
+/**
  * Row tint class from the canonical persisted treatment status (Task.md §7).
  * Single source — no second color field, never AI proposals. Untreated and
  * needs-review rows stay uncolored ('').

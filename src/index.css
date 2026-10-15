@@ -338,6 +338,11 @@ html[data-theme="light"] .divide-y > * + * {
 /* Monospace / code spans */
 html[data-theme="light"] .font-mono { color: inherit; }
 
+/* Requests sidebar badge: white number text in light mode (the global
+   light-mode text-white remap would turn it black). Scoped to the sidebar
+   badge only — background, dimensions, position, and dark mode untouched. */
+html[data-theme="light"] .odak-sidebar .bg-red-600\/90 { color: #ffffff; }
+
 /* ---------------------------------------------------------------------------
  * Request treatment row tints (Task.md §7): subtle full-row backgrounds
  * derived from the persisted canonical status. Untreated/review rows stay

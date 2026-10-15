@@ -371,6 +371,35 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     vercel?.crons?.[0]?.schedule === '0 11 * * *' && vercel?.crons?.[0]?.path === '/api/cron/sheets-sync'
   );
 
+  // Numbering contract: N° shows the source row, never list position.
+  check(
+    'N° column renders source numbers, not positional indexes',
+    rvText.includes('displaySourceNumber(req)') && !/rowIdx \+ 1|rowIndex \+ 1/.test(rvText)
+  );
+
+  // Visual contract (light badge, brand-red queue icon, zero pink).
+  const cssText = fs.readFileSync(path.join(process.cwd(), 'src', 'index.css'), 'utf-8');
+  check(
+    'Sidebar badge number stays white in light mode (scoped, dark untouched)',
+    cssText.includes('.odak-sidebar .bg-red-600\\/90') && cssText.includes('color: #ffffff')
+  );
+  const dashSrc2 = fs.readFileSync(path.join(compDir, 'dashboard/DashboardView.tsx'), 'utf-8');
+  check(
+    'Priority-queue icon uses brand red at the same size/position',
+    dashSrc2.includes('<Clock className="w-4 h-4 text-red-500" />')
+  );
+  const pinkHits: string[] = [];
+  const walkTsx = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkTsx(full);
+      else if (/\.tsx$/.test(entry.name) && /pink/i.test(fs.readFileSync(full, 'utf-8'))) pinkHits.push(full);
+    }
+  };
+  walkTsx(compDir);
+  check('No pink remains in any component', pinkHits.length === 0, pinkHits.join('; '));
+  check('No pink remains in theme CSS', !/pink/i.test(cssText));
+
   // §8 — translation parity for every new string
   const fr: any = (translations.fr as any);
   const en: any = (translations.en as any);

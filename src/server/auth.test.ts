@@ -166,6 +166,7 @@ export async function runProfileManagementTests(): Promise<{
     canManageUsers,
     isEmailConflict,
     isValidEmailFormat,
+    refreshSessionUserFromDb,
     updateProfileAsync,
     validateAvatarDataUrl,
     validateCreateUserInput,
@@ -354,6 +355,19 @@ export async function runProfileManagementTests(): Promise<{
   assert(
     !('password_hash' in preview) && !('salt' in preview),
     'Profile Update: Shaped user never carries password secrets'
+  );
+
+  // TEST 7: Session refresh keeps the avatar (no DB in test env → passthrough)
+  const bareUser = { id: 'usr-9', name: 'N', email: 'n@x.com', role: 'Administrateur' };
+  const kept = await refreshSessionUserFromDb(bareUser);
+  assert(
+    kept.id === 'usr-9' && kept.avatarUrl === undefined,
+    'Session Refresh: without a database the session user passes through untouched'
+  );
+  const withAvatar = await refreshSessionUserFromDb({ ...bareUser, avatarUrl: tinyPng });
+  assert(
+    withAvatar.avatarUrl === tinyPng,
+    'Session Refresh: existing avatar is never overwritten by the enrichment'
   );
 
   return { passed, failed, logs };

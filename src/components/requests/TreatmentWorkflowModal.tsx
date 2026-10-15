@@ -321,6 +321,19 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             {/* Proposed sessions: dedicated slots first, then real Planning lessons */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">{t.treatment.proposedSessions}</h3>
+              <p className="text-xs rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+                <span className="text-neutral-400">{t.treatment.recoverLabel} </span>
+                {data.missedLesson?.found ? (
+                  <span className="font-bold text-white">
+                    {data.missedLesson.lessonTitle || t.treatment.lessonNotFound}
+                    {typeof data.missedLesson.lessonNumber === 'number' && data.missedLesson.lessonNumber > 0 && (
+                      <span className="text-neutral-300"> (n°{data.missedLesson.lessonNumber})</span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="font-bold text-amber-300">{t.treatment.lessonUnresolved}</span>
+                )}
+              </p>
               {data.candidates.filter((c) => c.eligible).map((c) => (
                 <label
                   key={`slot-${c.slotId}`}

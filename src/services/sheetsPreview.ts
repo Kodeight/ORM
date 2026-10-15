@@ -355,6 +355,8 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
 
   return {
     id: stableId,
+    // Original source-row number, preserved for display and stable identity.
+    sourceRowNumber: r.rowNumber,
     schoolSessionId: ctx.sessionId,
     studentId: `stu-imp-${r.rowNumber}`,
     studentName: r.studentName,

@@ -34,6 +34,7 @@ export interface ResolvedMissedLessonDTO {
   groupName?: string;
   teacherName?: string;
   lessonTitle?: string;
+  lessonNumber?: number;
   searchedDates?: string[];
   reason?: string;
 }
@@ -70,6 +71,7 @@ export interface RecommendResponse {
   submittedGroupOriginal?: string;
   groupMatch?: { state: string; candidates: string[]; aiExplanation?: string };
   missedLesson?: ResolvedMissedLessonDTO;
+  missedIdentity?: string | null;
   regularSchedule?: ResolvedScheduleDTO;
   preferredDate: string | null;
   preferredAfter?: string | null;

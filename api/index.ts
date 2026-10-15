@@ -12,6 +12,7 @@ import {
   listUsersAsync,
   provisionAdministrator,
   provisionAdministratorAsync,
+  refreshSessionUserFromDb,
   updateProfileAsync,
   validateSession,
   verifyCredentialsAsync,
@@ -153,11 +154,13 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-app.get('/api/auth/me', (req, res) => {
+app.get('/api/auth/me', async (req, res) => {
   const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = validateSession(token);
   if (!session) return res.status(401).json({ authenticated: false, user: null });
-  return res.json({ authenticated: true, user: session.user });
+  // Re-attach DB-backed profile fields (avatar survives cold starts).
+  const user = await refreshSessionUserFromDb(session.user);
+  return res.json({ authenticated: true, user });
 });
 
 app.post('/api/auth/logout', (req, res) => {
