@@ -4,7 +4,7 @@
  * No secrets — all calls go through authenticated routes with the session.
  */
 import { getAuthHeaders } from './apiClient.ts';
-import { MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
+import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import type { RankedCandidate } from '../server/treatmentRoutes.ts';
 
 async function postTreatment<T>(path: string, body: unknown): Promise<T> {
@@ -44,6 +44,24 @@ export interface ResolvedScheduleDTO {
   explanation?: string;
 }
 
+export interface PlanningCandidateDTO {
+  lessonId: string;
+  date: string;
+  dayName: string;
+  startTime: string;
+  endTime: string;
+  groupName: string;
+  teacherName: string;
+  lessonTitle: string;
+  level: string;
+  eligible: boolean;
+  matchesPreference: boolean;
+  satisfiesAfter: boolean;
+  capacityVerified: boolean;
+  explanation: string;
+  rejectionReasons: string[];
+}
+
 export interface RecommendResponse {
   success: boolean;
   alreadyTreated: boolean;
@@ -58,6 +76,8 @@ export interface RecommendResponse {
   aiAnalysis?: RequestAIAnalysis;
   aiUnavailable?: string;
   candidates: RankedCandidate[];
+  planningCandidates?: PlanningCandidateDTO[];
+  planningAvailable?: boolean;
   noSessionExplanation?: string[];
   outcome?: { slotId?: string; date?: string; startTime?: string; teacherName?: string; rejected?: boolean };
 }
@@ -72,6 +92,7 @@ export interface BulkItem {
   requestId: string;
   decision?: 'scheduled' | 'rejected';
   slotId?: string;
+  lessonId?: string;
   scheduledDate?: string;
 }
 
@@ -92,12 +113,21 @@ export class TreatmentClient {
     requestId: string,
     decision: 'scheduled' | 'rejected',
     slotId?: string,
-    scheduledDate?: string
+    scheduledDate?: string,
+    lessonId?: string
   ): Promise<ConfirmResponse> {
-    return postTreatment<ConfirmResponse>('/confirm', { requestId, decision, slotId, scheduledDate });
+    return postTreatment<ConfirmResponse>('/confirm', { requestId, decision, slotId, scheduledDate, lessonId });
   }
 
   static bulk(items: BulkItem[]): Promise<BulkResponse> {
     return postTreatment<BulkResponse>('/bulk', { items });
+  }
+
+  static setStatus(
+    requestId: string,
+    status: 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED',
+    date?: string
+  ): Promise<{ success: boolean; duplicate: boolean; request: MakeUpRequest; slots: MakeUpSlot[] }> {
+    return postTreatment('/status', { requestId, status, date });
   }
 }

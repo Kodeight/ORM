@@ -13,7 +13,7 @@
   "crons": [
     {
       "path": "/api/cron/sheets-sync",
-      "schedule": "0 5 * * *"
+      "schedule": "0 11 * * *"
     }
   ],
   "functions": {

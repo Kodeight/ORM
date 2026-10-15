@@ -27,6 +27,7 @@ import { categorizeRequest, distinctGroups, isAwaitingTreatment, matchSubmittedG
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
+import { TreatmentClient } from '../../services/treatmentClient';
 
 /**
  * De-duplicates the missed-lesson cell: the date already has its own line,
@@ -60,6 +61,151 @@ export function displayLessonTitle(title: string, missedDate: string): string {
   return out;
 }
 
+type DirectStatus = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED';
+
+const DIRECT_STATUS_ORDER: DirectStatus[] = ['UNTREATED', 'PLANNED_TODAY', 'PLANNED_OTHER', 'REJECTED'];
+
+/**
+ * Four compact selectable treatment-status indicators (radiogroup). Selection
+ * persists through the existing treatment backend immediately (no extra
+ * confirmation for routine changes); failures never touch persisted state.
+ * Fully undo-compatible via the parent history. AI interpretation status is
+ * never read or written here.
+ */
+const StatusControls: React.FC<{
+  request: MakeUpRequest;
+  slots: MakeUpSlot[];
+  onApplied: (updated: MakeUpRequest, freshSlots: MakeUpSlot[]) => void;
+}> = ({ request, slots, onApplied }) => {
+  const { t } = useLanguage();
+  const [busy, setBusy] = useState<DirectStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const [otherDate, setOtherDate] = useState(() =>
+    /^\d{4}-\d{2}-\d{2}$/.test(request.scheduledDate || '')
+      ? (request.scheduledDate as string)
+      : new Date(new Date(`${getTodayInAlgiers()}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
+  );
+  const btnRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    setError(null);
+    setSavedFlash(false);
+    setOtherDate(
+      /^\d{4}-\d{2}-\d{2}$/.test(request.scheduledDate || '')
+        ? (request.scheduledDate as string)
+        : new Date(new Date(`${getTodayInAlgiers()}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
+    );
+  }, [request.id]);
+
+  const current = categorizeRequest(request, slots, getTodayInAlgiers());
+  const labels: Record<DirectStatus, string> = {
+    UNTREATED: t.treatment.statusUntreated,
+    PLANNED_TODAY: t.treatment.statusToday,
+    PLANNED_OTHER: t.treatment.statusOther,
+    REJECTED: t.treatment.statusRejected,
+  };
+  const dots: Record<DirectStatus, string | null> = {
+    UNTREATED: null,
+    PLANNED_TODAY: 'bg-emerald-500',
+    PLANNED_OTHER: 'bg-amber-400',
+    REJECTED: 'bg-red-500',
+  };
+
+  const apply = async (value: DirectStatus) => {
+    if (busy) return;
+    setBusy(value);
+    setError(null);
+    setSavedFlash(false);
+    try {
+      const res = await TreatmentClient.setStatus(
+        request.id,
+        value,
+        value === 'PLANNED_OTHER' ? otherDate : undefined
+      );
+      onApplied(res.request, res.slots);
+      setSavedFlash(true);
+      window.setTimeout(() => setSavedFlash(false), 2500);
+    } catch (err: any) {
+      setError(err.serverMessage || t.treatment.statusFailed);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent, index: number) => {
+    const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (dir === 0) return;
+    e.preventDefault();
+    const next = (index + dir + DIRECT_STATUS_ORDER.length) % DIRECT_STATUS_ORDER.length;
+    btnRefs.current[next]?.focus();
+    void apply(DIRECT_STATUS_ORDER[next]);
+  };
+
+  return (
+    <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
+      <span className="text-xs font-bold text-neutral-100">{t.treatment.statusTitle}</span>
+      <div role="radiogroup" aria-label={t.treatment.statusTitle} className="grid grid-cols-2 gap-1.5">
+        {DIRECT_STATUS_ORDER.map((value, i) => {
+          const checked = current === value;
+          return (
+            <button
+              key={value}
+              ref={(el) => {
+                btnRefs.current[i] = el;
+              }}
+              role="radio"
+              aria-checked={checked}
+              disabled={busy !== null}
+              onClick={() => void apply(value)}
+              onKeyDown={(e) => onKeyDown(e, i)}
+              className={`inline-flex items-center gap-1.5 px-2 py-2 min-h-[44px] rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:cursor-wait ${
+                checked
+                  ? 'border-red-500/60 bg-red-500/10 text-white'
+                  : 'border-white/10 bg-white/5 text-neutral-300 hover:border-white/25 hover:text-white'
+              }`}
+            >
+              {dots[value] ? (
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[value]}`} aria-hidden="true" />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full shrink-0 border border-neutral-500" aria-hidden="true" />
+              )}
+              <span className="truncate">{busy === value ? t.treatment.statusSaving : labels[value]}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor="status-other-date" className="text-[11px] text-neutral-400 shrink-0">
+          {t.treatment.statusOtherDate}
+        </label>
+        <input
+          id="status-other-date"
+          type="date"
+          value={otherDate}
+          onChange={(e) => setOtherDate(e.target.value)}
+          className="flex-1 min-w-0 text-xs p-1.5 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500"
+        />
+      </div>
+      {request.scheduledDate && (
+        <p className="text-[11px] text-neutral-400">
+          {t.treatment.scheduledOn} <span className="font-bold text-white font-mono">{request.scheduledDate}</span>
+        </p>
+      )}
+      {error && (
+        <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5" role="alert">
+          {error}
+        </p>
+      )}
+      {savedFlash && !error && (
+        <p className="text-[11px] font-bold text-emerald-300" role="status">
+          {t.treatment.statusSaved}
+        </p>
+      )}
+    </div>
+  );
+};
+
 interface RequestsViewProps {
   requests: MakeUpRequest[];
   slots: MakeUpSlot[];
@@ -68,6 +214,7 @@ interface RequestsViewProps {
   schedulingConfig: SchedulingRuleConfig;
   onUpdateRequest: (updated: MakeUpRequest) => void;
   onBulkUpdate?: (updated: MakeUpRequest[]) => void;
+  onApplyServerTreatment?: (updated: MakeUpRequest, freshSlots: MakeUpSlot[]) => void;
   onSendToExceptions?: (requestId: string, reason: string) => void;
   onNavigateToImports?: () => void;
   initialFilter?: string;
@@ -85,6 +232,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   schedulingConfig,
   onUpdateRequest,
   onBulkUpdate,
+  onApplyServerTreatment,
   onSendToExceptions,
   onNavigateToImports,
   initialFilter,
@@ -1026,8 +1174,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
         </div>
 
-        {/* Request details popup — centered, equal margins, scrolls to bottom */}
-        {selectedRequest && (
+        {/* Request details popup — suspended (unmounted, context kept) while
+            the treatment workflow or bulk modal owns the screen: exactly one
+            active modal layer, no stacked backdrops or Escape handlers. On
+            close, the details restore with the persisted request data. */}
+        {selectedRequest && !treatWorkflow && !bulkOpen && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
             role="dialog"
@@ -1051,12 +1202,19 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 <h3 className="text-base font-bold text-white mt-1">
                   {selectedRequest.studentName}
                 </h3>
-                <p className="text-xs text-neutral-400">
-                  {selectedRequest.studentPhone} · Telegram: {selectedRequest.studentTelegram || 'N/A'}
-                </p>
-                <p className="text-xs text-neutral-400 mt-0.5">
-                  {selectedRequest.studentEmail || t.requests.emailMissing}
-                </p>
+                {/* Contact methods render only when actually provided — no
+                    placeholders, no dashes, no inferred Telegram accounts. */}
+                {selectedRequest.studentPhone && selectedRequest.studentPhone !== '—' && (
+                  <p className="text-xs text-neutral-400">{selectedRequest.studentPhone}</p>
+                )}
+                {selectedRequest.studentTelegram && selectedRequest.studentTelegram !== '—' && (
+                  <p className="text-xs text-neutral-400">Telegram : {selectedRequest.studentTelegram}</p>
+                )}
+                {selectedRequest.studentEmail && (
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    {selectedRequest.studentEmail}
+                  </p>
+                )}
               </div>
               <button
                 onClick={() => setSelectedRequest(null)}
@@ -1264,20 +1422,19 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               )}
             </div>
 
-            {/* Persisted treatment status (read-only summary — decisions happen in the treatment workflow) */}
-            <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-neutral-100">
-                  {t.treatment.persistedStatus}
-                </span>
-                {getSourceStatusBadge(selectedRequest.sourceStatus)}
-              </div>
-              {selectedRequest.scheduledDate && (
-                <p className="text-[11px] text-neutral-400">
-                  {t.treatment.scheduledOn} <span className="font-bold text-white font-mono">{selectedRequest.scheduledDate}</span>
-                </p>
-              )}
-            </div>
+            {/* Direct treatment-status controls (compact selectable indicators) */}
+            <StatusControls
+              request={selectedRequest}
+              slots={slots}
+              onApplied={(updated, freshSlots) => {
+                if (onApplyServerTreatment) {
+                  onApplyServerTreatment(updated, freshSlots);
+                } else {
+                  onUpdateRequest(updated);
+                }
+                setSelectedRequest(updated);
+              }}
+            />
 
             {/* Send to manual Exception Queue (explicit action + reason + audit) */}
             {onSendToExceptions && (

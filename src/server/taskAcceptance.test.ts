@@ -338,10 +338,43 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   check('Wipe prunes system exceptions, keeps manual cases', wiped.exceptions.length === 1 && wiped.exceptions[0].id === 'e-man');
   check('Wipe recomputes seat counters to zero', wiped.slots[0].bookedCount === 0);
 
+  // Single-modal discipline: details suspends while a workflow owns the
+  // screen; both workflows trap Escape and lock background scroll.
+  check(
+    'Details modal suspends during treatment/bulk workflows',
+    rvText.includes('!treatWorkflow && !bulkOpen')
+  );
+  for (const modal of ['requests/TreatmentWorkflowModal.tsx', 'requests/BulkTreatmentModal.tsx']) {
+    const modalSrc = fs.readFileSync(path.join(compDir, modal), 'utf-8');
+    check(
+      `${modal} handles Escape and locks scroll`,
+      modalSrc.includes("e.key === 'Escape'") && modalSrc.includes("document.body.style.overflow = 'hidden'")
+    );
+  }
+  // Conditional contacts: no unconditional Telegram label, no N/A fillers.
+  check(
+    'Telegram renders only when explicitly provided',
+    !/Telegram: \{/.test(rvText) && !rvText.includes("'N/A'") && rvText.includes('studentTelegram &&')
+  );
+  // AI-free recommend: treatment opens without spending tokens.
+  const trSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'server', 'treatmentRoutes.ts'), 'utf-8');
+  const recommendBody = trSrc.slice(trSrc.indexOf("router.post('/recommend'"), trSrc.indexOf("router.post('/confirm'"));
+  check(
+    'Recommend triggers no AI calls (cached analysis only)',
+    !recommendBody.includes('analyzeRequest(') && !recommendBody.includes('suggestGroupMatch(')
+  );
+
+  // Cron contract: daily noon Algiers = 11:00 UTC (Vercel is UTC-only).
+  const vercel = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf-8'));
+  check(
+    'Cron scheduled daily at 11:00 UTC on the sync endpoint',
+    vercel?.crons?.[0]?.schedule === '0 11 * * *' && vercel?.crons?.[0]?.path === '/api/cron/sheets-sync'
+  );
+
   // §8 — translation parity for every new string
   const fr: any = (translations.fr as any);
   const en: any = (translations.en as any);
-  for (const ns of ['treatment', 'bulk', 'sync', 'reset', 'deleteAll']) {
+  for (const ns of ['treatment', 'bulk', 'sync', 'reset', 'deleteAll', 'history']) {
     for (const key of Object.keys(fr[ns] || {})) {
       check(`${ns}.${key} translated (fr→en)`, typeof en[ns]?.[key] === 'string' && en[ns][key].length > 0);
     }

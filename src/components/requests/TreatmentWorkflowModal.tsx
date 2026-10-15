@@ -26,11 +26,29 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   const [data, setData] = useState<RecommendResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedSlotId, setSelectedSlotId] = useState('');
+  const [selected, setSelected] = useState<{ kind: 'slot' | 'lesson'; id: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [done, setDone] = useState<MakeUpRequest | null>(null);
   const [copied, setCopied] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [aiMsg, setAiMsg] = useState<string | null>(null);
+
+  // Single active modal: Escape closes, background stays locked (the
+  // details modal suspends itself while this workflow is open).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose]);
 
   useEffect(() => {
     let alive = true;
@@ -40,8 +58,11 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
       .then((res) => {
         if (!alive) return;
         setData(res);
-        const first = res.candidates.find((c) => c.eligible);
-        setSelectedSlotId(first?.slotId || '');
+        const firstSlot = res.candidates.find((c) => c.eligible);
+        const firstLesson = (res.planningCandidates || []).find((c) => c.eligible);
+        if (firstSlot) setSelected({ kind: 'slot', id: firstSlot.slotId });
+        else if (firstLesson) setSelected({ kind: 'lesson', id: firstLesson.lessonId });
+        else setSelected(null);
         if (res.alreadyTreated) setDone(res.request);
       })
       .catch((err: any) => {
@@ -58,19 +79,21 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
 
   const handleConfirm = async (decision: 'scheduled' | 'rejected') => {
     if (confirming) return;
-    if (decision === 'scheduled' && !selectedSlotId) {
+    if (decision === 'scheduled' && !selected) {
       setConfirmError(t.treatment.chooseSlotFirst);
       return;
     }
     setConfirming(true);
     setConfirmError(null);
     try {
-      const cand = data?.candidates.find((c) => c.slotId === selectedSlotId);
+      const slotCand = selected?.kind === 'slot' ? data?.candidates.find((c) => c.slotId === selected.id) : undefined;
+      const lessonCand = selected?.kind === 'lesson' ? data?.planningCandidates?.find((c) => c.lessonId === selected.id) : undefined;
       const res = await TreatmentClient.confirm(
         request.id,
         decision,
-        decision === 'scheduled' ? selectedSlotId : undefined,
-        decision === 'scheduled' ? cand?.date : undefined
+        decision === 'scheduled' && selected?.kind === 'slot' ? selected.id : undefined,
+        decision === 'scheduled' ? slotCand?.date || lessonCand?.date : undefined,
+        decision === 'scheduled' && selected?.kind === 'lesson' ? selected.id : undefined
       );
       setDone(res.request);
       onTreated(res.request);
@@ -78,6 +101,44 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
       setConfirmError(err.serverMessage || t.treatment.confirmFailed);
     } finally {
       setConfirming(false);
+    }
+  };
+
+  // Explicit AI actions (never automatic): analysis + group suggestion.
+  const handleAnalyze = async () => {
+    if (analyzing) return;
+    setAnalyzing(true);
+    setAiMsg(null);
+    try {
+      const { AIClient } = await import('../../services/aiClient');
+      const res = await AIClient.analyzeRequest(request.id, true);
+      if (res.request) {
+        onTreated(res.request);
+        setData((prev) => (prev ? { ...prev, request: res.request!, aiAnalysis: res.analysis, aiUnavailable: undefined } : prev));
+      }
+    } catch (err: any) {
+      setAiMsg(err.serverMessage || t.treatment.aiUnavailable);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleSuggestGroup = async () => {
+    if (suggesting) return;
+    setSuggesting(true);
+    setAiMsg(null);
+    try {
+      const { AIClient } = await import('../../services/aiClient');
+      const res = await AIClient.suggestGroupMatch(request.id);
+      if (res.request) {
+        onTreated(res.request);
+        setData((prev) => (prev ? { ...prev, request: res.request! } : prev));
+      }
+      if (!res.suggestion) setAiMsg(res.detail || t.requests.matchLowConfidence);
+    } catch (err: any) {
+      setAiMsg(err.serverMessage || t.requests.matchUnavailable);
+    } finally {
+      setSuggesting(false);
     }
   };
 
@@ -218,10 +279,33 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 <p className="leading-relaxed">{data.aiAnalysis.summary}</p>
               </div>
             )}
-            {data.aiUnavailable && (
+            {data.aiUnavailable && data.aiUnavailable !== 'AI_NOT_REQUESTED' && (
               <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
                 {t.treatment.aiUnavailable} ({data.aiUnavailable})
               </p>
+            )}
+            {!data.aiAnalysis && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleAnalyze}
+                  disabled={analyzing}
+                  className="flex-1 min-w-[140px] py-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 disabled:opacity-50 text-violet-200 text-[11px] font-bold transition cursor-pointer"
+                >
+                  {analyzing ? t.treatment.analyzingShort : t.treatment.analyzeExplicit}
+                </button>
+                {data.groupMatch && (data.groupMatch.state === 'ambiguous' || data.groupMatch.state === 'unmatched') && (
+                  <button
+                    onClick={handleSuggestGroup}
+                    disabled={suggesting}
+                    className="flex-1 min-w-[140px] py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-neutral-100 text-[11px] font-bold transition cursor-pointer"
+                  >
+                    {suggesting ? t.requests.matchWorking : t.requests.matchSuggestBtn}
+                  </button>
+                )}
+              </div>
+            )}
+            {aiMsg && (
+              <p className="text-[11px] text-amber-300 leading-snug">{aiMsg}</p>
             )}
             {data.preferredDate && (
               <p className="text-[11px] text-neutral-300">
@@ -234,10 +318,80 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
               </p>
             )}
 
-            {/* Proposed sessions */}
+            {/* Proposed sessions: dedicated slots first, then real Planning lessons */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">{t.treatment.proposedSessions}</h3>
-              {data.candidates.filter((c) => c.eligible).length === 0 ? (
+              {data.candidates.filter((c) => c.eligible).map((c) => (
+                <label
+                  key={`slot-${c.slotId}`}
+                  className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                    selected?.kind === 'slot' && selected.id === c.slotId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="treat-slot"
+                    checked={selected?.kind === 'slot' && selected.id === c.slotId}
+                    onChange={() => setSelected({ kind: 'slot', id: c.slotId })}
+                    className="mt-1 cursor-pointer"
+                  />
+                  <div className="text-xs space-y-0.5">
+                    <p className="font-bold text-white">
+                      {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
+                      {c.matchesPreference && (
+                        <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                      )}
+                      {!c.matchesPreference && c.satisfiesAfter && (
+                        <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
+                      )}
+                    </p>
+                    <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
+                    <p className="text-neutral-400">{c.explanation}</p>
+                  </div>
+                </label>
+              ))}
+
+              {(data.planningCandidates || []).filter((c) => c.eligible).length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">{t.treatment.planningSessions}</h4>
+                  {(data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
+                    <label
+                      key={`lesson-${c.lessonId}`}
+                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                        selected?.kind === 'lesson' && selected.id === c.lessonId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="treat-slot"
+                        checked={selected?.kind === 'lesson' && selected.id === c.lessonId}
+                        onChange={() => setSelected({ kind: 'lesson', id: c.lessonId })}
+                        className="mt-1 cursor-pointer"
+                      />
+                      <div className="text-xs space-y-0.5">
+                        <p className="font-bold text-white">
+                          {c.dayName} {c.date} · {c.startTime}–{c.endTime}
+                          {c.matchesPreference && (
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                          )}
+                          {!c.matchesPreference && c.satisfiesAfter && (
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
+                          )}
+                          {!c.capacityVerified && (
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.capacityUnverified}</span>
+                          )}
+                        </p>
+                        <p className="text-neutral-300">{t.treatment.planningGroupLabel} {c.groupName} · {c.teacherName}</p>
+                        {c.lessonTitle && <p className="text-neutral-300">{c.lessonTitle}</p>}
+                        <p className="text-neutral-400">{c.explanation}</p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {data.candidates.filter((c) => c.eligible).length === 0 &&
+                (data.planningCandidates || []).filter((c) => c.eligible).length === 0 && (
                 <div className="p-4 rounded-xl border border-red-500/30 bg-red-500/10 text-red-200 text-xs text-center space-y-1.5">
                   <p className="font-bold">{t.treatment.noSession}</p>
                   {(data.noSessionExplanation || []).map((reason, i) => (
@@ -255,36 +409,6 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                     </button>
                   )}
                 </div>
-              ) : (
-                data.candidates.filter((c) => c.eligible).map((c) => (
-                  <label
-                    key={c.slotId}
-                    className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
-                      selectedSlotId === c.slotId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="treat-slot"
-                      checked={selectedSlotId === c.slotId}
-                      onChange={() => setSelectedSlotId(c.slotId)}
-                      className="mt-1 cursor-pointer"
-                    />
-                    <div className="text-xs space-y-0.5">
-                      <p className="font-bold text-white">
-                        {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
-                        {c.matchesPreference && (
-                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
-                        )}
-                        {!c.matchesPreference && c.satisfiesAfter && (
-                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
-                        )}
-                      </p>
-                      <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
-                      <p className="text-neutral-400">{c.explanation}</p>
-                    </div>
-                  </label>
-                ))
               )}
             </div>
 
@@ -295,7 +419,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             <div className="flex flex-col sm:flex-row gap-2">
               <button
                 onClick={() => handleConfirm('scheduled')}
-                disabled={confirming || data.candidates.filter((c) => c.eligible).length === 0}
+                disabled={confirming || (!data.candidates.some((c) => c.eligible) && !(data.planningCandidates || []).some((c) => c.eligible))}
                 className="flex-1 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
               >
                 {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}

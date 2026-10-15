@@ -30,6 +30,7 @@ import { ApiClient } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
 import { isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
+import { applyHistorySnapshots, historyEntryStale } from './services/historyUtils';
 import { parseRequestsQuery, pathForSection, sectionFromPath } from './services/routing';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
@@ -324,6 +325,135 @@ export default function App() {
     showToast(language === 'fr' ? 'Déconnexion effectuée.' : 'Logged out.', 'info');
   };
 
+  // ---- Undo/Redo (session-scoped history) -------------------------------
+  // Covers request mutations (status, schedule, reject, bulk, exceptions).
+  // Persisted to sessionStorage: survives reloads in the same tab; a new
+  // tab starts empty and Redo never survives a reload (stated in the UI).
+  // Undo/redo application never records new history (no loops). A stale
+  // check aborts when the live records no longer match (sync/import moved
+  // on) instead of overwriting newer changes.
+  interface HistoryEntry {
+    id: string;
+    label: string;
+    at: number;
+    requestIds: string[];
+    beforeRequests: MakeUpRequest[];
+    afterRequests: MakeUpRequest[];
+    beforeSlots?: MakeUpSlot[];
+    afterSlots?: MakeUpSlot[];
+    beforeExceptions?: ExceptionItem[];
+    afterExceptions?: ExceptionItem[];
+    reloadSlots?: boolean;
+  }
+  const HISTORY_KEY = 'orm_history_v1';
+  const HISTORY_CAP = 30;
+  const [past, setPast] = useState<HistoryEntry[]>(() => {
+    try {
+      const raw = sessionStorage.getItem(HISTORY_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.slice(-HISTORY_CAP) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [future, setFuture] = useState<HistoryEntry[]>([]);
+  const applyingHistory = React.useRef(false);
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(HISTORY_KEY, JSON.stringify(past.slice(-HISTORY_CAP)));
+    } catch {
+      /* storage full or unavailable — history stays in memory */
+    }
+  }, [past]);
+
+  const pushHistory = (entry: Omit<HistoryEntry, 'id' | 'at'>) => {
+    if (applyingHistory.current) return;
+    const full: HistoryEntry = {
+      ...entry,
+      id: `h-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`,
+      at: Date.now(),
+    };
+    setPast((prev) => [...prev.slice(-(HISTORY_CAP - 1)), full]);
+    setFuture([]);
+  };
+
+  const applyHistoryEntry = async (entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<boolean> => {
+    const wantUndo = direction === 'undo';
+    if (historyEntryStale(requests, entry, direction)) {
+      showToast(t.history.stale, 'error');
+      return false;
+    }
+    applyingHistory.current = true;
+    try {
+      const snap = wantUndo ? entry.beforeRequests : entry.afterRequests;
+      const mergedRequests = applyHistorySnapshots(requests, snap);
+      const slotSnap = wantUndo ? entry.beforeSlots : entry.afterSlots;
+      const mergedSlots = slotSnap || slots;
+      const excSnap = wantUndo ? entry.beforeExceptions : entry.afterExceptions;
+      const mergedExceptions = excSnap || exceptions;
+      setRequests(mergedRequests);
+      setSlots(mergedSlots);
+      setExceptions(mergedExceptions);
+      const patch: Record<string, unknown> = { requests: mergedRequests };
+      if (mergedSlots !== slots) patch.slots = mergedSlots;
+      if (mergedExceptions !== exceptions) patch.exceptions = mergedExceptions;
+      const ok = await syncToServer(patch);
+      if (!ok) {
+        setRequests(requests);
+        setSlots(slots);
+        setExceptions(exceptions);
+        showToast(t.history.failed, 'error');
+        return false;
+      }
+      if (entry.reloadSlots) await loadPersistedData();
+      if (wantUndo) {
+        setPast((p) => p.filter((e) => e.id !== entry.id));
+        setFuture((f) => [...f, entry]);
+        showToast(t.history.undone, 'info');
+      } else {
+        setFuture((f) => f.filter((e) => e.id !== entry.id));
+        setPast((p) => [...p.slice(-(HISTORY_CAP - 1)), entry]);
+        showToast(t.history.redone, 'info');
+      }
+      return true;
+    } finally {
+      applyingHistory.current = false;
+    }
+  };
+
+  const handleUndo = () => {
+    const entry = past[past.length - 1];
+    if (entry) void applyHistoryEntry(entry, 'undo');
+  };
+  const handleRedo = () => {
+    const entry = future[future.length - 1];
+    if (entry) void applyHistoryEntry(entry, 'redo');
+  };
+
+  // Keyboard: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo — never
+  // while typing in a field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+          const tag = (e.target as HTMLElement)?.tagName;
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+            e.preventDefault();
+            handleRedo();
+          }
+        }
+        return;
+      }
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      if (e.shiftKey) handleRedo();
+      else handleUndo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   // Data Mutation Handlers
   const handleSelectActiveSession = (id: string) => {
     const prev = activeSessionId;
@@ -342,10 +472,11 @@ export default function App() {
     }
   };
 
-  const handleUpdateRequest = (updated: MakeUpRequest) => {
+  const handleUpdateRequest = async (updated: MakeUpRequest) => {
     // AI analysis refers to source fields — stale it when they changed.
     const withStaleCheck = markAnalysisStaleIfChanged(updated);
     const prev = requests.find((r) => r.id === withStaleCheck.id);
+    if (!prev) return;
     const nextRequests = requests.map((r) => (r.id === withStaleCheck.id ? withStaleCheck : r));
     // Move seat counters ONLY on slot change (server-side treatment commits
     // already persist their own booking — recounting them here would double
@@ -363,16 +494,60 @@ export default function App() {
         }
         return s;
       });
-      setSlots(nextSlots);
     } else if (!nextSlot && prevSlot && withStaleCheck.status === 'CANCELLED') {
       nextSlots = slots.map((s) =>
         s.id === prevSlot ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s
       );
-      setSlots(nextSlots);
     }
     setRequests(nextRequests);
-    syncToServer({ requests: nextRequests, slots: nextSlots });
+    setSlots(nextSlots);
+    const ok = await syncToServer({ requests: nextRequests, slots: nextSlots });
+    if (!ok) {
+      // Never report success on failure: roll back to live state, no history.
+      setRequests(requests);
+      setSlots(slots);
+      return;
+    }
+    // Record history only for meaningful treatment changes — note keystrokes
+    // and AI attachments sync without polluting Undo.
+    const TREATMENT_KEYS = [
+      'status', 'sourceStatus', 'scheduledDate', 'confirmedSlotId', 'confirmedLesson',
+      'proposedSlotId', 'zoomStatus', 'zoomLink', 'availabilityStatus',
+    ] as const;
+    const meaningful = TREATMENT_KEYS.some(
+      (k) => JSON.stringify((prev as any)[k]) !== JSON.stringify((withStaleCheck as any)[k])
+    );
+    if (meaningful) {
+      pushHistory({
+        label: 'request-update',
+        requestIds: [withStaleCheck.id],
+        beforeRequests: [prev],
+        afterRequests: [withStaleCheck],
+        beforeSlots: slots,
+        afterSlots: nextSlots,
+      });
+    }
     showToast(`${updated.id} mise à jour avec succès.`);
+  };
+
+  /**
+   * Applies a server-committed treatment-status change (four status
+   * controls): the server already persisted, so only local state + history
+   * apply here — with rollback when the follow-up slot refresh fails.
+   */
+  const applyServerTreatment = (updated: MakeUpRequest, freshSlots: MakeUpSlot[]) => {
+    const prev = requests.find((r) => r.id === updated.id);
+    if (!prev) return;
+    setRequests(requests.map((r) => (r.id === updated.id ? markAnalysisStaleIfChanged(updated) : r)));
+    setSlots(freshSlots);
+    pushHistory({
+      label: 'treatment-status',
+      requestIds: [updated.id],
+      beforeRequests: [prev],
+      afterRequests: [markAnalysisStaleIfChanged(updated)],
+      beforeSlots: slots,
+      afterSlots: freshSlots,
+    });
   };
 
   /**
@@ -382,7 +557,19 @@ export default function App() {
    */
   const handleBulkRequests = (serverRequests: MakeUpRequest[]) => {
     const byId = new Map(serverRequests.map((r) => [r.id, markAnalysisStaleIfChanged(r)]));
+    const before = requests.filter((r) => byId.has(r.id));
+    const after = before.map((r) => byId.get(r.id)!);
     setRequests((prev) => prev.map((r) => byId.get(r.id) || r));
+    if (before.length > 0) {
+      pushHistory({
+        label: 'bulk-treatment',
+        requestIds: before.map((r) => r.id),
+        beforeRequests: before,
+        afterRequests: after,
+        beforeSlots: slots,
+        reloadSlots: true,
+      });
+    }
     void loadPersistedData();
   };
 
@@ -439,7 +626,21 @@ export default function App() {
     const nextExceptions = [item, ...exceptions];
     setRequests(nextRequests);
     setExceptions(nextExceptions);
-    syncToServer({ requests: nextRequests, exceptions: nextExceptions });
+    syncToServer({ requests: nextRequests, exceptions: nextExceptions }).then((ok) => {
+      if (!ok) {
+        setRequests(requests);
+        setExceptions(exceptions);
+        return;
+      }
+      pushHistory({
+        label: 'exception-send',
+        requestIds: [target.id],
+        beforeRequests: [target],
+        afterRequests: [updated],
+        beforeExceptions: exceptions,
+        afterExceptions: nextExceptions,
+      });
+    });
     showToast('Demande envoyée vers la file d’exceptions.');
   };
 
@@ -456,7 +657,20 @@ export default function App() {
       return e;
     });
     setExceptions(nextExceptions);
-    syncToServer({ exceptions: nextExceptions });
+    syncToServer({ exceptions: nextExceptions }).then((ok) => {
+      if (!ok) {
+        setExceptions(exceptions);
+        return;
+      }
+      pushHistory({
+        label: 'exception-resolve',
+        requestIds: [],
+        beforeRequests: [],
+        afterRequests: [],
+        beforeExceptions: exceptions,
+        afterExceptions: nextExceptions,
+      });
+    });
     showToast(`${exceptionId} résolue.`);
   };
 
@@ -669,6 +883,10 @@ export default function App() {
           onSelectSession={handleSelectActiveSession}
           onRefresh={handleManualRefresh}
           isRefreshing={isRefreshing}
+          canUndo={past.length > 0}
+          canRedo={future.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
         />
 
         {/* Offline Connectivity Notification Banner */}
@@ -714,6 +932,7 @@ export default function App() {
                 initialSearchQuery={requestsInitialSearch}
                 onUpdateRequest={handleUpdateRequest}
                 onBulkUpdate={handleBulkRequests}
+                onApplyServerTreatment={applyServerTreatment}
                 onSendToExceptions={handleSendToExceptions}
                 loadError={dataError}
                 onNavigateToImports={() => navigate('imports')}

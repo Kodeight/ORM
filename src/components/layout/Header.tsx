@@ -3,7 +3,9 @@ import {
   Calendar,
   ChevronDown,
   Menu,
+  Redo2,
   RefreshCw,
+  Undo2,
 } from 'lucide-react';
 import { SchoolSession } from '../../types';
 import { NavSection } from './Sidebar';
@@ -18,6 +20,10 @@ interface HeaderProps {
   onOpenMobileMenu?: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 interface SessionPillProps {
@@ -81,6 +87,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenMobileMenu,
   onRefresh,
   isRefreshing = false,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }) => {
   const { t } = useLanguage();
   const meta = t.header[currentSection] || {
@@ -112,8 +122,30 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Right Zone: Refresh (all) + Session Selector (sm and up) */}
+        {/* Right Zone: Undo/Redo + Refresh (all) + Session Selector (sm and up) */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {(onUndo || onRedo) && (
+            <div className="flex items-center gap-1" role="group" aria-label={t.history.scope}>
+              <button
+                onClick={onUndo}
+                disabled={!canUndo}
+                title={`${t.history.undo} — ${t.history.scope}`}
+                aria-label={t.history.undo}
+                className="p-2 text-neutral-400 hover:text-white hover:bg-white/10 rounded-lg transition disabled:opacity-30 disabled:cursor-not-allowed min-h-[36px] min-w-[36px] flex items-center justify-center"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+              <button
+                onClick={onRedo}
+                disabled={!canRedo}
+                title={`${t.history.redo} — ${t.history.scope}`}
+                aria-label={t.history.redo}
+                className="p-2 text-neutral-400 hover:text-white hover:bg-white/10 rounded-lg transition disabled:opacity-30 disabled:cursor-not-allowed min-h-[36px] min-w-[36px] flex items-center justify-center"
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {onRefresh && (
             <button
               onClick={onRefresh}

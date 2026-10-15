@@ -14,11 +14,13 @@ interface RowState {
   request: MakeUpRequest;
   phase: 'pending' | 'ready' | 'failed';
   data?: RecommendResponse;
-  selectedSlotId: string;
+  selected: { kind: 'slot' | 'lesson'; id: string } | null;
   reject: boolean;
   error?: string;
   result?: { ok: boolean; message?: string };
 }
+
+const rowKey = (s: RowState['selected']) => (s ? `${s.kind}:${s.id}` : '');
 
 /** Bounded-concurrency mapper (protects Gemini quota, avoids stampedes). */
 async function mapBounded<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -43,12 +45,27 @@ async function mapBounded<T, R>(items: T[], limit: number, fn: (item: T) => Prom
 export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests, onClose, onComplete }) => {
   const { t } = useLanguage();
   const [rows, setRows] = useState<RowState[]>(() =>
-    requests.map((r) => ({ request: r, phase: 'pending', selectedSlotId: '', reject: false }))
+    requests.map((r) => ({ request: r, phase: 'pending', selected: null, reject: false }))
   );
   const [confirming, setConfirming] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // Single active modal: Escape closes, background stays locked (the
+  // details modal suspends itself while bulk treatment is open).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose]);
 
   useEffect(() => {
     let alive = true;
@@ -64,14 +81,20 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       if (!alive) return;
       setRows(
         analyzed.map(({ r, data, error }: any) => {
-          if (!data) return { request: r, phase: 'failed' as const, selectedSlotId: '', reject: false, error };
-          const first = data.candidates.find((c: any) => c.eligible);
+          if (!data) return { request: r, phase: 'failed' as const, selected: null, reject: false, error };
+          const firstSlot = data.candidates.find((c: any) => c.eligible);
+          const firstLesson = (data.planningCandidates || []).find((c: any) => c.eligible);
+          const selected = firstSlot
+            ? { kind: 'slot' as const, id: firstSlot.slotId }
+            : firstLesson
+              ? { kind: 'lesson' as const, id: firstLesson.lessonId }
+              : null;
           return {
             request: data.request,
             phase: 'ready' as const,
             data,
-            selectedSlotId: first?.slotId || '',
-            reject: !first,
+            selected,
+            reject: !selected,
           };
         })
       );
@@ -91,14 +114,22 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     try {
       const items = rows
         .filter((row) => row.phase === 'ready')
-        .map((row) => ({
-          requestId: row.request.id,
-          decision: (row.reject || !row.selectedSlotId ? 'rejected' : 'scheduled') as 'scheduled' | 'rejected',
-          slotId: row.reject || !row.selectedSlotId ? undefined : row.selectedSlotId,
-          scheduledDate: row.reject || !row.selectedSlotId
-            ? undefined
-            : row.data?.candidates.find((c) => c.slotId === row.selectedSlotId)?.date,
-        }));
+        .map((row) => {
+          const scheduled = !row.reject && row.selected;
+          const slotCand = scheduled && row.selected!.kind === 'slot'
+            ? row.data?.candidates.find((c) => c.slotId === row.selected!.id)
+            : undefined;
+          const lessonCand = scheduled && row.selected!.kind === 'lesson'
+            ? row.data?.planningCandidates?.find((c) => c.lessonId === row.selected!.id)
+            : undefined;
+          return {
+            requestId: row.request.id,
+            decision: (scheduled ? 'scheduled' : 'rejected') as 'scheduled' | 'rejected',
+            slotId: slotCand ? row.selected!.id : undefined,
+            lessonId: lessonCand ? row.selected!.id : undefined,
+            scheduledDate: slotCand?.date || lessonCand?.date,
+          };
+        });
       if (items.length === 0) {
         setBulkError(t.bulk.nothingEligible);
         return;
@@ -209,20 +240,32 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                         ) : (
                           row.data && (
                             <select
-                              value={row.reject ? '__reject' : row.selectedSlotId}
+                              value={row.reject || !row.selected ? '__reject' : rowKey(row.selected)}
                               onChange={(e) => {
                                 const v = e.target.value;
-                                if (v === '__reject') setRow(row.request.id, { reject: true });
-                                else setRow(row.request.id, { reject: false, selectedSlotId: v });
+                                if (v === '__reject') setRow(row.request.id, { reject: true, selected: null });
+                                else {
+                                  const [kind, ...rest] = v.split(':');
+                                  setRow(row.request.id, {
+                                    reject: false,
+                                    selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
+                                  });
+                                }
                               }}
                               className="w-full text-xs p-1.5 rounded-lg border border-white/10 bg-black/60 text-neutral-100 cursor-pointer"
                             >
                               {row.data.candidates.filter((c) => c.eligible).map((c) => (
-                                <option key={c.slotId} value={c.slotId}>
+                                <option key={`slot-${c.slotId}`} value={`slot:${c.slotId}`}>
                                   {c.date} {c.startTime} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
                                 </option>
                               ))}
-                              {row.data.candidates.filter((c) => c.eligible).length === 0 && (
+                              {(row.data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
+                                <option key={`lesson-${c.lessonId}`} value={`lesson:${c.lessonId}`}>
+                                  {c.date} {c.startTime} · {c.groupName} ({t.treatment.planningSessions}){(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
+                                </option>
+                              ))}
+                              {row.data.candidates.filter((c) => c.eligible).length === 0 &&
+                                (row.data.planningCandidates || []).filter((c) => c.eligible).length === 0 && (
                                 <option value="__none">{t.treatment.noSession}</option>
                               )}
                               <option value="__reject">{t.treatment.reject}</option>
@@ -233,7 +276,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                       <td className="px-3 py-2">
                         {row.phase === 'failed' ? (
                           <span className="text-amber-300 text-[11px] font-bold">{t.bulk.needsManual}</span>
-                        ) : row.reject || !row.selectedSlotId ? (
+                        ) : row.reject || !row.selected ? (
                           <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>
                         ) : (
                           <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>

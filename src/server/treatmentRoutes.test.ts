@@ -8,11 +8,16 @@
  *   revalidation at commit time).
  */
 import {
+  baseLevel,
+  buildPlanningCandidates,
   buildPlanningContext,
+  computeStatusTransition,
   parseStudentPreferredAfter,
   parseStudentPreferredDate,
+  rangesOverlap,
   rankCandidatesWithPreference,
   scopeTimetableForConflict,
+  validatePlanningConfirm,
   validateTreatmentConfirm,
 } from './treatmentRoutes.ts';
 import type { MakeUpRequest } from '../types/index.ts';
@@ -173,6 +178,117 @@ export function runTreatmentTests(): TreatmentTestSummary {
     'rejected'
   );
   check('Duplicate rejection is idempotent', dupReject.ok === true && dupReject.duplicate === true);
+
+  // -- Planning-derived candidates ----------------------------------------------
+  const planTt = [
+    { id: 'l1', date: '2026-10-20', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'A1B', level: 'A1.2', teacherName: 'T2', lessonTitle: 'L2' },
+    { id: 'l2', date: '2026-10-01', dayName: 'Jeudi', startTime: '18:00', endTime: '20:00', groupName: 'A1B', level: 'A1.1', teacherName: 'T2', lessonTitle: 'Past' },
+    { id: 'l3', date: '2026-10-22', dayName: 'Jeudi', startTime: '18:00', endTime: '20:00', groupName: 'B1A', level: 'B1.1', teacherName: 'T3', lessonTitle: 'Other level' },
+    { id: 'l4', date: '2026-10-21', dayName: 'Mercredi', startTime: '18:00', endTime: '20:00', groupName: 'A1A', level: 'A1.1', teacherName: 'T1', lessonTitle: 'Full', currentCapacity: 5, maxCapacity: 5 },
+    { id: 'l5', date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'A1A', level: 'A1.1', teacherName: 'T1', lessonTitle: 'Missed itself' },
+  ];
+  const planInput = {
+    sessionId: 'sess-acc',
+    level: 'A1.1',
+    sessionStart: '2026-09-01',
+    sessionEnd: '2026-12-31',
+    today: '2026-10-10',
+    resolvedGroups: ['A1A'],
+    preferredDate: null as string | null,
+    preferredAfter: null as string | null,
+    missedGroup: 'A1A',
+    missedDate: '2026-10-06',
+  };
+  const planCands = buildPlanningCandidates(planTt, planInput);
+  const eligiblePlan = planCands.filter((c) => c.eligible);
+  check(
+    'Planning pool yields the other-group same-level lesson',
+    eligiblePlan.length === 1 && eligiblePlan[0].lessonId === 'l1' && eligiblePlan[0].groupName === 'A1B'
+  );
+  check(
+    'Past, foreign-level, full, and missed-itself lessons excluded with reasons',
+    planCands.find((c) => c.lessonId === 'l2')?.eligible === false &&
+      planCands.find((c) => c.lessonId === 'l3')?.eligible === false &&
+      planCands.find((c) => c.lessonId === 'l4')?.eligible === false &&
+      planCands.find((c) => c.lessonId === 'l5')?.eligible === false &&
+      (planCands.find((c) => c.lessonId === 'l5')?.rejectionReasons.join(' ') || '').length > 0
+  );
+  check(
+    'Candidates never invent lessons (ids subset of input)',
+    planCands.every((c) => planTt.some((l) => l.id === c.lessonId))
+  );
+  check('Base levels group sublevels together', baseLevel('A1.2') === 'a1' && baseLevel('B1') === 'b1');
+  check(
+    'Time overlap detected honestly',
+    rangesOverlap('18:00', '20:00', '19:00', '21:00') === true && rangesOverlap('18:00', '20:00', '20:00', '22:00') === false
+  );
+
+  // -- Planning confirm validation ------------------------------------------------
+  const planSlots = [{ id: 's1', schoolSessionId: 'sess-acc', level: 'A1.1', date: '2026-10-20', isActive: true, maxCapacity: 3, bookedCount: 0 }];
+  const planSession = { id: 'sess-acc', startDate: '2026-09-01', endDate: '2026-12-31' };
+  const planTtFull = planTt.map((l) => ({ ...l, schoolSessionId: 'sess-acc' }));
+  const planOk = validatePlanningConfirm(baseRequest({ schoolSessionId: 'sess-acc' }), planTtFull, 'l1', planSession, '2026-10-10');
+  check('Valid Planning lesson confirms with its own date', planOk.ok === true && planOk.scheduledDate === '2026-10-20');
+  check(
+    'Unknown lesson rejected',
+    validatePlanningConfirm(baseRequest({ schoolSessionId: 'sess-acc' }), planTtFull, 'nope', planSession, '2026-10-10').error === 'LESSON_NOT_FOUND'
+  );
+  check(
+    'Past lesson rejected',
+    validatePlanningConfirm(baseRequest({ schoolSessionId: 'sess-acc' }), planTtFull, 'l2', planSession, '2026-10-10').error === 'DATE_PASSED'
+  );
+  check(
+    'Identical planning confirmation is idempotent',
+    validatePlanningConfirm(
+      baseRequest({ schoolSessionId: 'sess-acc', status: 'APPROVED', confirmedLesson: { lessonId: 'l1', date: '2026-10-20', dayName: 'M', startTime: '18:00', endTime: '20:00', groupName: 'A1B', teacherName: 'T2', lessonTitle: 'L2' } }),
+      planTtFull,
+      'l1',
+      planSession,
+      '2026-10-10'
+    ).duplicate === true
+  );
+
+  // -- Direct status transitions -----------------------------------------------------
+  const treated = baseRequest({
+    status: 'APPROVED',
+    sourceStatus: 'planned_other_day',
+    scheduledDate: '2026-10-20',
+    confirmedSlotId: 's1',
+    aiAnalysis: { requestId: 'x', schoolSessionId: 'sess-acc', status: 'AVAILABLE', model: 'm', schemaVersion: 1 as const, analyzedAt: 't', sourceHash: 'h', summary: 's', missingInformation: [], ambiguities: [], suggestedQuestions: [], needsManualContact: false, retryCount: 0 },
+  });
+  const toUntreated = computeStatusTransition(treated, 'UNTREATED', undefined, planSlots, '2026-10-10', 'admin');
+  check(
+    'UNTREATED resets state and releases the seat, keeps AI intact',
+    toUntreated.updated?.status === 'NEW' &&
+      toUntreated.updated?.sourceStatus === 'untreated' &&
+      toUntreated.updated?.confirmedSlotId === undefined &&
+      toUntreated.nextSlots?.find((s) => s.id === 's1')?.bookedCount === 0 &&
+      toUntreated.updated?.aiAnalysis?.status === 'AVAILABLE'
+  );
+  const toToday = computeStatusTransition(baseRequest({}), 'PLANNED_TODAY', undefined, planSlots, '2026-10-10', 'admin');
+  check(
+    'PLANNED_TODAY stamps today with today color',
+    toToday.updated?.status === 'APPROVED' && toToday.updated?.sourceStatus === 'planned_today' && toToday.updated?.scheduledDate === '2026-10-10'
+  );
+  const toOther = computeStatusTransition(baseRequest({}), 'PLANNED_OTHER', '2026-10-25', planSlots, '2026-10-10', 'admin');
+  check(
+    'PLANNED_OTHER stamps the given date',
+    toOther.updated?.sourceStatus === 'planned_other_day' && toOther.updated?.scheduledDate === '2026-10-25'
+  );
+  const toRejected = computeStatusTransition(treated, 'REJECTED', undefined, [{ ...planSlots[0], bookedCount: 1 }], '2026-10-10', 'admin');
+  check(
+    'REJECTED cancels and releases the seat',
+    toRejected.updated?.status === 'CANCELLED' && toRejected.nextSlots?.find((s) => s.id === 's1')?.bookedCount === 0
+  );
+  const dupStatus = computeStatusTransition(
+    baseRequest({ status: 'CANCELLED', sourceStatus: 'rejected' }),
+    'REJECTED',
+    undefined,
+    planSlots,
+    '2026-10-10',
+    'admin'
+  );
+  check('Identical status selection is idempotent', dupStatus.duplicate === true && !dupStatus.updated);
 
   // -- "After date" preference ------------------------------------------------
   check(

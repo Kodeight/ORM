@@ -53,10 +53,14 @@ import { PageContainer, PageSection } from '../layout/PageMotion';
  */
 const CountUp: React.FC<{ value: number; className?: string }> = ({ value, className }) => {
   const reduce = useReducedMotion();
-  const [display, setDisplay] = useState(value);
-  const prevRef = React.useRef(value);
+  const [display, setDisplay] = useState(0);
+  const prevRef = React.useRef(0);
+  const firstRef = React.useRef(true);
   React.useEffect(() => {
-    const from = prevRef.current;
+    // Entrance always counts from 0 to the exact number; later updates
+    // animate from the previous value instead of restarting from zero.
+    const from = firstRef.current ? 0 : prevRef.current;
+    firstRef.current = false;
     prevRef.current = value;
     if (reduce || from === value) {
       setDisplay(value);

@@ -262,6 +262,21 @@ export interface MakeUpRequest {
   // Matched / Proposed Booking
   proposedSlotId?: string;
   confirmedSlotId?: string;
+  /**
+   * Planning-lesson makeup assignment (alternative to a dedicated slot):
+   * the student joins another group's real Planning lesson. Snapshot of
+   * the authoritative lesson at confirm time; never invented.
+   */
+  confirmedLesson?: {
+    lessonId: string;
+    date: string;
+    dayName: string;
+    startTime: string;
+    endTime: string;
+    groupName: string;
+    teacherName: string;
+    lessonTitle: string;
+  };
   
   // Zoom Follow-up
   zoomLink?: string;

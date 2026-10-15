@@ -21,12 +21,6 @@
  */
 
 import express from 'express';
-import {
-  analyzeRequest,
-  GeminiError,
-  getGeminiModel,
-  suggestGroupMatch,
-} from './geminiService.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import {
   DEFAULT_SCHEDULING_CONFIG,
@@ -37,7 +31,6 @@ import { distinctGroups, matchSubmittedGroup } from '../services/planningManage.
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
-  AI_ANALYSIS_SCHEMA_VERSION,
   MakeUpRequest,
   RequestAIAnalysis,
 } from '../types/index.ts';
@@ -302,6 +295,161 @@ export function buildPlanningContext(
     .slice(0, 2000);
 }
 
+/** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`). */
+export function baseLevel(level: string): string {
+  return (level || '').trim().toLowerCase().split('.')[0];
+}
+
+function toMinutes(t: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})/.exec((t || '').trim());
+  if (!m) return null;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+/** True when two same-day time ranges overlap (missing end = +120 min). */
+export function rangesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  const s1 = toMinutes(aStart);
+  const s2 = toMinutes(bStart);
+  if (s1 === null || s2 === null) return true;
+  const e1 = toMinutes(aEnd) ?? s1 + 120;
+  const e2 = toMinutes(bEnd) ?? s2 + 120;
+  return s1 < e2 && s2 < e1;
+}
+
+export interface PlanningCandidate {
+  lessonId: string;
+  date: string;
+  dayName: string;
+  startTime: string;
+  endTime: string;
+  groupName: string;
+  teacherName: string;
+  lessonTitle: string;
+  level: string;
+  eligible: boolean;
+  matchesPreference: boolean;
+  satisfiesAfter: boolean;
+  /** False when the lesson carries no capacity figures to verify. */
+  capacityVerified: boolean;
+  explanation: string;
+  rejectionReasons: string[];
+}
+
+export interface PlanningSearchInput {
+  sessionId: string;
+  level: string;
+  sessionStart?: string;
+  sessionEnd?: string;
+  today: string;
+  resolvedGroups: string[];
+  preferredDate: string | null;
+  preferredAfter: string | null;
+  missedGroup?: string;
+  missedDate?: string;
+}
+
+/**
+ * Derives eligible makeup sessions directly from authoritative Planning
+ * lessons (root-cause fix for "No makeup slots configured": dedicated
+ * MakeUpSlot records are optional, Planning lessons are the primary pool).
+ * Same base level, session isolation + range, future dates, own-group
+ * overlap conflicts, capacity where figures exist. Never invents: every
+ * candidate is a real stored lesson. Pure.
+ */
+export function buildPlanningCandidates(
+  timetableScoped: Array<{ id: string; date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; currentCapacity?: number; maxCapacity?: number }>,
+  input: PlanningSearchInput
+): PlanningCandidate[] {
+  const base = baseLevel(input.level);
+  const ownLower = new Set(input.resolvedGroups.map((g) => g.toLowerCase()));
+  const out: PlanningCandidate[] = [];
+
+  for (const l of timetableScoped) {
+    const rejectionReasons: string[] = [];
+    const date = l.date || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      rejectionReasons.push('Leçon sans date calendaire exploitable.');
+    } else {
+      if (date < input.today) rejectionReasons.push(`Séance passée (${date}).`);
+      if (input.sessionStart && date < input.sessionStart) rejectionReasons.push('Avant le début de la session.');
+      if (input.sessionEnd && date > input.sessionEnd) rejectionReasons.push('Après la fin de la session.');
+    }
+    if (baseLevel(l.level) !== base || !base) {
+      rejectionReasons.push(`Niveau incompatible (leçon ${l.level || 'inconnu'}, élève ${input.level}).`);
+    }
+    // Never propose the missed lesson itself as its own makeup.
+    if (
+      input.missedGroup &&
+      input.missedDate &&
+      (l.groupName || '').toLowerCase() === input.missedGroup.toLowerCase() &&
+      date === input.missedDate
+    ) {
+      rejectionReasons.push('Il s’agit du cours manqué lui-même, pas d’une séance de rattrapage.');
+    }
+    // Own-group overlap: the student cannot attend two sessions at once —
+    // if their own resolved group already has a lesson overlapping this
+    // candidate in time, the candidate is unusable for them.
+    if (ownLower.size > 0 && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const overlap = timetableScoped.some(
+        (o) =>
+          o.id !== l.id &&
+          ownLower.has((o.groupName || '').toLowerCase()) &&
+          o.date === date &&
+          rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime)
+      );
+      if (overlap) {
+        rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date}.`);
+      }
+    }
+    // Capacity where figures exist.
+    let capacityVerified = false;
+    if (typeof l.maxCapacity === 'number' && typeof l.currentCapacity === 'number') {
+      capacityVerified = true;
+      if (l.currentCapacity >= l.maxCapacity) {
+        rejectionReasons.push(`Groupe complet (${l.currentCapacity}/${l.maxCapacity}).`);
+      }
+    }
+
+    const eligible = rejectionReasons.length === 0;
+    // Same-day/different-time own-group alternatives are valid makeups;
+    // cross-group same-level lessons are the primary pool. Overlap with the
+    // student's own group at the same time is checked at confirm time
+    // against the resolved group (see scopeTimetableForConflict).
+    out.push({
+      lessonId: l.id,
+      date,
+      dayName: l.dayName,
+      startTime: l.startTime,
+      endTime: l.endTime,
+      groupName: l.groupName,
+      teacherName: l.teacherName,
+      lessonTitle: l.lessonTitle || '',
+      level: l.level,
+      eligible,
+      matchesPreference: Boolean(eligible && input.preferredDate && date === input.preferredDate),
+      satisfiesAfter: Boolean(eligible && input.preferredAfter && date >= input.preferredAfter),
+      capacityVerified,
+      explanation: eligible
+        ? [
+            `Séance réelle du Planning (${l.groupName})`,
+            capacityVerified ? 'places vérifiées' : 'places à confirmer avec l’enseignant',
+            ownLower.size === 0 ? 'conflit de groupe non vérifiable (groupe non résolu)' : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : rejectionReasons.join(' | '),
+      rejectionReasons,
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
+    if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
+    return a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime);
+  });
+}
+
 /**
  * Narrows the timetable used for conflict detection to the student's own
  * resolved group(s). A make-up in another same-level group must not be
@@ -324,6 +472,56 @@ export function scopeTimetableForConflict<
 // ---------------------------------------------------------------------------
 
 export type ConfirmDecision = 'scheduled' | 'rejected';
+
+export interface PlanningConfirmCheck {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  lessonId?: string;
+  scheduledDate?: string;
+  duplicate?: boolean;
+}
+
+/**
+ * Validates a Planning-lesson makeup confirmation against authoritative
+ * records. Idempotent: re-confirming the persisted identical lesson
+ * succeeds without mutation. Pure.
+ */
+export function validatePlanningConfirm(
+  req: MakeUpRequest,
+  timetable: Array<{ id: string; schoolSessionId: string; level: string; date?: string; groupName: string }>,
+  lessonId: string | undefined,
+  session: { id: string; startDate: string; endDate: string },
+  todayISO: string
+): PlanningConfirmCheck {
+  if (!lessonId || typeof lessonId !== 'string') {
+    return { ok: false, error: 'MISSING_LESSON', message: 'A validated Planning lesson is required.' };
+  }
+  const lesson = timetable.find((l) => l.id === lessonId);
+  if (!lesson) {
+    return { ok: false, error: 'LESSON_NOT_FOUND', message: 'Selected lesson does not exist.' };
+  }
+  if (req.confirmedLesson?.lessonId === lessonId && (req.status === 'APPROVED' || req.status === 'CONFIRMED')) {
+    return { ok: true, duplicate: true, lessonId, scheduledDate: req.scheduledDate };
+  }
+  if (lesson.schoolSessionId !== req.schoolSessionId || lesson.schoolSessionId !== session.id) {
+    return { ok: false, error: 'SESSION_MISMATCH', message: 'Lesson belongs to another school session.' };
+  }
+  if (baseLevel(lesson.level) !== baseLevel(req.level) || !baseLevel(req.level)) {
+    return { ok: false, error: 'LEVEL_MISMATCH', message: 'Lesson level does not match the student level.' };
+  }
+  const date = lesson.date || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { ok: false, error: 'INVALID_DATE', message: 'Lesson has no usable date.' };
+  }
+  if (date < todayISO) {
+    return { ok: false, error: 'DATE_PASSED', message: 'Selected session date has passed.' };
+  }
+  if ((session.startDate && date < session.startDate) || (session.endDate && date > session.endDate)) {
+    return { ok: false, error: 'OUT_OF_SESSION', message: 'Lesson is outside the school session range.' };
+  }
+  return { ok: true, lessonId, scheduledDate: date };
+}
 
 export interface CommitValidation {
   ok: boolean;
@@ -399,6 +597,95 @@ function auditEntry(action: string, performedBy: string, details: string) {
   };
 }
 
+export type DirectStatusValue = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED';
+
+export interface StatusTransition {
+  updated?: MakeUpRequest;
+  nextSlots?: Array<{ id: string; bookedCount: number; maxCapacity: number } & Record<string, unknown>>;
+  duplicate?: boolean;
+}
+
+/**
+ * Pure status transition for the four direct controls. Keeps a slot/lesson
+ * assignment only when its own date equals the target date; otherwise the
+ * held seat is released (caller persists nextSlots). AI interpretation is
+ * never touched. Idempotent.
+ */
+export function computeStatusTransition(
+  target: MakeUpRequest,
+  status: DirectStatusValue,
+  date: string | undefined,
+  slots: Array<{ id: string; date: string; bookedCount: number; maxCapacity: number }>,
+  today: string,
+  performedBy: string
+): StatusTransition {
+  const currentCat =
+    target.status === 'CANCELLED' || target.sourceStatus === 'rejected'
+      ? 'REJECTED'
+      : target.sourceStatus === 'planned_today'
+        ? 'PLANNED_TODAY'
+        : target.sourceStatus === 'planned_other_day'
+          ? 'PLANNED_OTHER'
+          : 'UNTREATED';
+  const targetDate = status === 'PLANNED_TODAY' ? today : status === 'PLANNED_OTHER' ? date : undefined;
+  const assignmentDate =
+    target.confirmedSlotId
+      ? slots.find((s) => s.id === target.confirmedSlotId)?.date
+      : target.confirmedLesson?.date || target.scheduledDate;
+  const keepAssignment = targetDate !== undefined && assignmentDate === targetDate;
+  const sameState =
+    currentCat === status &&
+    (status !== 'PLANNED_TODAY' || target.scheduledDate === today) &&
+    (status !== 'PLANNED_OTHER' || target.scheduledDate === date);
+  if (sameState) return { duplicate: true };
+
+  const release = (heldId?: string) =>
+    (slots as Array<{ id: string; bookedCount: number; maxCapacity: number } & Record<string, unknown>>).map((s) =>
+      heldId && s.id === heldId ? { ...s, bookedCount: Math.max(0, (s.bookedCount as number) - 1) } : s
+    );
+  let updated: MakeUpRequest;
+  if (status === 'UNTREATED') {
+    updated = {
+      ...target,
+      status: 'NEW',
+      sourceStatus: 'untreated',
+      scheduledDate: undefined,
+      proposedSlotId: undefined,
+      confirmedSlotId: undefined,
+      confirmedLesson: undefined,
+      availabilityStatus: 'NOT_CHECKED',
+      auditLog: [auditEntry('TREATMENT_STATUS', performedBy, 'Status set to untreated by administrator.'), ...target.auditLog],
+    };
+  } else if (status === 'REJECTED') {
+    updated = {
+      ...target,
+      status: 'CANCELLED',
+      sourceStatus: 'rejected',
+      scheduledDate: undefined,
+      proposedSlotId: target.proposedSlotId,
+      confirmedSlotId: undefined,
+      confirmedLesson: undefined,
+      auditLog: [auditEntry('TREATMENT_STATUS', performedBy, 'Status set to rejected by administrator.'), ...target.auditLog],
+    };
+  } else {
+    updated = {
+      ...target,
+      status: 'APPROVED',
+      sourceStatus: status === 'PLANNED_TODAY' ? 'planned_today' : 'planned_other_day',
+      scheduledDate: targetDate,
+      proposedSlotId: keepAssignment ? target.proposedSlotId : undefined,
+      confirmedSlotId: keepAssignment ? target.confirmedSlotId : undefined,
+      confirmedLesson: keepAssignment ? target.confirmedLesson : undefined,
+      availabilityStatus: 'BOOKING_APPROVED',
+      auditLog: [
+        auditEntry('TREATMENT_STATUS', performedBy, `Status set to ${status === 'PLANNED_TODAY' ? 'scheduled today' : `scheduled ${targetDate}`} by administrator.`),
+        ...target.auditLog,
+      ],
+    };
+  }
+  return { updated, nextSlots: release(keepAssignment ? undefined : target.confirmedSlotId) };
+}
+
 export function createTreatmentRouter(requireAuth: express.RequestHandler): express.Router {
   const router = express.Router();
 
@@ -443,89 +730,33 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         });
       }
 
-      // Group interpretation: deterministic first (no AI call); Gemini only
-      // as an advisory fallback. Original text always preserved verbatim.
+      // Group interpretation: deterministic only at load time (no AI call —
+      // AI must never be required for the treatment screen to load, and no
+      // token is spent without an explicit click). Ambiguous groups offer an
+      // explicit suggestion button in the UI. Original text always preserved
+      // verbatim.
       const scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
       const groupCandidates = distinctGroups(scopedTimetable).slice(0, 80);
       const det = matchSubmittedGroup(target.regularGroupId || '', groupCandidates);
-      let groupMatch: { state: string; candidates: string[]; aiExplanation?: string } = {
+      const groupMatch: { state: string; candidates: string[]; aiExplanation?: string } = {
         state: det.state,
         candidates: det.candidates,
       };
-      if ((det.state === 'ambiguous' || det.state === 'unmatched') && groupCandidates.length > 0) {
-        try {
-          const ai = await suggestGroupMatch(
-            { submittedGroup: target.regularGroupId || '', level: target.level, sessionLabel: session.shortCode },
-            groupCandidates
-          );
-          if (ai.candidate) {
-            groupMatch = { state: 'ai-suggested', candidates: [ai.candidate], aiExplanation: ai.explanation };
-          }
-        } catch {
-          // Advisory only — deterministic result stands.
-        }
-      }
 
       // Student scheduling constraints from free text: exact preferred date
       // plus an "after date" lower bound ("préférablement après le …").
       const preferredAfter = parseStudentPreferredAfter(target);
 
-      // Gemini request interpretation (best-effort), grounded in the real
-      // candidate groups + Planning extract so it interprets the submitted
-      // group and dates against authoritative records. On failure the engine
-      // ranking still runs on real Planning data; the failure is reported.
-      let aiAnalysis: RequestAIAnalysis | undefined;
-      let aiUnavailable: string | undefined;
-      try {
-        const needsFresh =
-          !target.aiAnalysis ||
-          target.aiAnalysis.status !== 'AVAILABLE' ||
-          target.aiAnalysis.sourceHash !== computeRequestSourceHash(target);
-        if (needsFresh) {
-          const planningContext = buildPlanningContext(
-            scopedTimetable,
-            groupMatch.candidates || [],
-            target.level,
-            preferredAfter || parseStudentPreferredDate(target)
-          );
-          const validated = await analyzeRequest({
-            requestId: target.id,
-            sessionShortCode: session.shortCode,
-            level: target.level,
-            regularGroupId: target.regularGroupId,
-            regularSchedule: target.regularSchedule,
-            regularTeacherName: target.regularTeacherName,
-            missedLessonNumber: target.missedLessonNumber,
-            missedLessonTitle: target.missedLessonTitle,
-            missedDate: target.missedDate,
-            reason: target.reason,
-            submissionDate: target.submissionDate,
-            candidateGroups: groupCandidates.slice(0, 40),
-            planningContext,
-          });
-          aiAnalysis = {
-            requestId: target.id,
-            schoolSessionId: target.schoolSessionId,
-            status: 'AVAILABLE',
-            model: getGeminiModel(),
-            schemaVersion: AI_ANALYSIS_SCHEMA_VERSION,
-            analyzedAt: new Date().toISOString(),
-            sourceHash: computeRequestSourceHash(target),
-            ...validated,
-            retryCount: target.aiAnalysis?.retryCount || 0,
-          };
-          const current = await getAppDataAsync(`${opId}:ai`);
-          await saveAppDataAsync(
-            { requests: current.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis } : r)) },
-            `${opId}:ai`
-          );
-        } else {
-          aiAnalysis = target.aiAnalysis;
-        }
-      } catch (aiErr: any) {
-        aiUnavailable = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
-        aiAnalysis = target.aiAnalysis?.status === 'AVAILABLE' ? target.aiAnalysis : undefined;
-      }
+      // Token efficiency: treatment NEVER triggers AI by itself (no analysis
+      // on open, no group suggestion, nothing on cron — cron never touches
+      // this route). A cached fresh analysis is reused; otherwise the client
+      // offers explicit Analyze / Suggest actions that call the dedicated
+      // AI endpoints.
+      const cachedFresh =
+        target.aiAnalysis?.status === 'AVAILABLE' &&
+        target.aiAnalysis.sourceHash === computeRequestSourceHash(target);
+      const aiAnalysis: RequestAIAnalysis | undefined = cachedFresh ? target.aiAnalysis : undefined;
+      const aiUnavailable: string | undefined = cachedFresh ? undefined : 'AI_NOT_REQUESTED';
 
       // Resolved groups for Planning lookups: deterministic or AI-suggested
       // candidates; empty when nothing matched (search stays level-wide).
@@ -556,23 +787,51 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       const preferredDate = parseStudentPreferredDate(current);
       const candidates = rankCandidatesWithPreference(recs, preferredDate, preferredAfter);
 
+      // Planning-derived makeup pool: real same-level lessons from the
+      // authoritative timetable. Present whenever dedicated slots yield
+      // nothing — and alongside them otherwise.
+      const planningTimetable = fresh.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
+      const planningAvailable = planningTimetable.length > 0;
+      const planningCandidates = buildPlanningCandidates(planningTimetable, {
+        sessionId: session.id,
+        level: current.level,
+        sessionStart: session.startDate,
+        sessionEnd: session.endDate,
+        today: getTodayInAlgiers(),
+        resolvedGroups,
+        preferredDate,
+        preferredAfter,
+        missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
+        missedDate: missedLesson.found ? missedLesson.date : undefined,
+      });
+
       // Honest zero-result explanation: aggregate the real blocking
-      // constraints instead of a generic warning.
+      // constraints instead of a generic warning. Only reported when BOTH
+      // dedicated slots and Planning lessons yield nothing — Planning
+      // alternatives existing means the situation is recoverable.
       let noSessionExplanation: string[] = [];
-      if (!candidates.some((c) => c.eligible)) {
+      const anySlotEligible = candidates.some((c) => c.eligible);
+      const anyPlanningEligible = planningCandidates.some((c) => c.eligible);
+      if (!anySlotEligible && !anyPlanningEligible) {
         const counts = new Map<string, number>();
-        for (const c of candidates) {
-          for (const reason of c.rejectionReasons) {
+        const tally = (reasons: string[]) => {
+          for (const reason of reasons) {
             const short = reason.split(':')[0].slice(0, 90);
             counts.set(short, (counts.get(short) || 0) + 1);
           }
-        }
+        };
+        for (const c of candidates) tally(c.rejectionReasons);
+        for (const c of planningCandidates) tally(c.rejectionReasons);
         noSessionExplanation = [...counts.entries()]
           .sort((a, b) => b[1] - a[1])
           .slice(0, 3)
           .map(([reason, n]) => `${reason} ×${n}`);
-        if (candidates.length === 0) {
-          noSessionExplanation = ['NO_MAKEUP_SLOTS_CONFIGURED'];
+        if (candidates.length === 0 && planningCandidates.length === 0) {
+          noSessionExplanation = planningAvailable
+            ? ['NO_ELIGIBLE_SESSION_FOUND']
+            : ['NO_PLANNING_DATA_FOR_SESSION'];
+        } else if (!planningAvailable && candidates.length === 0) {
+          noSessionExplanation.push('NO_PLANNING_DATA_FOR_SESSION');
         }
       }
 
@@ -590,6 +849,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         aiAnalysis,
         aiUnavailable,
         candidates,
+        planningCandidates,
+        planningAvailable,
         noSessionExplanation,
       });
     } catch (err: any) {
@@ -605,7 +866,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
    * together with the request update.
    */
   router.post('/confirm', requireAuth, treatmentLimit(), async (req, res) => {
-    const { requestId, decision, slotId, scheduledDate } = req.body || {};
+    const { requestId, decision, slotId, lessonId, scheduledDate } = req.body || {};
     if (!requestId || typeof requestId !== 'string') {
       return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
     }
@@ -615,6 +876,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     if (scheduledDate !== undefined && (typeof scheduledDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate))) {
       return res.status(400).json({ error: 'INVALID_DATE', message: 'Scheduled date must be YYYY-MM-DD.' });
     }
+    if (lessonId !== undefined && typeof lessonId !== 'string') {
+      return res.status(400).json({ error: 'INVALID_LESSON', message: 'Lesson identifier must be a string.' });
+    }
     try {
       const opId = `trc-${Date.now().toString(36)}`;
       const data = await getAppDataAsync(opId);
@@ -623,17 +887,17 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
       }
       const performedBy = String((req as any).user?.email || 'coordinateur');
-
-      const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
-      if (!check.ok) {
-        return res.status(422).json({ error: check.error, message: check.message });
-      }
-      if (check.duplicate) {
-        const saved = data.requests.find((r) => r.id === requestId)!;
-        return res.json({ success: true, duplicate: true, request: saved });
-      }
+      const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
 
       if (decision === 'rejected') {
+        const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+        if (!check.ok) {
+          return res.status(422).json({ error: check.error, message: check.message });
+        }
+        if (check.duplicate) {
+          const saved = data.requests.find((r) => r.id === requestId)!;
+          return res.json({ success: true, duplicate: true, request: saved });
+        }
         // Release a previously held seat, if any.
         const prevSlotId = target.confirmedSlotId;
         const nextSlots = prevSlotId
@@ -644,6 +908,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
           status: 'CANCELLED',
           sourceStatus: 'rejected',
           confirmedSlotId: undefined,
+          confirmedLesson: undefined,
           proposedSlotId: target.proposedSlotId,
           auditLog: [auditEntry('TREATMENT_DECISION', performedBy, 'Request rejected by administrator decision.'), ...target.auditLog],
         };
@@ -657,10 +922,74 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         return res.json({ success: true, duplicate: false, request: saved.requests.find((r) => r.id === target.id)! });
       }
 
-      // scheduled -----------------------------------------------------------
+      // scheduled — Planning-lesson path (student joins a real lesson) ------
+      if (lessonId) {
+        if (!session) {
+          return res.status(422).json({ error: 'SESSION_MISMATCH', message: 'School session of the request not found.' });
+        }
+        const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers());
+        if (!check.ok) {
+          return res.status(422).json({ error: check.error, message: check.message });
+        }
+        if (check.duplicate) {
+          const saved = data.requests.find((r) => r.id === requestId)!;
+          return res.json({ success: true, duplicate: true, request: saved });
+        }
+        const lesson = data.timetable.find((l) => l.id === check.lessonId)!;
+        const dayScope = check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day';
+        const prevSlotId = target.confirmedSlotId;
+        const nextSlots = prevSlotId
+          ? data.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+          : data.slots;
+        const updated: MakeUpRequest = {
+          ...target,
+          status: 'APPROVED',
+          sourceStatus: dayScope,
+          scheduledDate: check.scheduledDate,
+          proposedSlotId: undefined,
+          confirmedSlotId: undefined,
+          confirmedLesson: {
+            lessonId: lesson.id,
+            date: lesson.date || check.scheduledDate || '',
+            dayName: lesson.dayName,
+            startTime: lesson.startTime,
+            endTime: lesson.endTime,
+            groupName: lesson.groupName,
+            teacherName: lesson.teacherName,
+            lessonTitle: lesson.lessonTitle || '',
+          },
+          availabilityStatus: 'BOOKING_APPROVED',
+          auditLog: [
+            auditEntry(
+              'TREATMENT_DECISION',
+              performedBy,
+              `Scheduled ${check.scheduledDate} — Planning lesson ${lesson.groupName} ${lesson.date} ${lesson.startTime} (${lesson.teacherName}).`
+            ),
+            ...target.auditLog,
+          ],
+        };
+        const saved = await saveAppDataAsync(
+          {
+            requests: data.requests.map((r) => (r.id === target.id ? updated : r)),
+            slots: nextSlots,
+          },
+          opId
+        );
+        return res.json({ success: true, duplicate: false, request: saved.requests.find((r) => r.id === target.id)! });
+      }
+
+      // scheduled — dedicated-slot path -------------------------------------
+      const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+      if (!check.ok) {
+        return res.status(422).json({ error: check.error, message: check.message });
+      }
+      if (check.duplicate) {
+        const saved = data.requests.find((r) => r.id === requestId)!;
+        return res.json({ success: true, duplicate: true, request: saved });
+      }
       const slot = data.slots.find((s) => s.id === check.slotId)!;
       // Same-day vs other-day source color follows the persisted date so
-      // row colors (Task.md §7) reflect the real assignment.
+      // row colors reflect the real assignment.
       const dayScope = check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day';
       const prevSlotId = target.confirmedSlotId;
       const nextSlots = data.slots.map((s) => {
@@ -675,6 +1004,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         scheduledDate: check.scheduledDate,
         proposedSlotId: slot.id,
         confirmedSlotId: slot.id,
+        confirmedLesson: undefined,
         availabilityStatus: 'BOOKING_APPROVED',
         auditLog: [
           auditEntry(
@@ -700,10 +1030,75 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
   });
 
   /**
-   * POST /api/treatment/bulk { items: [{ requestId, decision?, slotId?, scheduledDate? }] }
+   * POST /api/treatment/status { requestId, status, date? }
+   * Direct status controls (compact indicators in the request details).
+   * `status` is one of UNTREATED | PLANNED_TODAY | PLANNED_OTHER | REJECTED:
+   * - UNTREATED: resets to NEW/untreated, releases any held seat/lesson.
+   * - PLANNED_TODAY: APPROVED + today's date (keeps an assignment only when
+   *   its own date is today).
+   * - PLANNED_OTHER: APPROVED + the given date (requires YYYY-MM-DD).
+   * - REJECTED: CANCELLED + rejected, releases any held seat/lesson.
+   * Idempotent, audited, returns the updated request plus fresh slots so the
+   * client stays consistent without a second fetch. AI interpretation is
+   * never touched by status changes.
+   */
+  router.post('/status', requireAuth, treatmentLimit(), async (req, res) => {
+    const { requestId, status, date } = req.body || {};
+    if (!requestId || typeof requestId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
+    }
+    if (status !== 'UNTREATED' && status !== 'PLANNED_TODAY' && status !== 'PLANNED_OTHER' && status !== 'REJECTED') {
+      return res.status(400).json({ error: 'INVALID_STATUS', message: 'Unknown treatment status.' });
+    }
+    if (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
+      return res.status(400).json({ error: 'INVALID_DATE', message: 'Date must be YYYY-MM-DD.' });
+    }
+    try {
+      const opId = `trs-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      const target = data.requests.find((r) => r.id === requestId);
+      if (!target) {
+        return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
+      }
+      const performedBy = String((req as any).user?.email || 'coordinateur');
+      const today = getTodayInAlgiers();
+      const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
+      if (status === 'PLANNED_OTHER') {
+        if (!date) {
+          return res.status(400).json({ error: 'MISSING_DATE', message: 'A date is required for another-day scheduling.' });
+        }
+        if (session && ((session.startDate && date < session.startDate) || (session.endDate && date > session.endDate))) {
+          return res.status(422).json({ error: 'OUT_OF_SESSION', message: 'Date is outside the school session range.' });
+        }
+      }
+
+      const transition = computeStatusTransition(target, status, date, data.slots, today, performedBy);
+      if (transition.duplicate || !transition.updated) {
+        return res.json({ success: true, duplicate: true, request: target, slots: data.slots });
+      }
+      const saved = await saveAppDataAsync(
+        { requests: data.requests.map((r) => (r.id === target.id ? transition.updated! : r)), slots: transition.nextSlots || data.slots },
+        opId
+      );
+      return res.json({
+        success: true,
+        duplicate: false,
+        request: saved.requests.find((r) => r.id === target.id)!,
+        slots: saved.slots,
+      });
+    } catch (err: any) {
+      console.error('[treatment/status] failed:', err?.message);
+      return res.status(500).json({ error: 'TREATMENT_STATUS_FAILED', message: 'Status could not be saved.' });
+    }
+  });
+
+  /**
+   * POST /api/treatment/bulk { items: [{ requestId, decision?, slotId?, lessonId?, scheduledDate? }] }
    * Confirms many requests in ONE operation with per-request sequential
    * commits: successes persist even when siblings fail; each result reported
    * individually; retries skip already-confirmed identical decisions.
+   * Each item schedules either a dedicated slot (slotId) or a real Planning
+   * lesson (lessonId).
    */
   router.post('/bulk', requireAuth, treatmentBulkLimit(), async (req, res) => {
     const { items } = req.body || {};
@@ -720,6 +1115,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         const requestId = typeof raw?.requestId === 'string' ? raw.requestId : '';
         const decision: ConfirmDecision = raw?.decision === 'rejected' ? 'rejected' : 'scheduled';
         const slotId = typeof raw?.slotId === 'string' ? raw.slotId : undefined;
+        const lessonId = typeof raw?.lessonId === 'string' ? raw.lessonId : undefined;
         const scheduledDate = typeof raw?.scheduledDate === 'string' ? raw.scheduledDate : undefined;
         if (!requestId) {
           results.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
@@ -733,16 +1129,17 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
             continue;
           }
-          const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
-          if (!check.ok) {
-            results.push({ requestId, ok: false, error: check.error, message: check.message });
-            continue;
-          }
-          if (check.duplicate) {
-            results.push({ requestId, ok: true, duplicate: true });
-            continue;
-          }
+          const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
           if (decision === 'rejected') {
+            const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+            if (!check.ok) {
+              results.push({ requestId, ok: false, error: check.error, message: check.message });
+              continue;
+            }
+            if (check.duplicate) {
+              results.push({ requestId, ok: true, duplicate: true });
+              continue;
+            }
             const prevSlotId = target.confirmedSlotId;
             const nextSlots = prevSlotId
               ? data.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
@@ -752,6 +1149,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
               status: 'CANCELLED',
               sourceStatus: 'rejected',
               confirmedSlotId: undefined,
+              confirmedLesson: undefined,
               auditLog: [auditEntry('TREATMENT_DECISION', `${performedBy} (bulk)`, 'Request rejected by bulk decision.'), ...target.auditLog],
             };
             await saveAppDataAsync(
@@ -759,6 +1157,64 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
               opId
             );
             results.push({ requestId, ok: true });
+            continue;
+          }
+          if (lessonId) {
+            if (!session) {
+              results.push({ requestId, ok: false, error: 'SESSION_MISMATCH', message: 'School session of the request not found.' });
+              continue;
+            }
+            const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers());
+            if (!check.ok) {
+              results.push({ requestId, ok: false, error: check.error, message: check.message });
+              continue;
+            }
+            if (check.duplicate) {
+              results.push({ requestId, ok: true, duplicate: true });
+              continue;
+            }
+            const lesson = data.timetable.find((l) => l.id === check.lessonId)!;
+            const prevSlotId = target.confirmedSlotId;
+            const nextSlots = prevSlotId
+              ? data.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+              : data.slots;
+            const updated: MakeUpRequest = {
+              ...target,
+              status: 'APPROVED',
+              sourceStatus: check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day',
+              scheduledDate: check.scheduledDate,
+              proposedSlotId: undefined,
+              confirmedSlotId: undefined,
+              confirmedLesson: {
+                lessonId: lesson.id,
+                date: lesson.date || check.scheduledDate || '',
+                dayName: lesson.dayName,
+                startTime: lesson.startTime,
+                endTime: lesson.endTime,
+                groupName: lesson.groupName,
+                teacherName: lesson.teacherName,
+                lessonTitle: lesson.lessonTitle || '',
+              },
+              availabilityStatus: 'BOOKING_APPROVED',
+              auditLog: [
+                auditEntry('TREATMENT_DECISION', `${performedBy} (bulk)`, `Scheduled ${check.scheduledDate} — Planning lesson ${lesson.groupName} ${lesson.date} ${lesson.startTime} (${lesson.teacherName}).`),
+                ...target.auditLog,
+              ],
+            };
+            await saveAppDataAsync(
+              { requests: data.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
+              opId
+            );
+            results.push({ requestId, ok: true });
+            continue;
+          }
+          const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+          if (!check.ok) {
+            results.push({ requestId, ok: false, error: check.error, message: check.message });
+            continue;
+          }
+          if (check.duplicate) {
+            results.push({ requestId, ok: true, duplicate: true });
             continue;
           }
           const slot = data.slots.find((s) => s.id === check.slotId)!;
@@ -775,6 +1231,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             scheduledDate: check.scheduledDate,
             proposedSlotId: slot.id,
             confirmedSlotId: slot.id,
+            confirmedLesson: undefined,
             availabilityStatus: 'BOOKING_APPROVED',
             auditLog: [
               auditEntry('TREATMENT_DECISION', `${performedBy} (bulk)`, `Scheduled ${check.scheduledDate} — slot ${slot.dayOfWeek} ${slot.date} ${slot.startTime} (${slot.teacherName}).`),
