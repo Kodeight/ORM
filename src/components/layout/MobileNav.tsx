@@ -2,7 +2,7 @@ import React from 'react';
 import {
   LayoutDashboard,
   Inbox,
-  AlertTriangle,
+  CalendarCheck2,
   Clock,
   LayoutGrid,
 } from 'lucide-react';
@@ -30,15 +30,17 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 }) => {
   const { t } = useLanguage();
 
+  // Mobile-only: Plannings (timetable) replaces the exceptions tab. Desktop
+  // sidebar and the exceptions page itself are untouched.
   const mainBottomTabs: { id: NavSection; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
     { id: 'requests', label: t.nav.requests, icon: Inbox, badge: pendingRequestsCount },
-    { id: 'exceptions', label: t.nav.exceptions, icon: AlertTriangle, badge: exceptionsCount },
+    { id: 'timetable', label: t.nav.timetable, icon: CalendarCheck2 },
     { id: 'slots', label: t.nav.slots, icon: Clock },
   ];
 
   const moreActive = currentSection === 'more' ||
-    !['dashboard', 'requests', 'exceptions', 'slots'].includes(currentSection);
+    !['dashboard', 'requests', 'timetable', 'slots'].includes(currentSection);
 
   return (
     <nav

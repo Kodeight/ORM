@@ -9,6 +9,7 @@ import {
   countManualEdits,
   displayLessonTitle,
   displaySourceNumber,
+  levelsCompatible,
   matchesLevelFilter,
   distinctGroups,
   distinctTeachers,
@@ -645,6 +646,19 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Clean records pass through untouched',
     repaired.requests.find((r) => r.id === 'REQ-OK')!.auditLog.length === 0
+  );
+
+  // --- Shared level compatibility: identical for every level ---
+  check(
+    'Space/case variants interoperate (A 1 ≡ A1 ≡ A1.1)',
+    levelsCompatible('A 1', 'A1') === true &&
+      levelsCompatible('a1', 'A1.1') === true &&
+      levelsCompatible('A1.1', 'A1.2') === false &&
+      levelsCompatible('A1', 'B1') === false
+  );
+  check(
+    'Empty levels never match anything',
+    levelsCompatible('', 'A1') === false && levelsCompatible('A1', '') === false
   );
 
   // --- Canonical level filter: four options cover all sublevels ---

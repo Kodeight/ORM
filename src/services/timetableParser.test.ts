@@ -192,6 +192,31 @@ export function runTimetableTests(): { passed: number; failed: number; logs: str
     'Planning validation: unrecognized structure gives one clear error, no false group-name noise'
   );
 
+  // Mixed ISO + day-first dates in one A1 document, German revision titles kept verbatim.
+  const mixedDates = JSON.stringify({
+    level: 'A1',
+    groups: [
+      {
+        group_name: 'A1G',
+        start_time: '18:00',
+        lessons: [
+          { date: '2026-10-06', teacher: 'T1', lesson: 'Lektion 4' },
+          { date: '13.10.2026', teacher: 'T1', lesson: 'Wiederholung 1' },
+        ],
+      },
+    ],
+  });
+  const mixedRes = parseTimetableJSON(mixedDates, 'sess-sept-2026', 'A1', 'mixed.json');
+  const wLesson = mixedRes.parsedLessons.find((l) => l.date === '2026-10-13');
+  assert(
+    mixedRes.valid && mixedRes.lessonsCount === 2,
+    'Planning A1: ISO and DD.MM.YYYY dates coexist in one file'
+  );
+  assert(
+    wLesson?.lessonTitle === 'Wiederholung 1' && wLesson?.lessonNumber === 1,
+    'Planning A1: German revision title preserved with extracted number'
+  );
+
   // Date normalization units.
   assert(normalizePlanningDate('2026-09-07', 2026) === '2026-09-07', 'Planning dates: ISO passthrough');
   assert(normalizePlanningDate('07.09.2026', 2025) === '2026-09-07', 'Planning dates: DD.MM.YYYY');

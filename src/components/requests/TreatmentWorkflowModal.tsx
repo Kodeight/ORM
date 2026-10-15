@@ -329,6 +329,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                     <p>{t.treatment.diagnosticGroups} {data.diagnostics.resolvedGroups.join(', ') || '—'} ({data.diagnostics.groupCandidates})</p>
                     <p>{t.treatment.diagnosticMissed} {data.diagnostics.missedFound ? (data.diagnostics.missedIdentity || '?') : t.treatment.lessonUnresolved}</p>
                     <p>{t.treatment.diagnosticPlanning} {data.diagnostics.planningEligible}/{data.diagnostics.planningPool} ({t.treatment.diagnosticLessons} {data.diagnostics.timetableLessons})</p>
+                    <p>{t.treatment.diagnosticStages} {data.diagnostics.levelOk} → {data.diagnostics.dateOk} → {data.diagnostics.identityOk}</p>
                     <p>{t.treatment.diagnosticSlots} {data.diagnostics.slotEligible}/{data.diagnostics.slotPool}</p>
                   </div>
                 </details>
@@ -405,6 +406,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                           {!c.capacityVerified && (
                             <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.capacityUnverified}</span>
                           )}
+                          {c.conflictUnverified && (
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.conflictUnverified}</span>
+                          )}
                         </p>
                         <p className="text-neutral-300">{t.treatment.planningGroupLabel} {c.groupName} · {c.teacherName}</p>
                         {c.lessonTitle && <p className="text-neutral-300">{c.lessonTitle}</p>}
@@ -441,7 +445,10 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
               <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">{confirmError}</p>
             )}
 
-            <div className="flex flex-col sm:flex-row gap-2">
+            {/* Primary action row: static on desktop, sticky above the
+                iPhone safe area on mobile so the thumb never has to chase it.
+                Same buttons (no duplicates); content scrolls underneath. */}
+            <div className="flex flex-col sm:flex-row gap-2 max-sm:sticky max-sm:bottom-0 max-sm:-mx-5 max-sm:px-5 max-sm:pt-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:bg-[#0B0B0D]/95 max-sm:backdrop-blur-md max-sm:border-t max-sm:border-white/10 max-sm:z-10">
               <button
                 onClick={() => handleConfirm('scheduled')}
                 disabled={confirming || (!data.candidates.some((c) => c.eligible) && !(data.planningCandidates || []).some((c) => c.eligible))}

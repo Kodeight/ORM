@@ -59,6 +59,7 @@ export interface PlanningCandidateDTO {
   matchesPreference: boolean;
   satisfiesAfter: boolean;
   capacityVerified: boolean;
+  conflictUnverified: boolean;
   explanation: string;
   rejectionReasons: string[];
 }
@@ -87,6 +88,9 @@ export interface RecommendResponse {
     missedFound: boolean;
     missedIdentity: string | null;
     timetableLessons: number;
+    levelOk: number;
+    dateOk: number;
+    identityOk: number;
     planningPool: number;
     planningEligible: number;
     slotPool: number;

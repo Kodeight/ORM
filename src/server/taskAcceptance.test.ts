@@ -430,11 +430,43 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     !bulkSrc.includes('planningSessions') && bulkSrc.includes('c.groupName')
   );
 
+  // Mobile treatment action: sticky footer on mobile only, same buttons.
+  const treatModal = fs.readFileSync(path.join(compDir, 'requests/TreatmentWorkflowModal.tsx'), 'utf-8');
+  check(
+    'Treatment action sticks above the safe area on mobile (desktop static)',
+    treatModal.includes('max-sm:sticky max-sm:bottom-0') &&
+      treatModal.includes('env(safe-area-inset-bottom)') &&
+      !/(?<!max-)sm:sticky/.test(treatModal) &&
+      !treatModal.includes('lg:sticky')
+  );
+
+  // Mobile nav: Plannings replaces exceptions (mobile only).
+  const mobileNavSrc = fs.readFileSync(path.join(compDir, 'layout/MobileNav.tsx'), 'utf-8');
+  check(
+    'Mobile bottom nav shows Plannings instead of exceptions',
+    mobileNavSrc.includes("id: 'timetable'") && !mobileNavSrc.includes("id: 'exceptions'")
+  );
+  const sidebarSrc = fs.readFileSync(path.join(compDir, 'layout/Sidebar.tsx'), 'utf-8');
+  check('Desktop sidebar keeps the exceptions item', sidebarSrc.includes("id: 'exceptions'"));
+
+  // Plannings confirmed assignments: derived, essential fields only.
+  const ttSrc = fs.readFileSync(path.join(compDir, 'timetable/TimetableView.tsx'), 'utf-8');
+  check(
+    'Plannings derives confirmed assignments from persisted requests',
+    ttSrc.includes('confirmedSlotId') && ttSrc.includes('confirmedLesson') && !/useState<.*assignment/i.test(ttSrc)
+  );
+
   // Visual contract (light badge, brand-red queue icon, zero pink).
   const cssText = fs.readFileSync(path.join(process.cwd(), 'src', 'index.css'), 'utf-8');
   check(
     'Sidebar badge number stays white in light mode (scoped, dark untouched)',
     cssText.includes('.odak-sidebar .bg-red-600\\/90') && cssText.includes('color: #ffffff')
+  );
+  check(
+    'Light-mode buttons on solid fills keep white text (scoped, dark untouched)',
+    cssText.includes('.bg-red-600.text-white') &&
+      cssText.includes('.bg-emerald-600.text-white') &&
+      !/html\[data-theme="light"\]\s+button\s*\{[^}]*color:\s*#fff/i.test(cssText)
   );
   const dashSrc2 = fs.readFileSync(path.join(compDir, 'dashboard/DashboardView.tsx'), 'utf-8');
   check(

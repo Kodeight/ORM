@@ -60,7 +60,7 @@ const SessionPill: React.FC<SessionPillProps> = ({
           value={activeSessionId}
           onChange={(e) => onSelectSession(e.target.value)}
           className={`bg-transparent font-bold text-white focus:outline-none cursor-pointer pr-5 text-xs font-mono appearance-none truncate ${
-            fullWidth ? 'flex-1 min-w-0 max-sm:min-h-[44px] max-sm:py-2' : ''
+            fullWidth ? 'flex-1 min-w-0' : ''
           }`}
         >
           {sessions.map((s) => {

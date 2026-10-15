@@ -102,6 +102,32 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
       built.sourceRowNumber === 70
   );
 
+  // Group-header variants across per-level forms map to the group field.
+  const variantHeaders = ['Horodateur', 'Nom', 'Tél', 'Niveau', 'Votre classe', 'Séance', 'Phone'];
+  const variant = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: variantHeaders, isTreated: false },
+      { rowNumber: 80, values: ['2026-10-01', 'Gaya', '0555', 'A1.1', 'A1G', 'Lektion 4', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Class/group header variants resolve to the submitted group',
+    variant.rows[0]?.submittedGroup === 'A1G' && variant.rows[0]?.isValid === true
+  );
+  const unknownHeader = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'Section', 'Séance', 'Phone'], isTreated: false },
+      { rowNumber: 81, values: ['2026-10-01', 'Hiba', '0555', 'A1.1', 'A1G', 'Lektion 4', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Unrecognized group headers stay unmapped and reported (never guessed)',
+    unknownHeader.rows[0]?.submittedGroup === '' &&
+      unknownHeader.headersUnrecognized.some((h) => h === 'Section')
+  );
+
   // Treated source rows keep identity and EXISTING category (still imported).
   const treated = mapSheetRowsToPreview(
     [

@@ -27,7 +27,7 @@ import {
   evaluateCandidateSlots,
 } from '../services/schedulingEngine.ts';
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, matchSubmittedGroup } from '../services/planningManage.ts';
+import { distinctGroups, levelsCompatible, matchSubmittedGroup } from '../services/planningManage.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
@@ -63,27 +63,63 @@ export function parseStudentPreferredDate(req: Pick<MakeUpRequest, 'missedDate' 
   return null;
 }
 
-/** Extracts every calendar date mentioned in free text (ISO + French DD/MM/YYYY). */
-export function extractMentionedDates(text: string): string[] {
+const FRENCH_MONTHS: Record<string, string> = {
+  janvier: '01', jan: '01',
+  fevrier: '02', fev: '02',
+  mars: '03', mar: '03',
+  avril: '04', avr: '04',
+  mai: '05',
+  juin: '06', jun: '06',
+  juillet: '07', jul: '07',
+  aout: '08', aou: '08',
+  septembre: '09', sept: '09', sep: '09',
+  octobre: '10', oct: '10',
+  novembre: '11', nov: '11',
+  decembre: '12', dec: '12',
+};
+
+/** Extracts every calendar date mentioned in free text (ISO, French
+ * DD/MM/YYYY, and French month names like "6 octobre 2026" — accents,
+ * case, and filler words tolerated). Years default to the current year
+ * when omitted. Never throws, never invents: only calendrically valid
+ * dates are returned. */
+export function extractMentionedDates(text: string, defaultYear?: number): string[] {
   const found: string[] = [];
+  const yearFallback = defaultYear || new Date().getFullYear();
   const push = (iso: string) => {
-    if (/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(iso) && !found.includes(iso)) {
-      const d = new Date(`${iso}T12:00:00Z`);
-      if (!isNaN(d.getTime())) found.push(iso);
+    const parts = /^(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(iso);
+    if (!parts || found.includes(iso)) return;
+    // Reject calendrically impossible dates (Feb 31) instead of accepting
+    // the JS rollover into the next month.
+    const d = new Date(Date.UTC(parseInt(parts[1], 10), parseInt(parts[2], 10) - 1, parseInt(parts[3], 10)));
+    if (
+      d.getUTCFullYear() === parseInt(parts[1], 10) &&
+      d.getUTCMonth() === parseInt(parts[2], 10) - 1 &&
+      d.getUTCDate() === parseInt(parts[3], 10)
+    ) {
+      found.push(iso);
     }
   };
-  for (const m of String(text || '').matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g)) push(m[0]);
-  for (const m of String(text || '').matchAll(/\b(0[1-9]|[12]\d|3[01])[\/.](0[1-9]|1[0-2])[\/.](20\d{2})\b/g)) {
+  const src = String(text || '');
+  for (const m of src.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g)) push(m[0]);
+  for (const m of src.matchAll(/\b(0[1-9]|[12]\d|3[01])[\/.](0[1-9]|1[0-2])[\/.](20\d{2})\b/g)) {
     push(`${m[3]}-${m[2]}-${m[1]}`);
+  }
+  const ascii = src
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const monthAlt = Object.keys(FRENCH_MONTHS).join('|');
+  const re = new RegExp(`\\b(0?[1-9]|[12]\\d|3[01])\\s*(?:er)?\\s+(${monthAlt})\\b(?:\\s+(20\\d{2}))?`, 'g');
+  for (const m of ascii.matchAll(re)) {
+    const mm = FRENCH_MONTHS[m[2]];
+    const yyyy = m[3] || String(yearFallback);
+    push(`${yyyy}-${mm}-${m[1].padStart(2, '0')}`);
   }
   return found;
 }
 
-function levelsCompatible(a: string, b: string): boolean {
-  const x = (a || '').trim().toLowerCase();
-  const y = (b || '').trim().toLowerCase();
-  return x === y || x.startsWith(`${y}.`) || y.startsWith(`${x}.`);
-}
+
 
 export interface ResolvedMissedLesson {
   found: boolean;
@@ -299,7 +335,7 @@ export function buildPlanningContext(
 
 /** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`). */
 export function baseLevel(level: string): string {
-  return (level || '').trim().toLowerCase().split('.')[0];
+  return (level || '').trim().toLowerCase().replace(/\s+/g, '').split('.')[0];
 }
 
 /**
@@ -528,6 +564,8 @@ export interface PlanningCandidate {
   satisfiesAfter: boolean;
   /** False when the lesson carries no capacity figures to verify. */
   capacityVerified: boolean;
+  /** True when a same-day own-group overlap could not be verified (missing times). */
+  conflictUnverified: boolean;
   explanation: string;
   rejectionReasons: string[];
 }
@@ -589,17 +627,26 @@ export function buildPlanningCandidates(
     }
     // Own-group overlap: the student cannot attend two sessions at once —
     // if their own resolved group already has a lesson overlapping this
-    // candidate in time, the candidate is unusable for them.
+    // candidate in time, the candidate is unusable for them. When either
+    // side has no parseable time, the conflict is UNVERIFIABLE (never
+    // assumed): the candidate stays eligible but flagged for administrator
+    // review instead of being silently dropped or silently cleared.
+    let conflictUnverified = false;
     if (ownLower.size > 0 && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      const overlap = timetableScoped.some(
+      const timed = timetableScoped.filter(
         (o) =>
           o.id !== l.id &&
           ownLower.has((o.groupName || '').toLowerCase()) &&
-          o.date === date &&
-          rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime)
+          o.date === date
       );
-      if (overlap) {
-        rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date}.`);
+      if (timed.length > 0) {
+        const overlap = timed.some((o) => rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime));
+        const verifiable = timed.every((o) => toMinutes(o.startTime) !== null) && toMinutes(l.startTime) !== null;
+        if (overlap && verifiable) {
+          rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date}.`);
+        } else if (overlap && !verifiable) {
+          conflictUnverified = true;
+        }
       }
     }
     // Capacity where figures exist.
@@ -631,11 +678,13 @@ export function buildPlanningCandidates(
       matchesPreference: Boolean(eligible && input.preferredDate && date === input.preferredDate),
       satisfiesAfter: Boolean(eligible && input.preferredAfter && date >= input.preferredAfter),
       capacityVerified,
+      conflictUnverified,
       explanation: eligible
         ? [
             `Séance réelle du Planning (${l.groupName})`,
             capacityVerified ? 'places vérifiées' : 'places à confirmer avec l’enseignant',
             ownLower.size === 0 ? 'conflit de groupe non vérifiable (groupe non résolu)' : null,
+            conflictUnverified ? 'chevauchement horaire non vérifiable — à confirmer' : null,
           ]
             .filter(Boolean)
             .join(' · ')
@@ -1068,12 +1117,30 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
 
       // Diagnostic trace: every filtering stage with counts, so a level
       // that yields nothing can be explained instead of guessed about.
+      const todayIso = getTodayInAlgiers();
+      const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(current.level) && baseLevel(current.level));
+      const dateOk = levelOk.filter(
+        (l) =>
+          /^\d{4}-\d{2}-\d{2}$/.test(l.date || '') &&
+          (l.date || '') >= todayIso &&
+          (!session.startDate || (l.date || '') >= session.startDate) &&
+          (!session.endDate || (l.date || '') <= session.endDate)
+      );
+      const identityOk = missedIdentity
+        ? dateOk.filter((l) => lessonIdentity(
+            typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined,
+            l.lessonTitle || ''
+          ) === missedIdentity).length
+        : 0;
       const diagnostics = {
         groupCandidates: groupCandidates.length,
         resolvedGroups,
         missedFound: missedLesson.found,
         missedIdentity,
         timetableLessons: scopedTimetable.length,
+        levelOk: levelOk.length,
+        dateOk: dateOk.length,
+        identityOk,
         planningPool: planningCandidates.length,
         planningEligible: planningCandidates.filter((c) => c.eligible).length,
         slotPool: recs.length,

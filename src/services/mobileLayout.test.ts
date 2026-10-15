@@ -94,12 +94,21 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   // max-sm only — desktop spacing, dimensions, and colors untouched.
   const requests = readRel('components/requests/RequestsView.tsx');
   const dashboard = readRel('components/dashboard/DashboardView.tsx');
-  const countTouch = (text: string) => (text.match(/max-sm:min-h-\[44px\]/g) || []).length;
-  const touchTotal = countTouch(requests) + countTouch(dashboard) + countTouch(header);
+  const countTouch = (text: string) => (text.match(/max-sm:min-h-\[48px\]/g) || []).length;
+  const touchTotal = countTouch(requests) + countTouch(dashboard);
   check(
-    'Mobile selects meet touch minimums via max-sm overrides',
-    touchTotal >= 7,
-    `${touchTotal} max-sm:min-h-[44px] overrides found`
+    'Mobile filter dropdowns meet 48px touch minimums via max-sm overrides',
+    touchTotal >= 6,
+    `${touchTotal} max-sm:min-h-[48px] overrides found`
+  );
+  check(
+    'Mobile session selector stays compact (no min-h override)',
+    !/max-sm:min-h/.test(header) && !/max-sm:py-2\b/.test(header),
+    'session pill enlarged'
+  );
+  check(
+    'Filter dropdowns gain mobile padding without touching desktop',
+    requests.includes('max-sm:px-3.5') && requests.includes('max-sm:text-[13px]')
   );
   check(
     'Desktop select padding untouched (only max-sm: overrides added)',

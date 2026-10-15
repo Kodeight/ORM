@@ -1,4 +1,5 @@
 import { MakeUpRequest, MakeUpSlot, SlotRecommendation, TimetableSlot } from '../types/index.ts';
+import { levelsCompatible } from './planningManage.ts';
 
 export interface SchedulingRuleConfig {
   preferSameTeacherWeight: number; // default 40
@@ -83,9 +84,9 @@ export function evaluateCandidateSlots(
       );
     }
 
-    // HARD CONSTRAINT 4: Level Match
-    const levelMatch =
-      slot.level.toLowerCase().trim() === request.level.toLowerCase().trim();
+    // HARD CONSTRAINT 4: Level Match (shared compatible rule: base levels
+    // cover sublevels and spelling variants, identically for every level)
+    const levelMatch = levelsCompatible(slot.level, request.level);
     if (!levelMatch) {
       rejectionReasons.push(
         `Niveau incompatible: le créneau est ${slot.level}, l'étudiant est en ${request.level}.`

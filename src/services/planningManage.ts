@@ -653,6 +653,21 @@ export function displayLessonTitle(title: string, missedDate: string): string {
 }
 
 /**
+ * Level compatibility across form/planning/slot spellings: case, surrounding
+ * and internal whitespace (`A 1`), and sublevel suffixes are ignored, so
+ * `A 1`, `a1`, `A1` and `A1.1` all interoperate. Shared by the scheduling
+ * engine, treatment ranking, and missed-lesson resolution so every level
+ * behaves identically. Empty levels never match. Pure.
+ */
+export function levelsCompatible(a: string, b: string): boolean {
+  const norm = (v: string) => (v || '').trim().toLowerCase().replace(/\s+/g, '');
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  return x === y || x.startsWith(`${y}.`) || y.startsWith(`${x}.`);
+}
+
+/**
  * Canonical level filter: 'ALL' passes everything; a base level matches
  * itself and its sublevels (`A1` matches `A1`, `A1.1`, `A1.2`) so the four
  * canonical options cover the whole school model. Pure.

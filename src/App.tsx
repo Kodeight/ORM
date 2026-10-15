@@ -975,6 +975,8 @@ export default function App() {
                 teachers={teachers}
                 schoolSessions={schoolSessions}
                 activeSession={activeSession}
+                requests={requests}
+                slots={slots}
                 onSelectSession={handleSelectActiveSession}
                 onSaveTimetable={(newTimetable) => {
                   setTimetable(newTimetable);

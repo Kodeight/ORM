@@ -827,7 +827,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
 
         {/* Filters — 2-col grid on phones, balanced row on larger screens */}
-        <div className="grid grid-cols-2 gap-2 min-w-0 sm:flex sm:flex-wrap sm:items-center xl:shrink-0">
+        <div className="grid grid-cols-2 gap-2 max-sm:gap-2.5 min-w-0 sm:flex sm:flex-wrap sm:items-center xl:shrink-0">
           {/* Status Filter */}
           <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
             <span className="text-neutral-400 text-[11px] font-medium truncate">{t.common.status} :</span>
@@ -835,7 +835,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -854,7 +854,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1">A1</option>
@@ -872,7 +872,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.sourceAll}</option>
               <option value="planned_today">{t.requests.sourceToday}</option>
@@ -890,7 +890,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.treatmentAll}</option>
               {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
@@ -955,7 +955,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 id="req-sort"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as RequestSortKey)}
-                className="text-xs px-2 py-1.5 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+                className="text-xs px-2 py-1.5 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
               >
                 <option value="newest">{t.requests.sortNewest}</option>
                 <option value="oldest">{t.requests.sortOldest}</option>

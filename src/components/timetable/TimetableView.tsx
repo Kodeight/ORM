@@ -16,7 +16,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
-import { SchoolSession, TimetableSlot } from '../../types';
+import { MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import {
   parseTimetableJSON,
@@ -36,6 +36,7 @@ import {
 } from '../../services/timetableCalendar';
 import {
   countManualEdits,
+  displayLessonTitle,
   distinctGroups,
   distinctTeachers,
   filterPlanningLessons,
@@ -56,6 +57,10 @@ interface TimetableViewProps {
   onSaveTimetable?: (updatedTimetable: TimetableSlot[]) => void;
   /** Merges one server-saved lesson into local state (no extra PUT). */
   onUpdateLesson?: (updated: TimetableSlot) => void;
+  /** All requests (for the derived confirmed-assignments section). */
+  requests?: MakeUpRequest[];
+  /** Makeup slots (to resolve slot-based assignments). */
+  slots?: MakeUpSlot[];
 }
 
 const SUPPORTED_LEVELS = ['A1', 'A2', 'B1', 'B2'] as const;
@@ -68,6 +73,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   onSelectSession,
   onSaveTimetable,
   onUpdateLesson,
+  requests = [],
+  slots = [],
 }) => {
   const { language, t } = useLanguage();
 
@@ -185,6 +192,44 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     dateTo !== '' ||
     changedOnly ||
     searchQuery.trim() !== '';
+
+  // Confirmed makeup assignments, derived live from persisted requests (no
+  // duplicate store): only successfully confirmed treatments appear, one row
+  // per request. Refresh/undo/status/import changes reflect automatically;
+  // retries never duplicate (idempotent by request id).
+  const assignments = useMemo(() => {
+    const slotById = new Map(slots.map((s) => [s.id, s]));
+    return requests
+      .filter(
+        (r) =>
+          (!activeSession || r.schoolSessionId === activeSession.id) &&
+          (r.status === 'APPROVED' || r.status === 'CONFIRMED') &&
+          (r.confirmedSlotId || r.confirmedLesson) &&
+          r.scheduledDate
+      )
+      .map((r) => {
+        const slot = r.confirmedSlotId ? slotById.get(r.confirmedSlotId) : undefined;
+        const lesson = r.confirmedLesson;
+        return {
+          id: r.id,
+          studentName: r.studentName,
+          group: r.regularGroupId,
+          level: r.level,
+          missed: displayLessonTitle(r.missedLessonTitle, r.missedDate) || r.missedLessonTitle,
+          missedDate: r.missedDate,
+          date: r.scheduledDate as string,
+          time: slot
+            ? `${slot.dayOfWeek} ${slot.startTime}–${slot.endTime}`
+            : lesson
+              ? `${lesson.dayName} ${lesson.startTime}–${lesson.endTime}`
+              : '',
+          host: slot ? slot.lessonTitle : lesson?.groupName || '',
+          teacher: slot ? slot.teacherName : lesson?.teacherName || '',
+          status: r.status,
+        };
+      })
+      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  }, [requests, slots, activeSession]);
 
   // Badge count excludes the text query (shown separately in results line).
   const activeFilterCount =
@@ -714,6 +759,46 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
             )}
           </div>
+        )}
+      </PageSection>
+
+      {/* Confirmed makeup assignments (derived from persisted treatments) */}
+      <PageSection className="bg-[#0B0B0D] border border-emerald-500/20 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+            {t.timetable.assignmentsTitle}
+          </h2>
+          <span className="text-[11px] font-bold text-neutral-400 tabular-nums">{assignments.length}</span>
+        </div>
+        {assignments.length === 0 ? (
+          <p className="text-xs text-neutral-500">{t.timetable.assignmentsEmpty}</p>
+        ) : (
+          <ul className="divide-y divide-white/10">
+            {assignments.map((a) => (
+              <li key={a.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 text-xs">
+                <div className="min-w-0 flex-1">
+                  <span className="font-bold text-white">{a.studentName}</span>
+                  <span className="text-neutral-400"> · {a.group} ({a.level})</span>
+                  <span className="block text-neutral-300 truncate" title={a.missed}>
+                    {a.missed} · <span className="text-neutral-500 font-mono">{a.missedDate}</span>
+                  </span>
+                </div>
+                <div className="shrink-0 text-neutral-300">
+                  <span className="font-mono font-bold text-emerald-300">{a.date}</span>
+                  {a.time && <span className="text-neutral-400"> · {a.time}</span>}
+                </div>
+                <div className="shrink-0 text-neutral-400 min-w-0 sm:max-w-[220px] truncate">
+                  <span className="text-neutral-500">{t.timetable.assignmentsHost} </span>
+                  {a.host}
+                  {a.teacher && <span> · {a.teacher}</span>}
+                </div>
+                <span className="shrink-0 text-[10px] font-bold text-emerald-300">
+                  {t.statuses[a.status as keyof typeof t.statuses] || a.status}
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
       </PageSection>
 

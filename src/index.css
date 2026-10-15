@@ -342,6 +342,17 @@ html[data-theme="light"] .font-mono { color: inherit; }
    badge only — background, dimensions, position, and dark mode untouched. */
 html[data-theme="light"] .odak-sidebar .bg-red-600\/90 { color: #ffffff; }
 
+/* Buttons on solid fills keep white text in light mode (the global
+   text-white remap would turn them near-black on red/green fills).
+   Scoped to elements carrying BOTH the solid fill and white text:
+   translucent surfaces (bg-white/10 chips) and dark remapped surfaces
+   (bg-neutral-900 banners) keep their readable remapped ink. Dark mode
+   is untouched — this block is light-only. */
+html[data-theme="light"] .bg-red-600.text-white,
+html[data-theme="light"] .bg-emerald-600.text-white {
+  color: #ffffff;
+}
+
 /* ---------------------------------------------------------------------------
  * Request treatment row tints (Task.md §7): subtle full-row backgrounds
  * derived from the persisted canonical status. Untreated/review rows stay

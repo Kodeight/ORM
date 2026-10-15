@@ -13,6 +13,7 @@ import {
   buildPlanningCandidates,
   buildPlanningContext,
   computeStatusTransition,
+  extractMentionedDates,
   isGenericLessonTitle,
   lessonIdentity,
   missedIdentityForRequest,
@@ -343,6 +344,38 @@ export function runTreatmentTests(): TreatmentTestSummary {
   check(
     'Time overlap detected honestly',
     rangesOverlap('18:00', '20:00', '19:00', '21:00') === true && rangesOverlap('18:00', '20:00', '20:00', '22:00') === false
+  );
+
+  // -- French month-name dates -------------------------------------------------------------
+  check(
+    'French month-name date extracted (6 octobre 2026)',
+    JSON.stringify(extractMentionedDates('absent le 6 octobre 2026', 2026)) === JSON.stringify(['2026-10-06'])
+  );
+  check(
+    'Accented/abbreviated months tolerated, year defaulted when omitted',
+    extractMentionedDates('cours raté du 12 sept', 2026).includes('2026-09-12') &&
+      extractMentionedDates('le 3 FÉVRIER 2027', 2026).includes('2027-02-03')
+  );
+  check(
+    'Impossible calendar dates rejected even in month-name form',
+    extractMentionedDates('31 février 2026', 2026).length === 0
+  );
+
+  // -- Unverifiable conflicts stay eligible but flagged ---------------------------------
+  const timeless = buildPlanningCandidates(
+    [
+      { id: 't1', date: '2026-10-21', dayName: 'Mercredi', startTime: '', endTime: '', groupName: 'A1B', level: 'A1.1', teacherName: 'T', lessonTitle: 'L2' },
+      { id: 't0', date: '2026-10-21', dayName: 'Mercredi', startTime: '', endTime: '', groupName: 'A1A', level: 'A1.1', teacherName: 'T', lessonTitle: 'L0' },
+    ],
+    {
+      sessionId: 's', level: 'A1.1', today: '2026-10-10', resolvedGroups: ['A1A'],
+      preferredDate: null, preferredAfter: null, missedIdentity: 'lesson:2', missedLabel: 'L2',
+    }
+  );
+  const timelessCand = timeless.find((c) => c.lessonId === 't1')!;
+  check(
+    'Missing times never fabricate a conflict (eligible + flagged)',
+    timelessCand.eligible === true && timelessCand.conflictUnverified === true
   );
 
   // -- Planning confirm validation ------------------------------------------------
