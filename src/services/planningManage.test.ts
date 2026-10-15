@@ -7,7 +7,9 @@ import {
   applyLessonUpdateToState,
   categorizeRequest,
   countManualEdits,
+  displayLessonTitle,
   displaySourceNumber,
+  matchesLevelFilter,
   distinctGroups,
   distinctTeachers,
   explainNeedsReview,
@@ -562,6 +564,38 @@ export function runPlanningManageTests(): PlanningManageSummary {
     'Level-only input stays unresolved for review (never silently chosen)',
     matchSubmittedGroup('A1', ['A1G-SEPT26', 'A1B-SEPT26']).state === 'unmatched'
   );
+  // --- A1 recognition parity: same principles as every other level ---
+  const a1Pool = ['A1G-SEPT26', 'A1B-SEPT26'];
+  check(
+    'A1 bare code resolves like B1 codes do',
+    matchSubmittedGroup('A1G', a1Pool).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'A1 spaced variant resolves',
+    matchSubmittedGroup('A1 G', a1Pool).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'A1 underscore variant resolves',
+    matchSubmittedGroup('A1G_SEPT26', a1Pool).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'A1 lowercase session suffix resolves',
+    matchSubmittedGroup('a1g - sept 26', a1Pool).candidates[0] === 'A1G-SEPT26'
+  );
+  check(
+    'A1 sublevel-only input stays reviewable (ambiguous group, not level)',
+    matchSubmittedGroup('A1.1', a1Pool).state === 'unmatched'
+  );
+  for (const [submitted, pool, want] of [
+    ['A2A', ['A2A-SEPT26', 'A2B-SEPT26'], 'A2A-SEPT26'],
+    ['B1G - SEP 26', ['B1G-SEPT26', 'B1H-SEPT26'], 'B1G-SEPT26'],
+    ['B2 A', ['B2A-SEPT26', 'B2B-SEPT26'], 'B2A-SEPT26'],
+  ] as Array<[string, string[], string]>) {
+    check(
+      `${submitted} resolves uniformly across levels`,
+      matchSubmittedGroup(submitted, pool).candidates[0] === want
+    );
+  }
   check(
     'Short level codes are never mutilated by stripping',
     stripSessionLabel(normalizeGroupName('A2')) === 'A2'
@@ -611,6 +645,20 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Clean records pass through untouched',
     repaired.requests.find((r) => r.id === 'REQ-OK')!.auditLog.length === 0
+  );
+
+  // --- Canonical level filter: four options cover all sublevels ---
+  check(
+    'A1 matches base and sublevels, never siblings',
+    matchesLevelFilter('A1', 'A1') === true &&
+      matchesLevelFilter('A1.1', 'A1') === true &&
+      matchesLevelFilter('A1.2', 'A1') === true &&
+      matchesLevelFilter('A2', 'A1') === false &&
+      matchesLevelFilter('B1.1', 'A1') === false
+  );
+  check(
+    'ALL passes everything, empty level never matches a filter',
+    matchesLevelFilter('B2.2', 'ALL') === true && matchesLevelFilter('', 'B2') === false
   );
 
   // --- Original source-row numbering: stable, never positional ---
@@ -697,6 +745,31 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Re-import refreshes fields but never renumbers the source row',
     numberedRec.regularGroupId === 'A1G' && numberedRec.sourceRowNumber === 247
+  );
+
+  // --- Stable-key merge: same submission under a changed ID never duplicates ---
+  const shiftedIds = reconcileImport(
+    [req({ id: 'REQ-OLD-9', studentName: 'Same Student', submittedAtRaw: '06/10/2026 08:00:00', missedDate: '2026-10-06', missedLessonTitle: 'Lektion 4', status: 'NEW', sourceStatus: 'untreated', auditLog: [] })],
+    [{ ...req({ id: 'REQ-NEW-9', studentName: 'Same Student', submittedAtRaw: '06/10/2026 08:00:00', missedDate: '2026-10-06', missedLessonTitle: 'Lektion 4', status: 'NEW', sourceStatus: 'untreated', auditLog: [] }) }],
+    []
+  );
+  check(
+    'Row-shifted re-import merges by submission key instead of duplicating',
+    shiftedIds.freshCount === 0 &&
+      shiftedIds.nextRequests.length === 1 &&
+      shiftedIds.nextRequests[0].id === 'REQ-OLD-9'
+  );
+  const editedIdentity = reconcileImport(
+    [req({ id: 'REQ-OLD-8', studentName: 'Student A', submittedAtRaw: '06/10/2026 08:00:00', auditLog: [] })],
+    [{ ...req({ id: 'REQ-NEW-8', studentName: 'Student B', submittedAtRaw: '06/10/2026 08:00:00', auditLog: [] }) }],
+    []
+  );
+  check(
+    'Same-stamp conflicting identity flags review instead of duplicating or overwriting',
+    editedIdentity.freshCount === 0 &&
+      editedIdentity.nextRequests.length === 1 &&
+      editedIdentity.nextRequests[0].studentName === 'Student A' &&
+      editedIdentity.nextExceptions.length === 1
   );
   const staleSuggestion = reconcileImport(
     [

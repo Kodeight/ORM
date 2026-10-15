@@ -302,6 +302,29 @@ export function baseLevel(level: string): string {
   return (level || '').trim().toLowerCase().split('.')[0];
 }
 
+/**
+ * Selects the authoritative lesson-identity source. Resolved Planning
+ * occurrences win; otherwise the request's own fields — EXCEPT
+ * date-derived labels (a date is not a lesson) and anything that is really
+ * a group or level (never lesson content). Null only when truly unknown.
+ */
+export function missedIdentityForRequest(
+  missed: { found: boolean; lessonNumber?: number; lessonTitle?: string },
+  req: Pick<MakeUpRequest, 'missedLessonNumber' | 'missedLessonTitle' | 'missedLessonFromDate'>
+): string | null {
+  const resolvedTitle = missed.found ? missed.lessonTitle || '' : '';
+  const requestTitle = !missed.found && !req.missedLessonFromDate ? req.missedLessonTitle || '' : '';
+  const title = resolvedTitle || requestTitle;
+  if (!title) {
+    const num = (missed.found ? missed.lessonNumber : req.missedLessonNumber) || undefined;
+    return num ? lessonIdentity(num, '') : null;
+  }
+  return lessonIdentity(
+    (missed.found ? missed.lessonNumber : req.missedLessonNumber) || undefined,
+    title
+  );
+}
+
 export interface LessonFilterItem {
   lessonTitle: string;
   lessonNumber?: number;
@@ -388,10 +411,11 @@ export function orderByProximityToMissed<T extends ProximityItem>(
 }
 
 const LESSON_KIND_ALIASES: Array<[RegExp, string]> = [
-  [/^(lektion|lecon|lesson|l)$/, 'lesson'],
-  [/^(revision|r)$/, 'revision'],
-  [/^(kapitel|chapter|k)$/, 'chapter'],
-  [/^(test|examen|exam|t)$/, 'test'],
+  [/^(lektion|lecon|lesson|seance|l)$/, 'lesson'],
+  [/^(revision|wiederholung|r)$/, 'revision'],
+  [/^(kapitel|chapter|chapitre|k)$/, 'chapter'],
+  [/^(test|examen|exam|prufung|t)$/, 'test'],
+  [/^(einheit)$/, 'lesson'],
 ];
 
 /**
@@ -403,8 +427,32 @@ const LESSON_KIND_ALIASES: Array<[RegExp, string]> = [
  * `Lektion 4` vs `Revision 4`) never share an identity. Returns null only
  * when there is genuinely nothing to match on. Pure.
  */
+/**
+ * Generic placeholder titles carry no lesson identity: a level-derived slot
+ * name (`Leçon de rattrapage B1`) or an import fallback (`Cours raté`) must
+ * never match — or become — a real lesson. A level is not a lesson. A title
+ * that names a real lesson after the generic prefix (`Rattrapage Lektion
+ * 4`) keeps its identity.
+ */
+export function isGenericLessonTitle(lessonTitle: string): boolean {
+  const norm = (lessonTitle || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/^(cours rate|cours manque|seance ratee?)$/.test(norm)) return true;
+  const m = /^(lecon\s+de\s+rattrapage|lecon\s+de\s+revision|rattrapage|make[\s-]?up)\b\s*(.*)$/.exec(norm);
+  if (!m) return false;
+  const rest = (m[2] || '').trim();
+  if (!rest) return true;
+  // A real lesson named after the prefix keeps its identity.
+  return !/(lektion|lecon|lesson|revision|kapitel|chapter|examen|exam|test)\b[^\d]*(\d+)|\b([lrkt])\s?(\d+)\b/i.test(rest);
+}
+
 export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: string): string | null {
   const title = (lessonTitle || '').trim();
+  if (!title || isGenericLessonTitle(title)) return null;
   const num = typeof lessonNumber === 'number' && lessonNumber > 0 ? lessonNumber : null;
   const norm = title
     .toLowerCase()
@@ -412,7 +460,7 @@ export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: st
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const kindMatch = /(lektion|lecon|lesson|revision|kapitel|chapter|examen|exam|test|aufgabe)\b|\b([lrkt])\s?(\d+)\b/i.exec(norm);
+  const kindMatch = /(lektion|lecon|lesson|seance|revision|wiederholung|kapitel|chapter|chapitre|examen|exam|prufung|test|aufgabe|einheit)\b|\b([lrkt])\s?(\d+)\b/i.exec(norm);
   let kind: string | null = null;
   let parsedNum: number | null = null;
   if (kindMatch) {
@@ -425,6 +473,7 @@ export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: st
         }
       }
       if (!kind && /aufgabe/.test(w)) kind = 'task';
+      if (!kind) kind = w;
       const after = norm.slice((kindMatch.index || 0) + kindMatch[0].length);
       const nm = /(\d+)/.exec(after);
       if (nm) parsedNum = parseInt(nm[1], 10);
@@ -925,13 +974,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups);
       const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
 
-      // Lesson identity FIRST (correctness before availability): the exact
-      // missed lesson from resolved Planning data, falling back to the
-      // request's own structured fields. Null only when truly unknown.
-      const missedIdentity = lessonIdentity(
-        missedLesson.found ? missedLesson.lessonNumber : target.missedLessonNumber || undefined,
-        (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || ''
-      );
+      // Lesson identity FIRST (correctness before availability).
+      const missedIdentity = missedIdentityForRequest(missedLesson, target);
       const missedLabel = (
         (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || 'leçon manquée'
       ).trim();
@@ -1022,6 +1066,20 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         }
       }
 
+      // Diagnostic trace: every filtering stage with counts, so a level
+      // that yields nothing can be explained instead of guessed about.
+      const diagnostics = {
+        groupCandidates: groupCandidates.length,
+        resolvedGroups,
+        missedFound: missedLesson.found,
+        missedIdentity,
+        timetableLessons: scopedTimetable.length,
+        planningPool: planningCandidates.length,
+        planningEligible: planningCandidates.filter((c) => c.eligible).length,
+        slotPool: recs.length,
+        slotEligible: candidates.filter((c) => c.eligible).length,
+        preferredAfter,
+      };
       return res.json({
         success: true,
         alreadyTreated: false,
@@ -1040,6 +1098,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         planningCandidates,
         planningAvailable,
         noSessionExplanation,
+        diagnostics,
       });
     } catch (err: any) {
       console.error('[treatment/recommend] failed:', err?.message);

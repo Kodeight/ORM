@@ -621,6 +621,50 @@ export function isManualQueueCase(e: { manual?: boolean }): boolean {
 }
 
 /**
+ * De-duplicates a missed-lesson display line: the date already has its own
+ * line, so a title that merely repeats it ("2026-10-06 L4" → "L4", or a bare
+ * date → hidden) shows each detail once. Distinct lesson information is
+ * always preserved — only the already-displayed date token is stripped.
+ */
+export function displayLessonTitle(title: string, missedDate: string): string {
+  const t = (title || '').trim();
+  const d = (missedDate || '').trim();
+  if (!t) return '';
+  if (!d) return t;
+  if (t.toLowerCase() === d.toLowerCase()) return '';
+  const variants = new Set<string>([d.toLowerCase()]);
+  const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    variants.add(`${m[3]}/${m[2]}/${m[1]}`);
+    variants.add(`${m[3]}-${m[2]}-${m[1]}`);
+  }
+  let out = t;
+  for (const v of variants) {
+    const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const next = out
+      .replace(new RegExp(`^${esc}\\s*[-–:·|/]*\\s*`, 'i'), '')
+      .replace(new RegExp(`\\s*[-–:·|/]*\\s*${esc}$`, 'i'), '');
+    if (next !== out) {
+      out = next.trim();
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Canonical level filter: 'ALL' passes everything; a base level matches
+ * itself and its sublevels (`A1` matches `A1`, `A1.1`, `A1.2`) so the four
+ * canonical options cover the whole school model. Pure.
+ */
+export function matchesLevelFilter(reqLevel: string, levelFilter: string): boolean {
+  if (!levelFilter || levelFilter === 'ALL') return true;
+  const req = (reqLevel || '').trim();
+  if (!req) return false;
+  return req === levelFilter || req.startsWith(`${levelFilter}.`);
+}
+
+/**
  * Original Google Sheets source-row number for display. Prefers the stored
  * field; falls back to the trailing digits of row-based stable IDs
  * (`REQ-CODE-0247` → 247) for previously imported records; null when
@@ -763,6 +807,22 @@ export function isAwaitingTreatment(req: MakeUpRequest): boolean {
   return s === undefined || s === null || s === '' || s === 'untreated';
 }
 
+/**
+ * Stable per-submission merge key (session + form Horodateur). Unlike
+ * row-number IDs, it survives row insertions, tab moves, session-code
+ * edits, and name corrections — the classic mass-duplication causes. The
+ * name is deliberately excluded: a corrected name must still merge, and a
+ * same-second collision degrades to a reviewable conflict (identity guard
+ * below), never to a duplicate or an overwrite. Null without Horodateur.
+ */
+export function requestMergeKey(
+  r: Pick<MakeUpRequest, 'schoolSessionId' | 'submittedAtRaw'>
+): string | null {
+  const stamp = (r.submittedAtRaw || '').trim();
+  if (!stamp) return null;
+  return `${r.schoolSessionId}§${stamp}`;
+}
+
 // ---------------------------------------------------------------------------
 // Import reconciliation (pure): re-imports never overwrite ORM decisions
 // ---------------------------------------------------------------------------
@@ -836,6 +896,15 @@ export function reconcileImport(
     if (!existingByComposite.has(k)) existingByComposite.set(k, r);
   }
 
+  // Stable submission key: the form Horodateur + student is immutable source
+  // identity, independent of row numbers, tab moves, and session-code edits.
+  // This is what prevents mass duplicates when row numbers shift.
+  const existingByStamp = new Map<string, MakeUpRequest>();
+  for (const r of existingRequests) {
+    const k = requestMergeKey(r);
+    if (k && !existingByStamp.has(k)) existingByStamp.set(k, r);
+  }
+
   const hasManualDecision = (r: MakeUpRequest): boolean => {
     if (r.status === 'APPROVED' || r.status === 'CANCELLED' || r.status === 'CONFIRMED' || r.status === 'COMPLETED') {
       return Boolean(
@@ -885,6 +954,7 @@ export function reconcileImport(
 
   for (const incoming of incomingScoped) {
     let existing = byId.get(incoming.id);
+    let stampMatched = false;
     if (!existing) {
       // Composite backstop for shifted row-number IDs: merge ONLY on a
       // verified immutable source field (the form Horodateur). Two distinct
@@ -899,9 +969,33 @@ export function reconcileImport(
           existing = dup;
         }
       }
+      // Stable-key backstop: same submission re-imported under a different
+      // ID (row shift, tab move, session-code edit). Content still flows
+      // through the guarded refresh below — never a blind overwrite.
+      if (!existing) {
+        const key = requestMergeKey(incoming);
+        const hit = key ? existingByStamp.get(key) : undefined;
+        if (hit) {
+          existing = hit;
+          stampMatched = true;
+        }
+      }
     }
     if (!existing) {
       fresh.push(incoming);
+      continue;
+    }
+    // A stamp-matched row whose identity fields differ is suspicious (same
+    // second resubmission, edited identity): flag for review, never fresh,
+    // never overwrite — duplicates are worse than a visible conflict.
+    if (stampMatched && identityOf(existing) !== identityOf(incoming)) {
+      flagConflict(
+        existing,
+        `La ligne source de « ${existing.id} » correspond à une soumission existante (même horodateur) mais son contenu diffère. Valeurs ORM conservées en attendant vérification.`,
+        'Vérifier s’il s’agit d’une resoumission ou d’une ligne déplacée dans le tableur source.'
+      );
+      updatedById.set(existing.id, existing);
+      conflictCount += 1;
       continue;
     }
     // Row-shift guard: only if stable ID matches but identity completely differs

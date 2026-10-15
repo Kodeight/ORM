@@ -215,6 +215,35 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
   });
 
   /**
+   * GET /api/sheets/sync-status — observability for automatic sync:
+   * whether the server cron is configured (CRON_SECRET present), plus
+   * per-session spreadsheet wiring, last sync, and bounded run history.
+   * No secrets, no student rows — safe for the Imports UI to poll.
+   */
+  router.get('/sync-status', requireAuth, async (_req, res) => {
+    try {
+      const data = await getAppDataAsync('sync-status');
+      res.json({
+        success: true,
+        cronConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+        checkedAt: new Date().toISOString(),
+        sessions: (data.schoolSessions || []).map((s) => ({
+          id: s.id,
+          name: s.name,
+          shortCode: s.shortCode,
+          spreadsheetConfigured: Boolean((s as { spreadsheetId?: string }).spreadsheetId?.trim()),
+          worksheetName: (s as { worksheetName?: string }).worksheetName || '',
+          lastSyncedAt: s.lastSyncedAt || null,
+          lastSyncResult: s.lastSyncResult || null,
+          history: ((s as { syncHistory?: unknown }).syncHistory as unknown[]) || [],
+        })),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'SYNC_STATUS_FAILED', message: 'Statut de synchronisation indisponible.' });
+    }
+  });
+
+  /**
    * POST /api/sheets/reset-import { schoolSessionId, confirm: true }
    * Safe administrative rebuild of ONE session's imported requests.
    * Administrator-only, explicit confirmation required.

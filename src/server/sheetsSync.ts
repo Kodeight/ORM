@@ -29,6 +29,11 @@ export interface SyncSessionConfig {
   worksheetName?: string;
 }
 
+export interface RejectedSample {
+  row: number;
+  errors: string[];
+}
+
 export interface SessionSyncResult {
   sessionId: string;
   shortCode: string;
@@ -43,9 +48,17 @@ export interface SessionSyncResult {
   conflicts: number;
   skippedRows: number;
   failedRows: number;
+  /** Worksheet tab actually read (empty when nothing was read). */
+  tab: string;
+  /** First invalid rows (row numbers + generic reasons, no student data). */
+  rejectedSample: RejectedSample[];
   skipReason?: string;
   errorCode?: string;
 }
+
+export type { SessionSyncHistoryEntry as SyncHistoryEntry } from '../types/index.ts';
+
+const SYNC_HISTORY_CAP = 10;
 
 export interface SheetsSyncSummary {
   completedAt: string;
@@ -116,6 +129,8 @@ export async function syncSessionFromSheet(
     conflicts: 0,
     skippedRows: 0,
     failedRows: 0,
+    tab: '',
+    rejectedSample: [],
   };
 
   const spreadsheetId = (session.spreadsheetId || '').trim();
@@ -147,15 +162,29 @@ export async function syncSessionFromSheet(
     const report = mapSheetRowsToPreview(imported.rows, session.shortCode);
     const validRows = report.rows.filter((r) => r.isValid);
     const rejectedRows = report.rows.filter((r) => !r.isValid);
+    const tabLabel = imported.worksheetResolved || imported.source.sheetTitle || session.worksheetName || '';
 
-    const incoming = validRows.map((r) =>
-      previewRowToRequest(r, {
-        sessionId: session.id,
-        sessionShortCode: session.shortCode,
-        performedBy: 'Synchronisation automatique',
-        tabLabel: imported.worksheetResolved || imported.source.sheetTitle || session.worksheetName || '',
-      })
-    );
+    // One malformed row must never abort the whole batch: isolate failures.
+    const incoming: ReturnType<typeof previewRowToRequest>[] = [];
+    let failedRows = 0;
+    for (const r of validRows) {
+      try {
+        incoming.push(
+          previewRowToRequest(r, {
+            sessionId: session.id,
+            sessionShortCode: session.shortCode,
+            performedBy: 'Synchronisation automatique',
+            tabLabel,
+          })
+        );
+      } catch {
+        failedRows += 1;
+      }
+    }
+    const rejectedSample: RejectedSample[] = rejectedRows.slice(0, 3).map((r) => ({
+      row: r.rowNumber,
+      errors: (r.validationErrors || []).slice(0, 3),
+    }));
 
     const current = await getAppDataAsync('sheets-sync:base');
     const scoped = current.requests.filter((rq) => rq.schoolSessionId === session.id);
@@ -182,7 +211,7 @@ export async function syncSessionFromSheet(
       'sheets-sync:write'
     );
 
-    return {
+    const result: SessionSyncResult = {
       ...base,
       inspected: report.totalRead,
       valid: validRows.length,
@@ -190,14 +219,61 @@ export async function syncSessionFromSheet(
       refreshed: refreshedCount,
       conflicts: conflictCount,
       skippedRows: rejectedRows.length,
-      failedRows: 0,
+      failedRows,
+      tab: tabLabel,
+      rejectedSample,
     };
+    await stampSyncHistory(result);
+    return result;
   } catch (err: any) {
-    return {
+    const failed: SessionSyncResult = {
       ...base,
       outcome: 'failed',
       errorCode: err?.code || err?.message || 'SYNC_FAILED',
     };
+    await stampSyncHistory(failed);
+    return failed;
+  }
+}
+
+/** Pure bounded history append (last N runs). Exported for tests. */
+export function appendSyncHistory(
+  prev: SessionSyncHistoryEntry[] | undefined,
+  entry: SessionSyncHistoryEntry
+): SessionSyncHistoryEntry[] {
+  return [...(prev || []), entry].slice(-SYNC_HISTORY_CAP);
+}
+
+/**
+ * Appends a bounded per-session sync-history entry (last runs with tab +
+ * counts + outcome) so every sync is observable from the Imports UI.
+ * Best-effort: history stamping never fails the sync itself.
+ */
+async function stampSyncHistory(result: SessionSyncResult): Promise<void> {
+  try {
+    const latest = await getAppDataAsync('sheets-sync:history');
+    const entry: SyncHistoryEntry = {
+      at: new Date().toISOString(),
+      tab: result.tab,
+      inspected: result.inspected,
+      fresh: result.fresh,
+      refreshed: result.refreshed,
+      conflicts: result.conflicts,
+      skipped: result.skippedRows,
+      outcome: result.outcome,
+      errorCode: result.errorCode,
+    };
+    const stamped = (latest.schoolSessions || []).map((s) => {
+      if (s.id !== result.sessionId) return s;
+      const history = appendSyncHistory(
+        ((s as { syncHistory?: SyncHistoryEntry[] }).syncHistory) || [],
+        entry
+      );
+      return { ...s, syncHistory: history };
+    });
+    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:history');
+  } catch {
+    // History stamping is best-effort; the synced records already persisted.
   }
 }
 

@@ -13,12 +13,15 @@ import {
   buildPlanningCandidates,
   buildPlanningContext,
   computeStatusTransition,
+  isGenericLessonTitle,
   lessonIdentity,
+  missedIdentityForRequest,
   orderByProximityToMissed,
   parseStudentPreferredAfter,
   parseStudentPreferredDate,
   rangesOverlap,
   rankCandidatesWithPreference,
+  resolveMissedLesson,
   scopeTimetableForConflict,
   validatePlanningConfirm,
   validateTreatmentConfirm,
@@ -232,6 +235,71 @@ export function runTreatmentTests(): TreatmentTestSummary {
   check('Lektion 4 stays distinct from Revision 4', lessonIdentity(undefined, 'Lektion 4') !== lessonIdentity(undefined, 'Revision 4'));
   check('Untitled lessons fall back to normalized title', lessonIdentity(undefined, 'Perfekt des verbes') === 'title:perfekt des verbes');
   check('Empty lesson yields no identity', lessonIdentity(0, '') === null && lessonIdentity(undefined, '  ') === null);
+
+  // -- Entity separation: levels and groups are never lessons -----------------------
+  check(
+    'Level-derived slot title has no identity',
+    isGenericLessonTitle('Leçon de rattrapage B1') === true &&
+      lessonIdentity(undefined, 'Leçon de rattrapage B1') === null &&
+      isGenericLessonTitle('Lektion 4') === false
+  );
+  check('Rattrapage placeholder has no identity', lessonIdentity(undefined, 'Rattrapage B2') === null);
+  check('Import fallbacks have no identity', lessonIdentity(undefined, 'Cours raté') === null && lessonIdentity(undefined, 'Séance ratée') === null);
+  check(
+    'Real lesson after a generic prefix keeps its identity',
+    lessonIdentity(undefined, 'Rattrapage Lektion 4') === 'lesson:4'
+  );
+  check(
+    'German revision/test/unit aliases unify across levels',
+    lessonIdentity(undefined, 'Wiederholung 1') === lessonIdentity(undefined, 'Revision 1') &&
+      lessonIdentity(undefined, 'Prüfung 2') === lessonIdentity(undefined, 'Test 2') &&
+      lessonIdentity(undefined, 'Leçon 5') === lessonIdentity(undefined, 'Lektion 5')
+  );
+  check(
+    'Same-lesson filter keeps L4, drops R1 and other lessons',
+    (() => {
+      const items = [
+        { lessonTitle: 'Lektion 4', lessonNumber: 4, eligible: true, explanation: '', rejectionReasons: [] as string[] },
+        { lessonTitle: 'Revision 1', lessonNumber: 1, eligible: true, explanation: '', rejectionReasons: [] as string[] },
+        { lessonTitle: 'Wiederholung 1', lessonNumber: undefined, eligible: true, explanation: '', rejectionReasons: [] as string[] },
+      ];
+      const out = applyLessonIdentityFilter(items, 'lesson:4', 'Lektion 4', true);
+      return (
+        out.find((o) => o.lessonTitle === 'Lektion 4')!.eligible === true &&
+        out.find((o) => o.lessonTitle === 'Revision 1')!.eligible === false &&
+        out.find((o) => o.lessonTitle === 'Wiederholung 1')!.eligible === false
+      );
+    })()
+  );
+  check('Group code is not a lesson number', lessonIdentity(undefined, 'B1G') === 'title:b1g');
+  check('Bare level is not a lesson number', lessonIdentity(undefined, 'B1') === 'title:b1');
+  check(
+    'Identity source prefers the resolved occurrence, ignores date-derived labels',
+    missedIdentityForRequest(
+      { found: false },
+      { missedLessonNumber: 0, missedLessonTitle: '2026-10-06', missedLessonFromDate: true }
+    ) === null
+  );
+  check(
+    'Resolved occurrence provides number and title',
+    missedIdentityForRequest(
+      { found: true, lessonNumber: 4, lessonTitle: 'Lektion 4' },
+      { missedLessonNumber: 0, missedLessonTitle: 'whatever', missedLessonFromDate: true }
+    ) === 'lesson:4'
+  );
+  // Acceptance: B1 group missing Lektion 4 → identity lesson:4, never B1.
+  const b1Missed = resolveMissedLesson(
+    { missedDate: '2026-10-06', missedLessonTitle: '', level: 'B1.1' },
+    [{ date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'B1G', level: 'B1', teacherName: 'T', lessonTitle: 'Lektion 4', lessonNumber: 4 }],
+    ['B1G']
+  );
+  check(
+    'B1 occurrence yields Lektion 4 (never B1)',
+    b1Missed.found === true &&
+      b1Missed.lessonTitle === 'Lektion 4' &&
+      b1Missed.lessonNumber === 4 &&
+      missedIdentityForRequest(b1Missed, { missedLessonNumber: 0, missedLessonTitle: '', missedLessonFromDate: false }) === 'lesson:4'
+  );
 
   // -- Lesson-identity gate shared by both pools -----------------------------------------
   const gateItems = [

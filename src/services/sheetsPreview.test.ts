@@ -3,7 +3,7 @@
  * Locks physical source-row identity through preview mapping: filtering or
  * normalization must never renumber records (the row-224 vs rows-2/3/4 class).
  */
-import { mapSheetRowsToPreview } from './sheetsPreview.ts';
+import { mapSheetRowsToPreview, previewRowToRequest } from './sheetsPreview.ts';
 
 export interface SheetsPreviewTestSummary {
   passed: number;
@@ -40,6 +40,66 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
   check(
     'Physical row numbers survive preview (224, 225 — never renumbered)',
     far.rows.map((r) => r.rowNumber).join(',') === '224,225' && far.totalRead === 2 && far.newCount === 2
+  );
+
+  // A date column without a lesson column flags the label as date-derived
+  // (a date is not a lesson) while keeping the real missed date.
+  const dateless = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'X', 'Date du cours manqué', 'Phone'], isTreated: false },
+      { rowNumber: 60, values: ['2026-10-01', 'Dounia', '0555', 'B1.1', '', '2026-10-06', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Date-derived lesson labels are flagged, never lesson content',
+    dateless.rows[0]?.lessonFromDate === true &&
+      dateless.rows[0]?.missedDate === '2026-10-06' &&
+      previewRowToRequest(dateless.rows[0], {
+        sessionId: 'sess-x',
+        sessionShortCode: 'SEPT-26',
+        performedBy: 'test',
+        tabLabel: 'tab',
+      }).missedLessonFromDate === true
+  );
+  const withLesson = mapSheetRowsToPreview(
+    [
+      header,
+      { rowNumber: 61, values: ['2026-10-01', 'Elias', '0555', 'A1.1', '', 'Lektion 4', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Real lesson columns are not flagged as date-derived',
+    withLesson.rows[0]?.lessonFromDate !== true &&
+      withLesson.rows[0]?.missedLesson === 'Lektion 4'
+  );
+
+  // Entity separation: name/group/level/lesson land in their own fields.
+  const mapped = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'Groupe', 'Leçon manquée', 'Email'], isTreated: false },
+      { rowNumber: 70, values: ['2026-10-01', 'Farid', '0555', 'A1.1', 'A1G', 'Lektion 4', 'f@x.com'], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  const built = previewRowToRequest(mapped.rows[0], {
+    sessionId: 'sess-x',
+    sessionShortCode: 'SEPT-26',
+    performedBy: 'test',
+    tabLabel: 'tab',
+  });
+  check(
+    'Group, level, lesson, and contact map to distinct fields (no cross-wiring)',
+    built.studentName === 'Farid' &&
+      built.regularGroupId === 'A1G' &&
+      built.submittedGroup === 'A1G' &&
+      built.level === 'A1.1' &&
+      built.missedLessonTitle === 'Lektion 4' &&
+      built.studentPhone === '0555' &&
+      built.studentEmail === 'f@x.com' &&
+      built.missedLessonFromDate !== true &&
+      built.sourceRowNumber === 70
   );
 
   // Treated source rows keep identity and EXISTING category (still imported).

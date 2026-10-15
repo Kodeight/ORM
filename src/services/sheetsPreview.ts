@@ -26,6 +26,8 @@ export interface SheetApiRow {
 export type PreviewRow = ImportPreviewRow & {
   horodateur?: string;
   importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED';
+  /** True when no lesson column existed and the label derives from the date. */
+  lessonFromDate?: boolean;
 };
 
 export interface PreviewReport {
@@ -237,9 +239,12 @@ export function resolvePreviewRow(
   const level = take('level');
   const dateVal = take('date');
   // A form with a date column but no separate lesson column is fully
-  // header-mapped: the lesson label derives from the mapped date value.
+  // header-mapped: the lesson label derives from the mapped date value. A
+  // date is not a lesson — the flag records the derivation so matching and
+  // display never treat it as lesson content.
   const lessonHeader = headerVal('lesson');
   const lessonVal = lessonHeader !== undefined ? lessonHeader : dateVal || take('lesson');
+  const lessonFromDate = lessonHeader === undefined;
   const phone = take('phone');
   const studentEmail = take('email');
   const submittedGroup = take('group');
@@ -283,6 +288,7 @@ export function resolvePreviewRow(
     studentEmail,
     submittedGroup,
     reason,
+    lessonFromDate,
     rawValues: [...cells],
     usedPositionalFallback,
     headerMap: { ...headerMap },
@@ -357,6 +363,8 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     id: stableId,
     // Original source-row number, preserved for display and stable identity.
     sourceRowNumber: r.rowNumber,
+    // A date-derived label is not lesson content (never matched as a lesson).
+    missedLessonFromDate: r.lessonFromDate === true || undefined,
     schoolSessionId: ctx.sessionId,
     studentId: `stu-imp-${r.rowNumber}`,
     studentName: r.studentName,

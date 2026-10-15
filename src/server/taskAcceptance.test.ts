@@ -20,8 +20,10 @@ import {
   isManualQueueCase,
   matchSubmittedGroup,
   reconcileImport,
+  requestMergeKey,
   treatmentRowClass,
 } from '../services/planningManage.ts';
+import { appendSyncHistory } from './sheetsSync.ts';
 import { evaluateCandidateSlots } from '../services/schedulingEngine.ts';
 import { translations } from '../i18n/translations.ts';
 import type { MakeUpRequest, MakeUpSlot, TimetableSlot } from '../types/index.ts';
@@ -377,6 +379,57 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     rvText.includes('displaySourceNumber(req)') && !/rowIdx \+ 1|rowIndex \+ 1/.test(rvText)
   );
 
+  // Level filter: exactly Tous + A1/A2/B1/B2, prefix-matched downstream.
+  const levelBlock = rvText.slice(rvText.indexOf('aria-label="Filter by level"'), rvText.indexOf('aria-label="Filter by level"') + 1200);
+  check(
+    'Level selector holds exactly the four canonical levels',
+    ['value="A1"', 'value="A2"', 'value="B1"', 'value="B2"'].every((o) => levelBlock.includes(o)) &&
+      !/A1\.1|A2\.1|B1\.1|B2\.1/.test(levelBlock)
+  );
+
+  // Filter bar singularity: one search, one control per dimension, shared pipeline.
+  for (const label of ['Filter by status', 'Filter by level', 'Filter by Google Sheet source status', 'Filter by treatment category']) {
+    const occurrences = rvText.split(`aria-label="${label}"`).length - 1;
+    check(`Single ${label} control`, occurrences === 1, `found ${occurrences}`);
+  }
+  check(
+    'All filters feed one shared dataset pipeline',
+    (rvText.match(/filteredRequests/g) || []).length >= 3
+  );
+
+  // Entity-separation contract: levels/groups never become lesson content.
+  const slotsSrc = fs.readFileSync(path.join(compDir, 'timetable/MakeUpSlotsView.tsx'), 'utf-8');
+  check(
+    'Slot creation requires a real lesson title (no level-derived default)',
+    !slotsSrc.includes('Leçon de rattrapage ${') && slotsSrc.includes('courseTitleRequired')
+  );
+  const dashSrc3 = fs.readFileSync(path.join(compDir, 'dashboard/DashboardView.tsx'), 'utf-8');
+  check(
+    'Dashboard queue never renders raw lesson text as-is',
+    dashSrc3.includes('displayLessonTitle(req.missedLessonTitle, req.missedDate)')
+  );
+
+  // Sync reliability: merge key, bounded history, honest status surface.
+  check(
+    'Same submission merges across changed IDs (no duplicates)',
+    requestMergeKey({ schoolSessionId: 's', submittedAtRaw: '06/10/2026 08:00:00' }) ===
+      requestMergeKey({ schoolSessionId: 's', submittedAtRaw: '  06/10/2026 08:00:00 ' })
+  );
+  check(
+    'Missing Horodateur never fabricates a merge key',
+    requestMergeKey({ schoolSessionId: 's', submittedAtRaw: '' }) === null
+  );
+  const hist = appendSyncHistory(
+    Array.from({ length: 12 }, (_, i) => ({ at: `${i}`, tab: 't', inspected: 1, fresh: 0, refreshed: 0, conflicts: 0, skipped: 0, outcome: 'synced' as const })),
+    { at: 'new', tab: 't', inspected: 1, fresh: 1, refreshed: 0, conflicts: 0, skipped: 0, outcome: 'synced' as const }
+  );
+  check('Sync history stays bounded with newest last', hist.length === 10 && hist[hist.length - 1].at === 'new');
+  const bulkSrc = fs.readFileSync(path.join(compDir, 'requests/BulkTreatmentModal.tsx'), 'utf-8');
+  check(
+    'Bulk options show session facts without the planning parenthetical',
+    !bulkSrc.includes('planningSessions') && bulkSrc.includes('c.groupName')
+  );
+
   // Visual contract (light badge, brand-red queue icon, zero pink).
   const cssText = fs.readFileSync(path.join(process.cwd(), 'src', 'index.css'), 'utf-8');
   check(
@@ -403,6 +456,10 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   // §8 — translation parity for every new string
   const fr: any = (translations.fr as any);
   const en: any = (translations.en as any);
+  check(
+    'Slot title error translated in both locales',
+    typeof fr.slots?.courseTitleRequired === 'string' && typeof en.slots?.courseTitleRequired === 'string'
+  );
   for (const ns of ['treatment', 'bulk', 'sync', 'reset', 'deleteAll', 'history']) {
     for (const key of Object.keys(fr[ns] || {})) {
       check(`${ns}.${key} translated (fr→en)`, typeof en[ns]?.[key] === 'string' && en[ns][key].length > 0);

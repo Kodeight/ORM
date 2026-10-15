@@ -3,6 +3,7 @@ import { X, Loader2, CheckCircle, Copy, Download } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
+import { displayLessonTitle } from '../../services/planningManage';
 
 interface BulkTreatmentModalProps {
   requests: MakeUpRequest[];
@@ -236,8 +237,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                       <td className="px-3 py-2 text-neutral-300">
                         <span className="block font-semibold text-neutral-100">
                           {row.data?.missedLesson?.found
-                            ? `${row.data.missedLesson.lessonTitle || ''}${typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0 ? ` (#${row.data.missedLesson.lessonNumber})` : ''}` || row.request.missedLessonTitle
-                            : row.request.missedLessonTitle}
+                            ? `${row.data.missedLesson.lessonTitle || ''}${typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0 ? ` (#${row.data.missedLesson.lessonNumber})` : ''}` ||
+                              displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate)
+                            : displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate)}
                         </span>
                         <span className="block text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</span>
                       </td>
@@ -268,7 +270,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                               ))}
                               {(row.data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
                                 <option key={`lesson-${c.lessonId}`} value={`lesson:${c.lessonId}`}>
-                                  {c.date} {c.startTime} · {c.groupName} ({t.treatment.planningSessions}){(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
+                                  {c.date} {c.startTime} · {c.groupName} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
                                 </option>
                               ))}
                               {row.data.candidates.filter((c) => c.eligible).length === 0 &&

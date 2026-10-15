@@ -39,6 +39,7 @@ import {
 } from '../../services/dashboardStats';
 import {
   categorizeRequest,
+  displayLessonTitle,
   explainNeedsReview,
   isAwaitingTreatment,
   TREATMENT_CATEGORY_LABELS,
@@ -558,7 +559,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs text-neutral-400 truncate">
-                        {req.missedLessonTitle || d.defaultCourse} · {d.missedOn.replace('{date}', req.missedDate)}
+                        {displayLessonTitle(req.missedLessonTitle, req.missedDate) || d.defaultCourse} · {d.missedOn.replace('{date}', req.missedDate)}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">

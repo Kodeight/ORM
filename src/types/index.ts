@@ -14,6 +14,21 @@ export interface SchoolSession {
   connectionStatus?: 'NOT_CONFIGURED' | 'CONNECTED' | 'CONNECTION_ERROR';
   lastSyncedAt?: string;
   lastSyncResult?: string;
+  /** Bounded per-session sync history (last runs: tab + counts + outcome). */
+  syncHistory?: SessionSyncHistoryEntry[];
+}
+
+/** One automatic/manual sync run record (no student data, counts only). */
+export interface SessionSyncHistoryEntry {
+  at: string;
+  tab: string;
+  inspected: number;
+  fresh: number;
+  refreshed: number;
+  conflicts: number;
+  skipped: number;
+  outcome: 'synced' | 'skipped' | 'failed';
+  errorCode?: string;
 }
 
 export type RequestStatus =
@@ -248,6 +263,11 @@ export interface MakeUpRequest {
    * Set at import from the source row; never renumbered by sync, filters,
    * sorting, or pagination. Displayed as-is in the Requests table. */
   sourceRowNumber?: number;
+
+  /** True when no lesson column existed and the stored lesson label derives
+   * from the date value. A date is not a lesson: matching and displays
+   * must never treat it as lesson content. */
+  missedLessonFromDate?: boolean;
 
   // AI analysis (Gemini) — optional intelligence layer, stored separately
   // from authoritative fields. Never the source of truth.

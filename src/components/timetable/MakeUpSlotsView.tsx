@@ -47,15 +47,25 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     return true;
   });
 
+  const [slotFormError, setSlotFormError] = useState<string | null>(null);
+
   const handleCreateSlot = (e: React.FormEvent) => {
     e.preventDefault();
+    // The lesson title is mandatory and must name the actual lesson — never
+    // a level-derived placeholder (a level is not a lesson).
+    const title = lessonTitle.trim();
+    if (!title) {
+      setSlotFormError(t.slots.courseTitleRequired);
+      return;
+    }
+    setSlotFormError(null);
     const teacher = teachers.find((t) => t.id === teacherId);
 
     const newSlot: MakeUpSlot = {
       id: `slot-${Date.now().toString().slice(-4)}`,
       schoolSessionId: activeSession ? activeSession.id : 'sess-sept-2026',
       lessonId: `les-${level.toLowerCase()}-${Date.now().toString().slice(-2)}`,
-      lessonTitle: lessonTitle || `Leçon de rattrapage ${level}`,
+      lessonTitle: title,
       level,
       teacherId,
       teacherName: teacher ? teacher.fullName : 'Non assigné',
@@ -220,6 +230,11 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
                   placeholder={t.slots.courseTitlePlaceholder}
                   className="w-full p-2 bg-black/60 border border-white/10 text-neutral-100 rounded-lg [color-scheme:dark] placeholder:text-neutral-400"
                 />
+                {slotFormError && (
+                  <p className="text-[11px] font-semibold text-red-200 mt-1" role="alert">
+                    {slotFormError}
+                  </p>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>

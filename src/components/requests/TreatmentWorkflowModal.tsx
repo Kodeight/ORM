@@ -3,6 +3,7 @@ import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'luc
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
+import { displayLessonTitle } from '../../services/planningManage';
 
 interface TreatmentWorkflowModalProps {
   request: MakeUpRequest;
@@ -190,7 +191,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
           <div>
             <h2 className="text-base font-bold text-white">{t.treatment.title}</h2>
             <p className="text-xs text-neutral-400">
-              {request.studentName} · {request.level} · {request.missedLessonTitle}
+              {request.studentName} · {request.level} · {displayLessonTitle(request.missedLessonTitle, request.missedDate) || request.missedDate}
             </p>
           </div>
           <button onClick={onClose} className="p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 cursor-pointer" aria-label={t.common.close}>
@@ -321,6 +322,17 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             {/* Proposed sessions: dedicated slots first, then real Planning lessons */}
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">{t.treatment.proposedSessions}</h3>
+              {data.diagnostics && (
+                <details className="text-[11px] text-neutral-400 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+                  <summary className="cursor-pointer font-semibold text-neutral-300">{t.treatment.diagnosticTitle}</summary>
+                  <div className="mt-1.5 space-y-0.5 font-mono">
+                    <p>{t.treatment.diagnosticGroups} {data.diagnostics.resolvedGroups.join(', ') || '—'} ({data.diagnostics.groupCandidates})</p>
+                    <p>{t.treatment.diagnosticMissed} {data.diagnostics.missedFound ? (data.diagnostics.missedIdentity || '?') : t.treatment.lessonUnresolved}</p>
+                    <p>{t.treatment.diagnosticPlanning} {data.diagnostics.planningEligible}/{data.diagnostics.planningPool} ({t.treatment.diagnosticLessons} {data.diagnostics.timetableLessons})</p>
+                    <p>{t.treatment.diagnosticSlots} {data.diagnostics.slotEligible}/{data.diagnostics.slotPool}</p>
+                  </div>
+                </details>
+              )}
               <p className="text-xs rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
                 <span className="text-neutral-400">{t.treatment.recoverLabel} </span>
                 {data.missedLesson?.found ? (

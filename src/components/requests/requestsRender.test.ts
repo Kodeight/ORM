@@ -10,7 +10,8 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { LanguageProvider } from '../../i18n/LanguageContext.tsx';
-import { RequestsView, displayLessonTitle } from './RequestsView.tsx';
+import { RequestsView } from './RequestsView.tsx';
+import { displayLessonTitle } from '../../services/planningManage.ts';
 import { TreatmentWorkflowModal } from './TreatmentWorkflowModal.tsx';
 import { BulkTreatmentModal } from './BulkTreatmentModal.tsx';
 import { DEFAULT_SCHEDULING_CONFIG } from '../../services/schedulingEngine.ts';

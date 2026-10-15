@@ -22,6 +22,7 @@ import { getAuthHeaders } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
 import { mapSheetRowsToPreview, buildHeaderMap, resolvePreviewRow, previewRowToRequest } from '../../services/sheetsPreview';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
+import { isAwaitingTreatment } from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 interface ImportViewProps {
@@ -457,11 +458,49 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
   };
 
+  // Sync observability: cron configuration + per-session run history so
+  // every automatic run is visible (tab read, rows inspected, outcome).
+  interface SyncStatusSession {
+    id: string;
+    name: string;
+    shortCode: string;
+    spreadsheetConfigured: boolean;
+    worksheetName: string;
+    lastSyncedAt: string | null;
+    lastSyncResult: string | null;
+    history: Array<{
+      at: string; tab: string; inspected: number; fresh: number; refreshed: number;
+      conflicts: number; skipped: number; outcome: string; errorCode?: string;
+    }>;
+  }
+  const [syncStatus, setSyncStatus] = useState<{ cronConfigured: boolean; sessions: SyncStatusSession[] } | null>(null);
+  const [rejectedInfo, setRejectedInfo] = useState<string | null>(null);
+
+  const fetchSyncStatus = async () => {
+    try {
+      const res = await fetch('/api/sheets/sync-status', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setSyncStatus({ cronConfigured: Boolean(data.cronConfigured), sessions: data.sessions || [] });
+      }
+    } catch {
+      /* status panel stays hidden on failure */
+    }
+  };
+
+  useEffect(() => {
+    void fetchSyncStatus();
+  }, []);
+
   // Manual trigger of the server-side automatic sync (same pipeline as cron).
   // The server persists; the parent reloads records into the UI.
   const handleAutoSync = async () => {
     setIsAutoSyncing(true);
     setAutoSyncResult(null);
+    setRejectedInfo(null);
     try {
       const res = await fetch('/api/sheets/sync', {
         method: 'POST',
@@ -480,10 +519,24 @@ export const ImportView: React.FC<ImportViewProps> = ({
       const refreshed = sessions.reduce((n: number, s: any) => n + (s.refreshed || 0), 0);
       const conflicts = sessions.reduce((n: number, s: any) => n + (s.conflicts || 0), 0);
       const failed = sessions.filter((s: any) => s.outcome === 'failed');
+      const tabs = [...new Set(sessions.map((s: any) => s.tab).filter(Boolean))].join(', ');
       setAutoSyncResult(
         `Synchronisation terminée : ${fresh} nouvelle(s), ${refreshed} actualisée(s), ${conflicts} conflit(s)` +
+          (tabs ? ` — onglet(s) : ${tabs}` : '') +
           (failed.length > 0 ? `, ${failed.length} session(s) en échec.` : '.')
       );
+      const samples: string[] = [];
+      for (const s of sessions) {
+        for (const r of s.rejectedSample || []) {
+          samples.push(`ligne ${r.row} : ${(r.errors || []).join(', ')}`);
+          if (samples.length >= 3) break;
+        }
+        if (samples.length >= 3) break;
+      }
+      if (samples.length > 0) {
+        setRejectedInfo(`${t.sync.skippedRows} — ${samples.join(' ; ')}`);
+      }
+      await fetchSyncStatus();
       onSyncCompleted?.();
     } catch (err: any) {
       setAutoSyncResult(`Synchronisation impossible (${err.message || 'réseau'}).`);
@@ -608,14 +661,14 @@ export const ImportView: React.FC<ImportViewProps> = ({
       onAnalyzeComplete?.(data.requests);
       setAiResult(
         failed === 0
-          ? `${ok} demande(s) analysée(s) par IA avec succès.`
-          : `${ok} analysée(s), ${failed} en échec — demandes d’origine conservées.`
+          ? t.imports.aiBatchOk.replace('{ok}', String(ok))
+          : t.imports.aiBatchPartial.replace('{ok}', String(ok)).replace('{failed}', String(failed))
       );
     } catch (err: any) {
       setAiResult(
         err.message === 'UNAUTHORIZED'
-          ? 'Session expirée. Reconnectez-vous pour lancer l’analyse IA.'
-          : `Analyse IA indisponible (${err.message}). Les demandes importées sont conservées.`
+          ? t.imports.aiSessionExpired
+          : t.imports.aiUnavailableKept.replace('{error}', String(err.message || 'réseau'))
       );
     } finally {
       setIsAnalyzing(false);
@@ -819,6 +872,26 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <p className="leading-relaxed text-neutral-500">
                   {t.sync.noDataLoss}
                 </p>
+                {syncStatus && !syncStatus.cronConfigured && (
+                  <p className="text-[11px] leading-relaxed text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                    {t.sync.cronMissing}
+                  </p>
+                )}
+                {(() => {
+                  const hist = (syncStatus?.sessions || []).find((s) => activeSession && s.id === activeSession.id)?.history || [];
+                  if (hist.length === 0) return null;
+                  return (
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-bold text-neutral-300">{t.sync.historyTitle}</p>
+                      {hist.slice(-3).reverse().map((h, i) => (
+                        <p key={i} className="text-[11px] text-neutral-400 font-mono leading-relaxed">
+                          {new Date(h.at).toLocaleString('fr-FR')} · {h.tab || '—'} · {h.inspected} lues, {h.fresh} nouvelles, {h.conflicts} conflit(s)
+                          {h.outcome !== 'synced' && ` · ${h.outcome}${h.errorCode ? ` (${h.errorCode})` : ''}`}
+                        </p>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="pt-2 space-y-2">
@@ -832,7 +905,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   ) : (
                     <FileSpreadsheet className="w-4 h-4" />
                   )}
-                  <span>Inspecter & Valider les lignes</span>
+                  <span>{t.imports.inspectBtn}</span>
                 </button>
                 <button
                   onClick={handleAutoSync}
@@ -848,6 +921,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 </button>
                 {autoSyncResult && (
                   <p className="text-[11px] text-neutral-300 leading-relaxed">{autoSyncResult}</p>
+                )}
+                {rejectedInfo && (
+                  <p className="text-[11px] text-amber-200/90 leading-relaxed">{rejectedInfo}</p>
                 )}
               </div>
 
@@ -1015,24 +1091,32 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 {importReport && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="px-2 py-0.5 rounded bg-white/10 font-semibold text-neutral-300">
-                      Total : {importReport.totalRead}
+                      {t.imports.previewTotal.replace('{count}', String(importReport.totalRead))}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-emerald-500/15 font-semibold text-emerald-200">
-                      Nouveaux : {importReport.newCount}
+                      {t.imports.previewNewRows.replace('{count}', String(importReport.newCount))}
                     </span>
                     {importReport.existingCount > 0 && (
                       <span className="px-2 py-0.5 rounded bg-blue-500/15 font-semibold text-blue-200">
-                        Traités : {importReport.existingCount}
+                        {t.imports.previewExistingRows.replace('{count}', String(importReport.existingCount))}
                       </span>
                     )}
                     {importReport.flaggedExceptions > 0 && (
                       <span className="px-2 py-0.5 rounded bg-red-500/15 font-semibold text-red-200">
-                        Rejetés : {importReport.flaggedExceptions}
+                        {t.imports.previewRejectedRows.replace('{count}', String(importReport.flaggedExceptions))}
                       </span>
                     )}
                   </div>
                 )}
               </div>
+              {importReport && activeSession && (
+                <p className="text-[11px] text-neutral-400 leading-relaxed">
+                  {t.imports.previewDbLine
+                    .replace('{session}', activeSession.name)
+                    .replace('{total}', String(sessionRequests.filter((r) => r.schoolSessionId === activeSession.id).length))
+                    .replace('{untreated}', String(sessionRequests.filter((r) => r.schoolSessionId === activeSession.id && isAwaitingTreatment(r)).length))}
+                </p>
+              )}
 
               {importReport ? (
                 <div className="mt-4 space-y-3">
@@ -1041,12 +1125,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-neutral-400 space-y-1">
                       {importReport.sourceSheetTitle && (
                         <p>
-                          Onglet lu : <span className="font-bold text-white">{importReport.sourceSheetTitle}</span>
+                          {t.imports.readTab} <span className="font-bold text-white">{importReport.sourceSheetTitle}</span>
                         </p>
                       )}
                       {importReport.sourceHeaders.length > 0 && (
                         <p className="leading-relaxed">
-                          En-têtes : <span className="font-mono">{importReport.sourceHeaders.join(' · ')}</span>
+                          {t.imports.readHeaders} <span className="font-mono">{importReport.sourceHeaders.join(' · ')}</span>
                         </p>
                       )}
                     </div>
@@ -1055,13 +1139,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     <table className="w-full text-left text-xs">
                       <thead className="bg-white/5 text-neutral-400 font-bold border-b border-white/10 sticky top-0">
                         <tr>
-                          <th className="p-2.5">Ligne</th>
-                          <th className="p-2.5">Horodateur</th>
-                          <th className="p-2.5">Élève</th>
-                          <th className="p-2.5">Niveau</th>
-                          <th className="p-2.5">Séance ratée</th>
-                          <th className="p-2.5">Statut source</th>
-                          <th className="p-2.5">Action</th>
+                          <th className="p-2.5">{t.imports.colRow}</th>
+                          <th className="p-2.5">{t.imports.colHorodateur}</th>
+                          <th className="p-2.5">{t.imports.colStudent}</th>
+                          <th className="p-2.5">{t.imports.colLevel}</th>
+                          <th className="p-2.5">{t.imports.colLesson}</th>
+                          <th className="p-2.5">{t.imports.colSourceStatus}</th>
+                          <th className="p-2.5">{t.imports.colAction}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/10">
@@ -1073,30 +1157,30 @@ export const ImportView: React.FC<ImportViewProps> = ({
                             </td>
                             <td className="p-2.5 font-bold text-white">{row.studentName}</td>
                             <td className="p-2.5 font-mono">{row.level}</td>
-                            <td className="p-2.5 text-neutral-400 max-w-xs truncate">{row.missedLesson}</td>
+                            <td className="p-2.5 text-neutral-400 max-w-xs line-clamp-2 break-words" title={row.missedLesson}>{row.missedLesson}</td>
                             <td className="p-2.5">
                               {row.isTreated ? (
                                 <span className="inline-flex items-center gap-1 text-purple-200 bg-purple-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                  Traité dans la feuille
+                                  {t.imports.rowTreated}
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-amber-200 bg-amber-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                  À traiter
+                                  {t.imports.rowUntreated}
                                 </span>
                               )}
                             </td>
                             <td className="p-2.5">
                               {row.importCategory === 'NEW' ? (
                                 <span className="inline-flex items-center gap-1 text-emerald-200 bg-emerald-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                  Nouveau
+                                  {t.imports.rowNew}
                                 </span>
                               ) : row.importCategory === 'EXISTING' ? (
                                 <span className="inline-flex items-center gap-1 text-blue-200 bg-blue-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                  Existant
+                                  {t.imports.rowExisting}
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-red-200 bg-red-500/15 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                  Incomplet
+                                  {t.imports.rowIncomplete}
                                 </span>
                               )}
                             </td>
@@ -1109,9 +1193,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
               ) : (
                 <div className="py-16 text-center text-neutral-400 space-y-2">
                   <FileSpreadsheet className="w-10 h-10 text-neutral-300 mx-auto" />
-                  <p className="font-semibold text-neutral-300">Aucun aperçu chargé</p>
+                  <p className="font-semibold text-neutral-300">{t.imports.previewEmpty}</p>
                   <p className="text-xs text-neutral-400 max-w-md mx-auto">
-                    Cliquez sur "Inspecter & Valider les lignes" pour lire la feuille Google Sheets en direct. Les données réelles seront catégorisées sans altérer le tableur d'origine.
+                    {t.imports.previewEmptyHint}
                   </p>
                 </div>
               )}
@@ -1120,8 +1204,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {importReport && (
               <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <span className="text-xs text-neutral-400">
-                  {importReport.rows.filter((r) => r.isValid).length} demandes valides prêtes à être intégrées dans{' '}
-                  {activeSession?.name}
+                  {t.imports.footerValid
+                    .replace('{count}', String(importReport.rows.filter((r) => r.isValid).length))
+                    .replace('{session}', activeSession?.name || '')}
                 </span>
                 <button
                   onClick={handleCommitImport}
@@ -1129,7 +1214,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{hasCommitted ? 'Importé avec succès' : 'Confirmer l’import dans la session'}</span>
+                  <span>{hasCommitted ? t.imports.commitDone : t.imports.commitAction}</span>
                 </button>
               </div>
             )}

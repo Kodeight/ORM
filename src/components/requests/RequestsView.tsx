@@ -23,43 +23,11 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchSubmittedGroup, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
 import { TreatmentClient } from '../../services/treatmentClient';
-
-/**
- * De-duplicates the missed-lesson cell: the date already has its own line,
- * so a title that merely repeats it ("2026-10-06 L4" → "L4", or a bare date
- * → hidden) shows each detail once. Distinct lesson information is always
- * preserved — only the already-displayed date token is stripped.
- */
-export function displayLessonTitle(title: string, missedDate: string): string {
-  const t = (title || '').trim();
-  const d = (missedDate || '').trim();
-  if (!t) return '';
-  if (!d) return t;
-  if (t.toLowerCase() === d.toLowerCase()) return '';
-  const variants = new Set<string>([d.toLowerCase()]);
-  const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (m) {
-    variants.add(`${m[3]}/${m[2]}/${m[1]}`);
-    variants.add(`${m[3]}-${m[2]}-${m[1]}`);
-  }
-  let out = t;
-  for (const v of variants) {
-    const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const next = out
-      .replace(new RegExp(`^${esc}\\s*[-–:·|/]*\\s*`, 'i'), '')
-      .replace(new RegExp(`\\s*[-–:·|/]*\\s*${esc}$`, 'i'), '');
-    if (next !== out) {
-      out = next.trim();
-      break;
-    }
-  }
-  return out;
-}
 
 type DirectStatus = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED';
 
@@ -355,13 +323,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     if (statusFilter !== 'ALL' && req.status !== statusFilter) {
       return false;
     }
-    // Level filter — prefix match: "A1" matches "A1", "A1.1", "A1.2", etc.
-    if (levelFilter !== 'ALL') {
-      const reqLevel = req.level || '';
-      // Exact match first; then prefix match for compound levels like A1.1
-      const matches = reqLevel === levelFilter || reqLevel.startsWith(levelFilter + '.');
-      if (!matches) return false;
-    }
+    // Level filter — canonical base levels cover their sublevels.
+    if (!matchesLevelFilter(req.level, levelFilter)) return false;
     // Source Status filter
     if (sourceStatusFilter !== 'ALL' && req.sourceStatus !== sourceStatusFilter) {
       return false;
@@ -817,7 +780,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         return (
           <div className="min-w-0">
             {lessonTitle && (
-              <div className="text-xs text-neutral-100 truncate" title={req.missedLessonTitle}>{lessonTitle}</div>
+              <div className="text-xs text-neutral-100 line-clamp-2 break-words" title={req.missedLessonTitle}>{lessonTitle}</div>
             )}
             <div className="text-[11px] text-neutral-400 font-mono">{req.missedDate}</div>
           </div>
@@ -894,15 +857,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[44px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.allLevels}</option>
-              <option value="A1">A1 (A1.1 + A1.2)</option>
-              <option value="A1.1">A1.1</option>
-              <option value="A1.2">A1.2</option>
-              <option value="A2">A2 (A2.1 + A2.2)</option>
-              <option value="A2.1">A2.1</option>
-              <option value="A2.2">A2.2</option>
-              <option value="B1">B1 (B1.1 + B1.2)</option>
-              <option value="B1.1">B1.1</option>
-              <option value="B1.2">B1.2</option>
+              <option value="A1">A1</option>
+              <option value="A2">A2</option>
+              <option value="B1">B1</option>
+              <option value="B2">B2</option>
             </select>
           </div>
 
@@ -1301,6 +1259,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   )}
                 </div>
               )}
+              <div className="flex justify-between gap-3">
+                <span className="text-neutral-400 shrink-0">{t.requests.colLesson}</span>
+                <span className="font-semibold text-neutral-100 text-right break-words min-w-0">
+                  {[selectedRequest.missedLessonTitle, selectedRequest.missedDate].filter(Boolean).join(' · ') || '—'}
+                </span>
+              </div>
               {selectedRequest.regularSchedule && (
                 <div className="flex justify-between gap-3">
                   <span className="text-neutral-400">{t.requests.regularSchedule}</span>

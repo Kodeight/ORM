@@ -81,6 +81,18 @@ export interface RecommendResponse {
   planningCandidates?: PlanningCandidateDTO[];
   planningAvailable?: boolean;
   noSessionExplanation?: string[];
+  diagnostics?: {
+    groupCandidates: number;
+    resolvedGroups: string[];
+    missedFound: boolean;
+    missedIdentity: string | null;
+    timetableLessons: number;
+    planningPool: number;
+    planningEligible: number;
+    slotPool: number;
+    slotEligible: number;
+    preferredAfter: string | null;
+  };
   outcome?: { slotId?: string; date?: string; startTime?: string; teacherName?: string; rejected?: boolean };
 }
 
