@@ -4,6 +4,7 @@ import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle } from '../../services/planningManage';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
 interface TreatmentWorkflowModalProps {
   request: MakeUpRequest;
@@ -37,17 +38,16 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   const [aiMsg, setAiMsg] = useState<string | null>(null);
 
   // Single active modal: Escape closes, background stays locked (the
-  // details modal suspends itself while this workflow is open).
+  // details modal suspends itself while this workflow is open). Shared lock
+  // freezes the page behind and restores scroll position on close.
+  useModalScrollLock(true);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
     };
   }, [onClose]);
 
@@ -186,7 +186,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/70" onClick={onClose} />
-      <div className="relative w-full max-w-2xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
+      <div className="odak-modal-scroll relative w-full max-w-2xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
         <div className="flex items-start justify-between pb-3 border-b border-white/10">
           <div>
             <h2 className="text-base font-bold text-white">{t.treatment.title}</h2>

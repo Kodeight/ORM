@@ -122,9 +122,9 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Right Zone: Undo/Redo + Refresh (all) + Session Selector (sm and up) */}
+        {/* Right Zone: Undo/Redo (Requests page only) + Sync + Session Selector */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {(onUndo || onRedo) && (
+          {currentSection === 'requests' && (onUndo || onRedo) && (
             <div className="flex items-center gap-1" role="group" aria-label={t.history.scope}>
               <button
                 onClick={onUndo}
@@ -151,8 +151,8 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={onRefresh}
               disabled={isRefreshing}
               className="p-2 text-neutral-400 hover:text-white hover:bg-white/10 rounded-lg transition disabled:opacity-50 min-h-[36px] min-w-[36px] flex items-center justify-center"
-              title="Actualiser les données du serveur"
-              aria-label="Actualiser"
+              title="Synchroniser depuis Google Sheets"
+              aria-label="Synchroniser depuis Google Sheets"
             >
               <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-red-600' : ''}`} />
             </button>

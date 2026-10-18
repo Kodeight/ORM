@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ArrowRight,
   X,
 } from 'lucide-react';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import {
   ExceptionItem,
   MakeUpRequest,
@@ -37,6 +38,16 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
   const { t } = useLanguage();
   const [filterType, setFilterType] = useState<string>('ALL');
   const [selectedException, setSelectedException] = useState<ExceptionItem | null>(null);
+
+  useModalScrollLock(!!selectedException);
+  useEffect(() => {
+    if (!selectedException) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedException(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedException]);
 
   // Resolution modal state
   const [resolutionNote, setResolutionNote] = useState('');
@@ -273,8 +284,8 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
 
       {/* Resolution Action Modal */}
       {selectedException && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="odak-modal-scroll w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-500" />

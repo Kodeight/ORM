@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { NavSection, Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { MobileNav } from './components/layout/MobileNav';
@@ -26,7 +26,7 @@ import {
   TimetableSlot,
 } from './types';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
-import { ApiClient } from './services/apiClient';
+import { ApiClient, getAuthHeaders } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
 import { isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
@@ -36,10 +36,11 @@ import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
 import { AppState } from './services/storage';
 import { shouldPausePolling } from './services/pollBackoff';
 import { useLanguage } from './i18n/LanguageContext';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 
 export default function App() {
   const { language, t } = useLanguage();
+  const reduceMotion = useReducedMotion();
 
   // Authentication State — Initially unauthenticated until verified by server session
   const [isVerifyingSession, setIsVerifyingSession] = useState(true);
@@ -128,6 +129,33 @@ export default function App() {
     AppState.setTheme(theme);
   }, [theme]);
 
+  // Circular theme reveal from the pressed control (View Transitions API).
+  // Falls back to an instant switch when unsupported or reduced-motion.
+  const applyTheme = useCallback((next: 'dark' | 'light', origin?: { x: number; y: number }) => {
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+    const prefersReduced =
+      typeof window !== 'undefined' && window.matchMedia
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false;
+    if (!doc.startViewTransition || prefersReduced) {
+      setTheme(next);
+      return;
+    }
+    const root = document.documentElement;
+    if (origin) {
+      root.style.setProperty('--theme-reveal-x', `${origin.x}px`);
+      root.style.setProperty('--theme-reveal-y', `${origin.y}px`);
+    }
+    root.classList.add('theme-reveal-active');
+    const transition = doc.startViewTransition(() => {
+      document.documentElement.dataset.theme = next;
+      setTheme(next);
+    });
+    transition.finished.finally(() => root.classList.remove('theme-reveal-active'));
+  }, []);
+
   // Toast Feedback State
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(
     null
@@ -139,14 +167,55 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  // Top-bar synchronise action: invokes the SAME authenticated backend sync
+  // pipeline as the cron and the Imports page (POST /api/sheets/sync), then
+  // reloads persisted data and reports a truthful summary. Never a bare page
+  // refresh and never a success toast on failure. A guard prevents overlapping
+  // runs from rapid clicks.
+  const syncInFlightRef = useRef(false);
   const handleManualRefresh = async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setIsRefreshing(true);
-    const ok = await loadPersistedData();
-    setIsRefreshing(false);
-    showToast(
-      ok ? 'Données synchronisées avec succès.' : 'Échec de la synchronisation. Réessayez.',
-      ok ? 'info' : 'error'
-    );
+    try {
+      const res = await fetch('/api/sheets/sync', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        showToast(`Synchronisation impossible (${data?.error || `HTTP_${res.status}`}).`, 'error');
+        return;
+      }
+      const sessions: any[] = Array.isArray(data.sessions) ? data.sessions : [];
+      const fresh = sessions.reduce((n, s) => n + (s.fresh || 0), 0);
+      const refreshed = sessions.reduce((n, s) => n + (s.refreshed || 0), 0);
+      const conflicts = sessions.reduce((n, s) => n + (s.conflicts || 0), 0);
+      const failed = sessions.filter((s) => s.outcome === 'failed').length;
+      const reloadOk = await loadPersistedData();
+      if (!reloadOk) {
+        showToast('Synchronisation terminée mais le rechargement a échoué. Réessayez.', 'error');
+        return;
+      }
+      if (failed > 0) {
+        showToast(
+          `Synchronisation partielle : ${fresh} nouvelle(s), ${refreshed} actualisée(s), ${failed} session(s) en échec.`,
+          'error'
+        );
+      } else if (fresh === 0 && refreshed === 0 && conflicts === 0) {
+        showToast('Aucune nouvelle demande trouvée.', 'info');
+      } else {
+        const parts = [`${fresh} nouvelle(s)`, `${refreshed} actualisée(s)`];
+        if (conflicts > 0) parts.push(`${conflicts} conflit(s) à vérifier`);
+        showToast(`Synchronisation : ${parts.join(', ')}.`, 'success');
+      }
+    } catch (err: any) {
+      showToast(`Synchronisation impossible (${err?.message || 'réseau'}).`, 'error');
+    } finally {
+      setIsRefreshing(false);
+      syncInFlightRef.current = false;
+    }
   };
 
   // Polling failure backoff: after 3 consecutive load failures the 30s
@@ -898,6 +967,16 @@ export default function App() {
             the fixed navigation. Desktop keeps its own spacing. */}
         <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8'}`}>
           <AnimatePresence>
+            {/* Route-level diagonal reveal: the incoming view sweeps in from
+                the top-left via a slanted clip-path while cross-fading. Views
+                cross-fade (no wait mode), so there is never a blank gap. */}
+            <motion.div
+              key={currentSection}
+              initial={reduceMotion ? false : { clipPath: 'polygon(0 0, 0 0, -40% 100%, 0 100%)', opacity: 0.35 }}
+              animate={{ clipPath: 'polygon(0 0, 100% 0, 100% 100%, 0 100%)', opacity: 1 }}
+              exit={{ opacity: reduceMotion ? 1 : 0, transition: { duration: reduceMotion ? 0 : 0.18 } }}
+              transition={{ duration: reduceMotion ? 0 : 0.42, ease: [0.32, 0.72, 0, 1] }}
+            >
             {currentSection === 'dashboard' && (
               <DashboardView
                 key="dashboard"
@@ -999,6 +1078,7 @@ export default function App() {
                 activeSession={activeSession}
                 onAddSlot={handleAddSlot}
                 onToggleSlotActive={handleToggleSlotActive}
+                requests={requests}
               />
             )}
 
@@ -1060,10 +1140,11 @@ export default function App() {
                 onLoadDevFixture={handleLoadDevFixture}
                 onClearAllData={handleClearAllData}
                 theme={theme}
-                onThemeChange={setTheme}
+                onThemeChange={applyTheme}
                 onProfileUpdated={(u) => setCurrentUser(u)}
               />
             )}
+            </motion.div>
           </AnimatePresence>
         </main>
       </div>

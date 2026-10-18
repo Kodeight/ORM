@@ -9,9 +9,13 @@ import { motion, useReducedMotion } from 'motion/react';
  * Entrance replays only when the component remounts (page navigation via
  * keyed views). Filter toggles and minor state updates do not remount,
  * so animations do not replay. Respects prefers-reduced-motion.
- * Opacity only — no transform offsets, so pages never slide in with a
- * visible gap above the content and no layout jump occurs.
+ * Entrance = opacity + a small, bounded upward settle (12px). The offset is
+ * intentionally tiny so there is never a visible gap above the content and
+ * no layout jump; it composes with the route-level diagonal clip reveal.
  */
+
+/** Max entrance offset in px — small enough to stay gap-free. */
+export const ENTRANCE_OFFSET = 12;
 
 const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
 
@@ -44,10 +48,11 @@ export const PageSection: React.FC<{
   return (
     <motion.div
       variants={{
-        hidden: { opacity: 0 },
+        hidden: { opacity: 0, y: reduce ? 0 : ENTRANCE_OFFSET },
         visible: {
           opacity: 1,
-          transition: { duration: reduce ? 0 : 0.3, ease: EASE },
+          y: 0,
+          transition: { duration: reduce ? 0 : 0.34, ease: EASE },
         },
       }}
       className={className}

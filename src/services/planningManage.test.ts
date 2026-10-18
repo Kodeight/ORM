@@ -547,6 +547,29 @@ export function runPlanningManageTests(): PlanningManageSummary {
     'Multiple normalized hits stay ambiguous',
     matchSubmittedGroup('A', ['A-1', 'A.1']).state === 'ambiguous'
   );
+
+  // §10 — group-name normalization across all levels (case / separators /
+  // spacing). Submitted value is compared, never rewritten.
+  const levelGroups = ['A1B', 'A2-B', 'B1C', 'B2-D'];
+  check(
+    'Uppercase/lowercase resolve to the same group',
+    matchSubmittedGroup('a1b', levelGroups).candidates[0] === 'A1B' &&
+      matchSubmittedGroup('b2-d', levelGroups).candidates[0] === 'B2-D'
+  );
+  check(
+    'Separator variants resolve (A1-B ≡ A1B across levels)',
+    matchSubmittedGroup('A1-B', levelGroups).candidates[0] === 'A1B' &&
+      matchSubmittedGroup('a2 b', levelGroups).candidates[0] === 'A2-B'
+  );
+  check(
+    'Numeric-identifier + spacing variants resolve (A1 - 1 ≡ A1-1, b1 c ≡ B1C)',
+    matchSubmittedGroup('A1 - 1', ['A1-1']).candidates[0] === 'A1-1' &&
+      matchSubmittedGroup('b1 c', levelGroups).candidates[0] === 'B1C'
+  );
+  check(
+    'Distinct groups that normalize alike stay ambiguous (admin review)',
+    matchSubmittedGroup('A1 1', ['A1-1', 'A1.1']).state === 'ambiguous'
+  );
   // --- Session-label stripping: valid names written differently resolve ---
   const septGroups = ['A1G-SEPT26', 'A1B-SEPT26'];
   check(

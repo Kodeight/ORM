@@ -98,7 +98,33 @@ html[data-theme="light"] {
     color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    /* No rubber-band strip: the app shell owns the viewport background, so
+       overscroll must never reveal a differently-coloured page behind it. */
+    overscroll-behavior: none;
   }
+}
+
+/* Light theme paints html as well as body (the shell remaps to white, so the
+   overscroll/standalone background must match — no dark strip on iOS PWA). */
+html[data-theme="light"] {
+  background-color: #f4f4f5;
+}
+
+/* The root always fills the viewport with the shell colour, so any downdrag
+   on mobile shows the same colour as the app — no unexplained bottom strip. */
+#root {
+  background-color: #08080a;
+  min-height: 100%;
+}
+html[data-theme="light"] #root {
+  background-color: #f4f4f5;
+}
+
+/* Modal scroll containment: wheel/touch scrolling stays inside the modal
+   body and never chains to the page behind it. */
+.odak-modal-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Custom scrollbars */
@@ -366,3 +392,24 @@ html[data-theme="light"] .orm-row-today { background-color: rgba(4, 120, 87, 0.1
 html[data-theme="light"] .orm-row-other { background-color: rgba(245, 158, 11, 0.14); }
 html[data-theme="light"] .orm-row-rejected { background-color: rgba(220, 38, 38, 0.10); }
 html[data-theme="light"] .orm-row-review { background-color: rgba(220, 38, 38, 0.10); }
+
+/* Circular theme reveal (View Transitions API). The incoming snapshot expands
+   as a circle from the pressed theme control (--theme-reveal-x/y); the outgoing
+   snapshot stays beneath. Suppressed under reduced-motion. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) { z-index: 1; }
+::view-transition-new(root) { z-index: 2; }
+html.theme-reveal-active::view-transition-new(root) {
+  animation: odak-theme-reveal 0.5s cubic-bezier(0.32, 0.72, 0, 1);
+}
+@keyframes odak-theme-reveal {
+  from { clip-path: circle(0% at var(--theme-reveal-x, 50%) var(--theme-reveal-y, 50%)); }
+  to { clip-path: circle(150% at var(--theme-reveal-x, 50%) var(--theme-reveal-y, 50%)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.theme-reveal-active::view-transition-new(root) { animation: none; }
+}

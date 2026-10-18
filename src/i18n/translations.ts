@@ -537,6 +537,10 @@ export const translations = {
     slots: {
       title: 'Créneaux de Rattrapage Dédiés',
       subtitle: 'Sessions spécifiques ouvertes pour accueillir les élèves ayant manqué une leçon.',
+      assignmentsTitle: 'Rattrapages confirmés',
+      assignmentsEmpty: 'Aucun rattrapage confirmé pour cette session.',
+      assignmentsHost: 'Accueil :',
+      assignmentsMissed: 'Leçon manquée :',
       openSlotBtn: 'Ouvrir un créneau',
       colSlotDate: 'Créneau / Date',
       colCourse: 'Leçon programmée',
@@ -1265,6 +1269,10 @@ export const translations = {
     slots: {
       title: 'Dedicated Make-up Slots',
       subtitle: 'Specific sessions scheduled to accommodate students who missed a lesson.',
+      assignmentsTitle: 'Confirmed make-ups',
+      assignmentsEmpty: 'No confirmed make-ups for this session.',
+      assignmentsHost: 'Host:',
+      assignmentsMissed: 'Missed lesson:',
       openSlotBtn: 'Open a Slot',
       colSlotDate: 'Slot / Date',
       colCourse: 'Scheduled Lesson',

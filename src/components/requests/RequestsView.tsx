@@ -28,6 +28,7 @@ import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
 import { TreatmentClient } from '../../services/treatmentClient';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
 type DirectStatus = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED';
 
@@ -257,11 +258,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       if (e.key === 'Escape') setSelectedRequest(null);
     };
     window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
     };
   }, [selectedRequest?.id]);
 
@@ -279,6 +277,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [bulkOpen, setBulkOpen] = useState(false);
   const [exceptionReason, setExceptionReason] = useState('');
   const [exceptionSent, setExceptionSent] = useState(false);
+
+  // Shared background-scroll lock: active for the details layer only while
+  // no treatment/bulk modal has replaced it (stacked modals stay safe).
+  useModalScrollLock(!!selectedRequest && !treatWorkflow && !bulkOpen);
 
   useEffect(() => {
     setAiError(null);
@@ -1149,7 +1151,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             />
             <div
               ref={detailsRef}
-              className="odak-noscrollbar relative w-full max-w-lg max-h-[90dvh] overflow-y-auto min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-5"
+              className="odak-noscrollbar odak-modal-scroll relative w-full max-w-lg max-h-[90dvh] overflow-y-auto min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-5"
             >
             {/* Drawer Header */}
             <div className="flex items-start justify-between pb-3 border-b border-white/10">

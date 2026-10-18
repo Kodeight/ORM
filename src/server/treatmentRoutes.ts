@@ -142,12 +142,18 @@ export interface ResolvedMissedLesson {
  * honestly with the searched dates preserved.
  */
 export function resolveMissedLesson(
-  req: Pick<MakeUpRequest, 'missedDate' | 'missedLessonTitle' | 'level'>,
+  req: Pick<MakeUpRequest, 'missedDate' | 'missedLessonTitle' | 'level'> & { missedLessonNumber?: number },
   timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
   resolvedGroups: string[]
 ): ResolvedMissedLesson {
   const dates = extractMentionedDates(`${req.missedDate || ''} ${req.missedLessonTitle || ''}`);
   if (dates.length === 0) {
+    // Lesson name without a date: identify the occurrence directly from the
+    // student's original-group Planning records (by lesson identity). A single
+    // occurrence resolves; several distinct occurrences stay ambiguous for the
+    // administrator to review. Never fabricate a date.
+    const byName = resolveLessonOccurrenceByName(req, timetableScoped, resolvedGroups);
+    if (byName) return byName;
     return {
       found: false,
       reason: 'NO_PARSEABLE_DATE',
@@ -178,6 +184,46 @@ export function resolveMissedLesson(
     };
   }
   return { found: false, reason: pool.length > 1 ? 'AMBIGUOUS_DATE' : 'NO_LESSON_ON_DATE', searchedDates: dates };
+}
+
+/**
+ * Lesson-name-without-date resolution (Step 3 fallback). Uses the submitted
+ * lesson name/number and the student's original group to locate the matching
+ * Planning occurrence(s). Returns null when the lesson identity is unusable
+ * (generic or absent) so the caller can report NO_PARSEABLE_DATE. Distinct
+ * occurrences that cannot be ordered stay AMBIGUOUS_LESSON — never fabricated.
+ */
+function resolveLessonOccurrenceByName(
+  req: Pick<MakeUpRequest, 'missedLessonTitle' | 'missedLessonNumber' | 'level'>,
+  timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
+  resolvedGroups: string[]
+): ResolvedMissedLesson | null {
+  const identity = lessonIdentity(req.missedLessonNumber, req.missedLessonTitle || '');
+  if (!identity) return null;
+  const levelScoped = timetableScoped.filter((l) => levelsCompatible(l.level, req.level));
+  const groupScoped = resolvedGroups.length > 0
+    ? levelScoped.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
+    : levelScoped;
+  const pool = groupScoped.length > 0 ? groupScoped : levelScoped;
+  const matches = pool.filter((l) => lessonIdentity(l.lessonNumber, l.lessonTitle || '') === identity);
+  if (matches.length === 0) return null;
+  const distinctDates = Array.from(new Set(matches.map((m) => m.date).filter((d): d is string => Boolean(d))));
+  if (distinctDates.length > 1) {
+    return { found: false, reason: 'AMBIGUOUS_LESSON', searchedDates: distinctDates };
+  }
+  const l = matches.find((m) => m.date) || matches[0];
+  return {
+    found: true,
+    date: l.date,
+    dayName: l.dayName,
+    startTime: l.startTime,
+    endTime: l.endTime,
+    groupName: l.groupName,
+    teacherName: l.teacherName,
+    lessonTitle: l.lessonTitle,
+    lessonNumber: typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined,
+    searchedDates: distinctDates,
+  };
 }
 
 export interface ResolvedSchedule {

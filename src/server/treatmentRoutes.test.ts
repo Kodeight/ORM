@@ -302,6 +302,40 @@ export function runTreatmentTests(): TreatmentTestSummary {
       missedIdentityForRequest(b1Missed, { missedLessonNumber: 0, missedLessonTitle: '', missedLessonFromDate: false }) === 'lesson:4'
   );
 
+  // -- Lesson name without a date resolves against the original group ---------------
+  const nameOnlyTimetable = [
+    { date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'B1G', level: 'B1', teacherName: 'T', lessonTitle: 'Lektion 5', lessonNumber: 5 },
+    { date: '2026-10-13', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'B1G', level: 'B1', teacherName: 'T', lessonTitle: 'Lektion 5', lessonNumber: 5 },
+    { date: '2026-10-07', dayName: 'Mercredi', startTime: '18:00', endTime: '20:00', groupName: 'B1H', level: 'B1', teacherName: 'U', lessonTitle: 'Lektion 5', lessonNumber: 5 },
+  ];
+  const singleName = resolveMissedLesson(
+    { missedDate: '', missedLessonTitle: 'Lektion 4', missedLessonNumber: 4, level: 'B1.1' },
+    [{ date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'B1G', level: 'B1', teacherName: 'T', lessonTitle: 'Lektion 4', lessonNumber: 4 }],
+    ['B1G']
+  );
+  check(
+    'Lesson name without a date resolves to the original-group occurrence',
+    singleName.found === true && singleName.date === '2026-10-06' && singleName.lessonTitle === 'Lektion 4'
+  );
+  const ambiguousName = resolveMissedLesson(
+    { missedDate: '', missedLessonTitle: 'Lektion 5', missedLessonNumber: 5, level: 'B1.1' },
+    nameOnlyTimetable,
+    ['B1G']
+  );
+  check(
+    'Recurring lesson without a date stays ambiguous for review (never fabricated)',
+    ambiguousName.found === false && ambiguousName.reason === 'AMBIGUOUS_LESSON' && (ambiguousName.searchedDates || []).length === 2
+  );
+  const genericName = resolveMissedLesson(
+    { missedDate: '', missedLessonTitle: 'Cours raté', missedLessonNumber: 0, level: 'B1.1' },
+    nameOnlyTimetable,
+    ['B1G']
+  );
+  check(
+    'Generic lesson label without a date reports NO_PARSEABLE_DATE (no fabrication)',
+    genericName.found === false && genericName.reason === 'NO_PARSEABLE_DATE'
+  );
+
   // -- Lesson-identity gate shared by both pools -----------------------------------------
   const gateItems = [
     { key: 'a', lessonTitle: 'Lektion 4', lessonNumber: 4, eligible: true, explanation: '', rejectionReasons: [] as string[] },

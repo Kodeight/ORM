@@ -24,6 +24,7 @@ import { mapSheetRowsToPreview, buildHeaderMap, resolvePreviewRow, previewRowToR
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
 import { isAwaitingTreatment } from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
 interface ImportViewProps {
   activeSession: SchoolSession | undefined;
@@ -495,6 +496,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
     void fetchSyncStatus();
   }, []);
 
+  // Confirm dialogs freeze the page behind them; restore on close.
+  useModalScrollLock(resetOpen || deleteOpen);
+
   // Manual trigger of the server-side automatic sync (same pipeline as cron).
   // The server persists; the parent reloads records into the UI.
   const handleAutoSync = async () => {
@@ -784,19 +788,16 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 )}
               </div>
 
-              <div>
-                <label className="block font-semibold text-neutral-300 mb-1">
-                  Nom de l'onglet (Worksheet)
-                </label>
-                <input
-                  type="text"
-                  value={selectedSheetTab}
-                  onChange={(e) => setSelectedSheetTab(e.target.value)}
-                  placeholder="Form Responses 1"
-                  className="w-full p-2.5 border bg-black/60 border-white/10 text-neutral-100 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
-                />
-                {discoveredTabs.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
+              {/* No free-text worksheet field: the source tab is resolved
+                  from the session's saved configuration or, failing that,
+                  auto-detected from the spreadsheet (first readable tab),
+                  surfaced honestly in the effective-source panel below. */}
+              {discoveredTabs.length > 0 && (
+                <div>
+                  <label className="block font-semibold text-neutral-300 mb-1">
+                    Onglet du tableur
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
                     {discoveredTabs.map((tab) => (
                       <button
                         key={tab}
@@ -813,13 +814,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
                       </button>
                     ))}
                   </div>
-                )}
-                {activeSession?.spreadsheetId && !isLoadingTabs && discoveredTabs.length === 0 && (
-                  <p className="text-[11px] text-neutral-400 mt-1">
-                    Onglets non chargés — vérifiez l’ID du tableur dans la session.
-                  </p>
-                )}
-              </div>
+                </div>
+              )}
+              {activeSession?.spreadsheetId && !isLoadingTabs && discoveredTabs.length === 0 && (
+                <p className="text-[11px] text-neutral-400">
+                  Onglets non chargés — l’import utilisera l’onglet enregistré de la session, sinon le premier onglet lisible.
+                </p>
+              )}
 
               {/* Effective import source: exactly what will be sent */}
               <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-neutral-400 space-y-1.5">
@@ -964,7 +965,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {resetOpen && activeSession && (
               <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
                 <div className="absolute inset-0 bg-black/70" onClick={() => setResetOpen(false)} />
-                <div className="relative w-full max-w-lg bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
+                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
                   <ul className="text-neutral-300 space-y-1 leading-relaxed">
@@ -1013,7 +1014,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {deleteOpen && (
               <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
                 <div className="absolute inset-0 bg-black/70" onClick={() => setDeleteOpen(false)} />
-                <div className="relative w-full max-w-lg bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
+                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.deleteAll.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">
                     {t.deleteAll.explainer.replace('{count}', String(sessionRequests.length))}

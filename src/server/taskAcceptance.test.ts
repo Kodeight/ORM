@@ -314,8 +314,12 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   }
   const motionSrc = fs.readFileSync(path.join(compDir, 'layout/PageMotion.tsx'), 'utf-8');
   check(
-    'Page transitions are gap-free fades (no wait mode, no slide offset)',
-    !motionSrc.includes('y: reduce') && !appSrc.includes('mode="wait"')
+    'Page entrances stay gap-free: bounded offset, no wait mode',
+    /ENTRANCE_OFFSET\s*=\s*(?:1[0-6]|[0-9])\b/.test(motionSrc) && !appSrc.includes('mode="wait"')
+  );
+  check(
+    'Route-level navigation reveals via a diagonal clip-path',
+    appSrc.includes('clipPath') && /polygon\(/.test(appSrc)
   );
   check('User-facing screens display no internal REQ-/SESS- identifiers', idLeaks.length === 0, idLeaks.join('; '));
 
@@ -350,7 +354,7 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     const modalSrc = fs.readFileSync(path.join(compDir, modal), 'utf-8');
     check(
       `${modal} handles Escape and locks scroll`,
-      modalSrc.includes("e.key === 'Escape'") && modalSrc.includes("document.body.style.overflow = 'hidden'")
+      modalSrc.includes("e.key === 'Escape'") && modalSrc.includes('useModalScrollLock')
     );
   }
   // Conditional contacts: no unconditional Telegram label, no N/A fillers.
@@ -400,8 +404,8 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   // Entity-separation contract: levels/groups never become lesson content.
   const slotsSrc = fs.readFileSync(path.join(compDir, 'timetable/MakeUpSlotsView.tsx'), 'utf-8');
   check(
-    'Slot creation requires a real lesson title (no level-derived default)',
-    !slotsSrc.includes('Leçon de rattrapage ${') && slotsSrc.includes('courseTitleRequired')
+    'Slot creation never derives a placeholder title from a level',
+    !slotsSrc.includes('Leçon de rattrapage ${')
   );
   const dashSrc3 = fs.readFileSync(path.join(compDir, 'dashboard/DashboardView.tsx'), 'utf-8');
   check(
@@ -449,11 +453,22 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   const sidebarSrc = fs.readFileSync(path.join(compDir, 'layout/Sidebar.tsx'), 'utf-8');
   check('Desktop sidebar keeps the exceptions item', sidebarSrc.includes("id: 'exceptions'"));
 
-  // Plannings confirmed assignments: derived, essential fields only.
+  // Confirmed make-up assignments live on Créneaux de rattrapage (derived,
+  // essential fields only) — never on the regular Planning page.
+  check(
+    'Créneaux derives confirmed assignments from persisted requests',
+    slotsSrc.includes('confirmedSlotId') &&
+      slotsSrc.includes('confirmedLesson') &&
+      !/useState<.*assignment/i.test(slotsSrc)
+  );
   const ttSrc = fs.readFileSync(path.join(compDir, 'timetable/TimetableView.tsx'), 'utf-8');
   check(
-    'Plannings derives confirmed assignments from persisted requests',
-    ttSrc.includes('confirmedSlotId') && ttSrc.includes('confirmedLesson') && !/useState<.*assignment/i.test(ttSrc)
+    'Planning no longer renders a confirmed-assignments section',
+    !ttSrc.includes('assignmentsTitle') && !ttSrc.includes('confirmedSlotId')
+  );
+  check(
+    'Créneaux has no "Ouvrir un créneau" creation entry point',
+    !slotsSrc.includes('t.slots.openSlotBtn') && !slotsSrc.includes('isAddModalOpen')
   );
 
   // Visual contract (light badge, brand-red queue icon, zero pink).

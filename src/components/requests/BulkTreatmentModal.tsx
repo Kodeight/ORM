@@ -4,6 +4,7 @@ import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle } from '../../services/planningManage';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
 interface BulkTreatmentModalProps {
   requests: MakeUpRequest[];
@@ -54,17 +55,16 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   const [copied, setCopied] = useState(false);
 
   // Single active modal: Escape closes, background stays locked (the
-  // details modal suspends itself while bulk treatment is open).
+  // details modal suspends itself while bulk treatment is open). Shared lock
+  // freezes the page behind and restores scroll position on close.
+  useModalScrollLock(true);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
     };
   }, [onClose]);
 
@@ -191,10 +191,68 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     URL.revokeObjectURL(url);
   };
 
+  // Essential per-student details shared by the desktop table and the mobile
+  // cards — identical data, no clipped columns, no horizontal scrolling.
+  const missedLabel = (row: RowState) => {
+    if (row.data?.missedLesson?.found) {
+      const base =
+        `${row.data.missedLesson.lessonTitle || ''}` +
+        (typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0
+          ? ` (#${row.data.missedLesson.lessonNumber})`
+          : '');
+      return base || displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate);
+    }
+    return displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate);
+  };
+
+  const proposedSelect = (row: RowState) => {
+    if (row.phase === 'failed') return <span className="text-amber-300 text-[11px]">⚠ {row.error}</span>;
+    if (!row.data) return null;
+    return (
+      <select
+        value={row.reject || !row.selected ? '__reject' : rowKey(row.selected)}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === '__reject') setRow(row.request.id, { reject: true, selected: null });
+          else {
+            const [kind, ...rest] = v.split(':');
+            setRow(row.request.id, {
+              reject: false,
+              selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
+            });
+          }
+        }}
+        className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 cursor-pointer"
+      >
+        {row.data.candidates.filter((c) => c.eligible).map((c) => (
+          <option key={`slot-${c.slotId}`} value={`slot:${c.slotId}`}>
+            {c.date} {c.startTime} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
+          </option>
+        ))}
+        {(row.data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
+          <option key={`lesson-${c.lessonId}`} value={`lesson:${c.lessonId}`}>
+            {c.date} {c.startTime} · {c.groupName} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
+          </option>
+        ))}
+        {row.data.candidates.filter((c) => c.eligible).length === 0 &&
+          (row.data.planningCandidates || []).filter((c) => c.eligible).length === 0 && (
+          <option value="__none">{t.treatment.noSession}</option>
+        )}
+        <option value="__reject">{t.treatment.reject}</option>
+      </select>
+    );
+  };
+
+  const statusBadge = (row: RowState) => {
+    if (row.phase === 'failed') return <span className="text-amber-300 text-[11px] font-bold">{t.bulk.needsManual}</span>;
+    if (row.reject || !row.selected) return <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>;
+    return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>;
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/70" onClick={onClose} />
-      <div className="relative w-full max-w-4xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
+      <div className="odak-modal-scroll relative w-full max-w-4xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
         <div className="flex items-start justify-between pb-3 border-b border-white/10">
           <div>
             <h2 className="text-base font-bold text-white">
@@ -215,7 +273,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
         {!analyzing && !finished && (
           <>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            {/* Desktop: unchanged wide table */}
+            <div className="overflow-x-auto rounded-xl border border-white/10 hidden md:block">
               <table className="w-full text-left text-xs min-w-[720px]">
                 <thead className="bg-white/5 text-neutral-400 uppercase text-[10px] tracking-wider">
                   <tr>
@@ -235,66 +294,45 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                       </td>
                       <td className="px-3 py-2 text-neutral-300">{row.request.regularGroupId || '—'}</td>
                       <td className="px-3 py-2 text-neutral-300">
-                        <span className="block font-semibold text-neutral-100">
-                          {row.data?.missedLesson?.found
-                            ? `${row.data.missedLesson.lessonTitle || ''}${typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0 ? ` (#${row.data.missedLesson.lessonNumber})` : ''}` ||
-                              displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate)
-                            : displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate)}
-                        </span>
+                        <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
                         <span className="block text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</span>
                       </td>
-                      <td className="px-3 py-2">
-                        {row.phase === 'failed' ? (
-                          <span className="text-amber-300 text-[11px]">⚠ {row.error}</span>
-                        ) : (
-                          row.data && (
-                            <select
-                              value={row.reject || !row.selected ? '__reject' : rowKey(row.selected)}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                if (v === '__reject') setRow(row.request.id, { reject: true, selected: null });
-                                else {
-                                  const [kind, ...rest] = v.split(':');
-                                  setRow(row.request.id, {
-                                    reject: false,
-                                    selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
-                                  });
-                                }
-                              }}
-                              className="w-full text-xs p-1.5 rounded-lg border border-white/10 bg-black/60 text-neutral-100 cursor-pointer"
-                            >
-                              {row.data.candidates.filter((c) => c.eligible).map((c) => (
-                                <option key={`slot-${c.slotId}`} value={`slot:${c.slotId}`}>
-                                  {c.date} {c.startTime} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
-                                </option>
-                              ))}
-                              {(row.data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
-                                <option key={`lesson-${c.lessonId}`} value={`lesson:${c.lessonId}`}>
-                                  {c.date} {c.startTime} · {c.groupName} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
-                                </option>
-                              ))}
-                              {row.data.candidates.filter((c) => c.eligible).length === 0 &&
-                                (row.data.planningCandidates || []).filter((c) => c.eligible).length === 0 && (
-                                <option value="__none">{t.treatment.noSession}</option>
-                              )}
-                              <option value="__reject">{t.treatment.reject}</option>
-                            </select>
-                          )
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        {row.phase === 'failed' ? (
-                          <span className="text-amber-300 text-[11px] font-bold">{t.bulk.needsManual}</span>
-                        ) : row.reject || !row.selected ? (
-                          <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>
-                        ) : (
-                          <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>
-                        )}
-                      </td>
+                      <td className="px-3 py-2">{proposedSelect(row)}</td>
+                      <td className="px-3 py-2">{statusBadge(row)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile: one card per student (no horizontal scrolling) */}
+            <div className="md:hidden space-y-3">
+              {rows.map((row) => (
+                <div key={row.request.id} className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-white text-sm truncate">{row.request.studentName}</p>
+                      <p className="text-neutral-400 text-[11px] truncate">
+                        {row.request.regularGroupId || '—'} · {row.request.level}
+                        {row.request.studentPhone || row.request.studentEmail
+                          ? ` · ${row.request.studentPhone || row.request.studentEmail}`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="shrink-0">{statusBadge(row)}</div>
+                  </div>
+                  <div className="text-xs">
+                    <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
+                    <p className="text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</p>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">
+                      {t.bulk.colProposed}
+                    </label>
+                    {proposedSelect(row)}
+                  </div>
+                </div>
+              ))}
             </div>
 
             {bulkError && (

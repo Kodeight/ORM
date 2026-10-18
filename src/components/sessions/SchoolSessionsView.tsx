@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Plus,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Check,
 } from 'lucide-react';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getAuthHeaders } from '../../services/apiClient';
@@ -52,12 +53,33 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  // Freeze the page behind whichever modal is open; restore on close.
+  useModalScrollLock(isAddModalOpen);
+  useEffect(() => {
+    if (!isAddModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsAddModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isAddModalOpen]);
+
   // Per-session Google Sheets config modal state
   const [editingSession, setEditingSession] = useState<SchoolSession | null>(null);
   const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
   const [worksheetNameInput, setWorksheetNameInput] = useState('');
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isLoadingTabs, setIsLoadingTabs] = useState(false);
+
+  useModalScrollLock(!!editingSession);
+  useEffect(() => {
+    if (!editingSession) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditingSession(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editingSession]);
   const [discoveredTabs, setDiscoveredTabs] = useState<string[] | null>(null);
   // Worksheet verified against real tab inventory (picked or tested-found).
   // A hand-typed name that was never verified shows a warning, never a block.
@@ -340,8 +362,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
       {/* Add Session Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="odak-modal-scroll w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <h3 className="text-sm font-bold text-white">{t.sessions.modalTitle}</h3>
               <button
@@ -423,8 +445,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
       {/* Per-Session Google Sheets Configuration Modal */}
       {editingSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-[#0B0B0D] rounded-2xl p-6 shadow-2xl border border-white/10 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="odak-modal-scroll w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl p-6 shadow-2xl border border-white/10 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-300" />

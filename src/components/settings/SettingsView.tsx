@@ -19,7 +19,7 @@ interface SettingsViewProps {
   onLoadDevFixture: () => void;
   onClearAllData: () => void;
   theme: 'dark' | 'light';
-  onThemeChange: (theme: 'dark' | 'light') => void;
+  onThemeChange: (theme: 'dark' | 'light', origin?: { x: number; y: number }) => void;
   onProfileUpdated: (user: AuthenticatedUser) => void;
 }
 
@@ -289,7 +289,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               key={mode}
               type="button"
-              onClick={() => onThemeChange(mode)}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onThemeChange(mode, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+              }}
               aria-pressed={theme === mode}
               className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between min-h-[54px] ${
                 theme === mode
