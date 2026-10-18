@@ -45,7 +45,6 @@ export const INITIAL_TEACHERS: Teacher[] = [
   {
     id: 't-weber',
     fullName: 'Herr Lukas Weber',
-    email: 'l.weber@odak-akademie.de',
     levels: ['A1.1', 'A1.2', 'A2.1'],
     defaultZoomLink: 'https://odak.zoom.us/j/8492041234',
     activeSessions: ['sess-sept-2026', 'sess-nov-2026'],
@@ -53,7 +52,6 @@ export const INITIAL_TEACHERS: Teacher[] = [
   {
     id: 't-schmidt',
     fullName: 'Frau Katharina Schmidt',
-    email: 'k.schmidt@odak-akademie.de',
     levels: ['A1.2', 'A2.1', 'A2.2'],
     defaultZoomLink: 'https://odak.zoom.us/j/9348102345',
     activeSessions: ['sess-sept-2026', 'sess-nov-2026'],
@@ -61,7 +59,6 @@ export const INITIAL_TEACHERS: Teacher[] = [
   {
     id: 't-becker',
     fullName: 'Herr Maximilian Becker',
-    email: 'm.becker@odak-akademie.de',
     levels: ['B1.1', 'B1.2', 'B2.1'],
     defaultZoomLink: 'https://odak.zoom.us/j/7123945678',
     activeSessions: ['sess-sept-2026'],
@@ -69,7 +66,6 @@ export const INITIAL_TEACHERS: Teacher[] = [
   {
     id: 't-meyer',
     fullName: 'Frau Sophie Meyer',
-    email: 's.meyer@odak-akademie.de',
     levels: ['A2.1', 'A2.2', 'B1.1'],
     defaultZoomLink: 'https://odak.zoom.us/j/6234019823',
     activeSessions: ['sess-sept-2026', 'sess-nov-2026'],

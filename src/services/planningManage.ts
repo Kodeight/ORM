@@ -726,6 +726,23 @@ export function treatmentRowClass(cat: TreatmentCategory): string {
   }
 }
 
+/**
+ * Splits per-item bulk-status results into confirmed vs failed request ids.
+ * Used to keep only failed rows selected after a partial bulk-status change;
+ * successful rows are the ones the backend actually persisted.
+ */
+export function partitionBulkStatusResults(
+  results: Array<{ requestId: string; ok: boolean }>
+): { okIds: string[]; failedIds: string[] } {
+  const okIds: string[] = [];
+  const failedIds: string[] = [];
+  for (const r of results) {
+    if (r.ok) okIds.push(r.requestId);
+    else failedIds.push(r.requestId);
+  }
+  return { okIds, failedIds };
+}
+
 // ---------------------------------------------------------------------------
 // Treatment categories (single shared interpretation for list, badges,
 // filters, and dashboard — derived from source formatting first)

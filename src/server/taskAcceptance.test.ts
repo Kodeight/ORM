@@ -370,6 +370,56 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     !recommendBody.includes('analyzeRequest(') && !recommendBody.includes('suggestGroupMatch(')
   );
 
+  // §2/§3 — bulk STATUS change: distinct from bulk makeup scheduling, applied
+  // only through the backend, confirmable, and propagated from real responses.
+  check(
+    'Bulk-status endpoint exists and reuses the canonical transition',
+    trSrc.includes("router.post('/bulk-status'") &&
+      trSrc.includes("'MISSING_REQUEST_IDS'") &&
+      trSrc.includes("'INVALID_STATUS'") &&
+      trSrc.includes('computeStatusTransition(')
+  );
+  const bulkStatusBody = trSrc.slice(
+    trSrc.indexOf("router.post('/bulk-status'"),
+    trSrc.indexOf("router.post('/bulk',")
+  );
+  check(
+    'Bulk-status reports per-item results and never schedules sessions',
+    bulkStatusBody.includes('okCount') &&
+      bulkStatusBody.includes('failCount') &&
+      bulkStatusBody.includes('results') &&
+      !bulkStatusBody.includes('validatePlanningConfirm') &&
+      !bulkStatusBody.includes('validateTreatmentConfirm')
+  );
+  const tcSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'services', 'treatmentClient.ts'), 'utf-8');
+  check(
+    'Client exposes setBulkStatus hitting /bulk-status',
+    tcSrc.includes('setBulkStatus') && tcSrc.includes("'/bulk-status'")
+  );
+  check(
+    'Bulk-status selector sits before the bulk-treatment button',
+    rvText.indexOf('t.bulk.bulkStatusApply') > -1 &&
+      rvText.indexOf('t.bulk.bulkStatusApply') < rvText.indexOf('{t.bulk.action}')
+  );
+  check(
+    'Bulk-status never applies silently (explicit confirmation gate)',
+    rvText.includes('setBulkStatusConfirming(true)') && rvText.includes('onClick={() => void applyBulkStatus()}')
+  );
+  check(
+    'Bulk-status propagates only backend-confirmed rows',
+    rvText.includes('onBulkUpdate(res.requests)') && rvText.includes('partitionBulkStatusResults(res.results)')
+  );
+  // §1 — the details modal is portalled to the viewport (never clipped behind
+  // the header) and the primary action follows the request information.
+  check(
+    'Details modal renders through a body portal with scroll lock',
+    rvText.includes('createPortal') && rvText.includes('document.body') && rvText.includes('useModalScrollLock')
+  );
+  check(
+    'Details modal orders the primary action after the request information',
+    rvText.indexOf('{t.treatment.action}') > rvText.indexOf('<StatusControls')
+  );
+
   // Cron contract: daily noon Algiers = 11:00 UTC (Vercel is UTC-only).
   const vercel = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf-8'));
   check(

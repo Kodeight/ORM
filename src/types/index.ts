@@ -70,7 +70,7 @@ export interface Student {
 export interface Teacher {
   id: string;
   fullName: string;
-  email: string;
+  email?: string;
   levels: string[];
   defaultZoomLink?: string;
   activeSessions: string[];

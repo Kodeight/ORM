@@ -23,6 +23,7 @@ import {
   matchSubmittedGroup,
   mergePlanningLessons,
   normalizeGroupName,
+  partitionBulkStatusResults,
   reconcileImport,
   repairFabricatedImportFields,
   replacePlanningLessons,
@@ -348,9 +349,25 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check('Red row never awaits treatment', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'rejected' })) === false);
   check('Ambiguous color never awaits treatment (goes to review)', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'needs_review' })) === false);
 
+  // --- Bulk-status result partition (partial failures keep only failed rows) ---
+  const part = partitionBulkStatusResults([
+    { requestId: 'A', ok: true },
+    { requestId: 'B', ok: false },
+    { requestId: 'C', ok: true },
+    { requestId: 'D', ok: false },
+  ]);
+  check(
+    'Bulk-status partition separates confirmed from failed ids',
+    part.okIds.join(',') === 'A,C' && part.failedIds.join(',') === 'B,D'
+  );
+  check('Bulk-status partition of an all-ok batch has no failures', (() => {
+    const p = partitionBulkStatusResults([{ requestId: 'X', ok: true }]);
+    return p.failedIds.length === 0 && p.okIds.length === 1;
+  })());
+
   // --- Single teacher source: records + Planning names, nothing invented ---
   const recs = [
-    { id: 't-1', fullName: 'Dr. Aymen', email: 'a@odak.dz', levels: ['A1'], activeSessions: ['sess-sept-2026'] },
+    { id: 't-1', fullName: 'Dr. Aymen', levels: ['A1'], activeSessions: ['sess-sept-2026'] },
   ];
   const planRows = [
     slot({ id: 'tt-1', teacherName: 'Dr. Aymen', level: 'A1' }),

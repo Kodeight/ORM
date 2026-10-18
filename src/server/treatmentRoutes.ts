@@ -32,6 +32,7 @@ import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
   MakeUpRequest,
+  MakeUpSlot,
   RequestAIAnalysis,
 } from '../types/index.ts';
 
@@ -1449,6 +1450,102 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     } catch (err: any) {
       console.error('[treatment/status] failed:', err?.message);
       return res.status(500).json({ error: 'TREATMENT_STATUS_FAILED', message: 'Status could not be saved.' });
+    }
+  });
+
+  /**
+   * POST /api/treatment/bulk-status { requestIds: string[], status, date? }
+   * Applies ONE treatment status to many selected requests. Distinct from
+   * /bulk (which schedules makeup sessions): this only changes the canonical
+   * persisted status. Per-request sequential commits so partial successes
+   * persist and failed rows keep their previous state; reuses the exact
+   * single-status transition (idempotent, audited, releases any held seat,
+   * never touches AI interpretation). Duplicate ids in the batch are ignored.
+   */
+  router.post('/bulk-status', requireAuth, treatmentBulkLimit(), async (req, res) => {
+    const { requestIds, status, date } = req.body || {};
+    if (!Array.isArray(requestIds) || requestIds.length === 0) {
+      return res.status(400).json({ error: 'MISSING_REQUEST_IDS', message: 'Non-empty requestIds array required.' });
+    }
+    if (requestIds.length > 100) {
+      return res.status(400).json({ error: 'BULK_TOO_LARGE', message: 'Bulk status is limited to 100 requests per operation.' });
+    }
+    if (status !== 'UNTREATED' && status !== 'PLANNED_TODAY' && status !== 'PLANNED_OTHER' && status !== 'REJECTED') {
+      return res.status(400).json({ error: 'INVALID_STATUS', message: 'Unknown treatment status.' });
+    }
+    if (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
+      return res.status(400).json({ error: 'INVALID_DATE', message: 'Date must be YYYY-MM-DD.' });
+    }
+    if (status === 'PLANNED_OTHER' && !date) {
+      return res.status(400).json({ error: 'MISSING_DATE', message: 'A date is required for another-day scheduling.' });
+    }
+    const performedBy = String((req as any).user?.email || 'coordinateur');
+    const today = getTodayInAlgiers();
+    const results: Array<{ requestId: string; ok: boolean; duplicate?: boolean; error?: string; message?: string }> = [];
+    const updatedRequests: MakeUpRequest[] = [];
+    let latestSlots: MakeUpSlot[] | undefined;
+    const seen = new Set<string>();
+    try {
+      for (const rawId of requestIds) {
+        const requestId = typeof rawId === 'string' ? rawId : '';
+        if (!requestId) {
+          results.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
+          continue;
+        }
+        if (seen.has(requestId)) {
+          results.push({ requestId, ok: true, duplicate: true });
+          continue;
+        }
+        seen.add(requestId);
+        try {
+          const opId = `tbs-${Date.now().toString(36)}-${results.length}`;
+          const data = await getAppDataAsync(opId);
+          const target = data.requests.find((r) => r.id === requestId);
+          if (!target) {
+            results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
+            continue;
+          }
+          const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
+          if (
+            status === 'PLANNED_OTHER' &&
+            session &&
+            ((session.startDate && date < session.startDate) || (session.endDate && date > session.endDate))
+          ) {
+            results.push({ requestId, ok: false, error: 'OUT_OF_SESSION', message: 'Date is outside the school session range.' });
+            continue;
+          }
+          const transition = computeStatusTransition(target, status, date, data.slots, today, `${performedBy} (bulk status)`);
+          if (transition.duplicate || !transition.updated) {
+            results.push({ requestId, ok: true, duplicate: true });
+            continue;
+          }
+          const saved = await saveAppDataAsync(
+            {
+              requests: data.requests.map((r) => (r.id === target.id ? transition.updated! : r)),
+              slots: transition.nextSlots || data.slots,
+            },
+            opId
+          );
+          const persisted = saved.requests.find((r) => r.id === target.id)!;
+          updatedRequests.push(persisted);
+          latestSlots = saved.slots;
+          results.push({ requestId, ok: true });
+        } catch (err: any) {
+          results.push({ requestId, ok: false, error: 'BULK_STATUS_ITEM_FAILED', message: err?.message || 'Status could not be saved.' });
+        }
+      }
+      const okCount = results.filter((r) => r.ok).length;
+      return res.json({
+        success: true,
+        okCount,
+        failCount: results.length - okCount,
+        results,
+        requests: updatedRequests,
+        slots: latestSlots,
+      });
+    } catch (err: any) {
+      console.error('[treatment/bulk-status] failed:', err?.message);
+      return res.status(500).json({ error: 'BULK_STATUS_FAILED', message: 'Bulk status could not be saved.' });
     }
   });
 

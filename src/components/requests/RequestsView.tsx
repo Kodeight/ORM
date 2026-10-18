@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   ClipboardList,
@@ -23,7 +24,7 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
@@ -278,6 +279,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [exceptionReason, setExceptionReason] = useState('');
   const [exceptionSent, setExceptionSent] = useState(false);
 
+  // Bulk STATUS change (distinct from bulk makeup scheduling): an explicit,
+  // confirmable action that only writes the canonical persisted status.
+  const [bulkStatus, setBulkStatus] = useState<DirectStatus>('UNTREATED');
+  const [bulkStatusDate, setBulkStatusDate] = useState(() =>
+    new Date(new Date(`${getTodayInAlgiers()}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
+  );
+  const [bulkStatusConfirming, setBulkStatusConfirming] = useState(false);
+  const [bulkStatusBusy, setBulkStatusBusy] = useState(false);
+  const [bulkStatusMsg, setBulkStatusMsg] = useState<string | null>(null);
+  const [bulkStatusError, setBulkStatusError] = useState<string | null>(null);
+
   // Shared background-scroll lock: active for the details layer only while
   // no treatment/bulk modal has replaced it (stacked modals stay safe).
   useModalScrollLock(!!selectedRequest && !treatWorkflow && !bulkOpen);
@@ -403,6 +415,65 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   };
 
   const isEligible = (req: MakeUpRequest) => eligibleIds.has(req.id);
+
+  // Canonical status labels for the bulk-status selector (same source as the
+  // per-request StatusControls — no alternative spellings, no new categories).
+  const bulkStatusLabels: Record<DirectStatus, string> = {
+    UNTREATED: t.treatment.statusUntreated,
+    PLANNED_TODAY: t.treatment.statusToday,
+    PLANNED_OTHER: t.treatment.statusOther,
+    REJECTED: t.treatment.statusRejected,
+  };
+
+  /**
+   * Bulk status change: explicit, confirmed, applied through the backend.
+   * Only backend-confirmed rows are propagated to parent state (successes
+   * recolor immediately; failed rows keep their previous state and stay
+   * selected). Never schedules a makeup session — that is the separate
+   * "Traiter en masse" workflow.
+   */
+  const applyBulkStatus = async () => {
+    if (bulkStatusBusy || selectedEligible.length === 0) return;
+    if (bulkStatus === 'PLANNED_OTHER' && !/^\d{4}-\d{2}-\d{2}$/.test(bulkStatusDate)) {
+      setBulkStatusError(t.bulk.bulkStatusDateRequired);
+      return;
+    }
+    setBulkStatusBusy(true);
+    setBulkStatusError(null);
+    setBulkStatusMsg(null);
+    try {
+      const res = await TreatmentClient.setBulkStatus(
+        selectedEligible,
+        bulkStatus,
+        bulkStatus === 'PLANNED_OTHER' ? bulkStatusDate : undefined
+      );
+      if (res.requests.length > 0) {
+        if (onBulkUpdate) onBulkUpdate(res.requests);
+        else res.requests.forEach(onUpdateRequest);
+      }
+      if (res.failCount === 0) {
+        setBulkStatusMsg(t.bulk.bulkStatusSuccess.replace('{count}', res.okCount.toString()));
+        setSelectedIds(new Set());
+      } else if (res.okCount === 0) {
+        setBulkStatusError(t.bulk.bulkStatusAllFailed);
+      } else {
+        setBulkStatusMsg(
+          t.bulk.bulkStatusPartial
+            .replace('{ok}', res.okCount.toString())
+            .replace('{fail}', res.failCount.toString())
+        );
+        const { failedIds } = partitionBulkStatusResults(res.results);
+        const failed = new Set(failedIds);
+        setSelectedIds((prev) => new Set([...prev].filter((id) => failed.has(id))));
+      }
+    } catch (err: any) {
+      if (err?.message === 'UNAUTHORIZED') setBulkStatusError(t.requests.matchExpired);
+      else setBulkStatusError(err?.serverMessage || t.bulk.bulkStatusFailed);
+    } finally {
+      setBulkStatusBusy(false);
+      setBulkStatusConfirming(false);
+    }
+  };
 
   // All Planning groups in the request's session, ordered by start date,
   // with no level or naming-pattern limitations: group names differ every
@@ -933,13 +1004,104 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           <span className="text-xs text-neutral-400">
             {t.bulk.selectedCount.replace('{count}', selectedEligible.length.toString())}
           </span>
-          <button
-            onClick={() => setBulkOpen(true)}
-            disabled={selectedEligible.length === 0}
-            className="ml-auto px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
-          >
-            {t.bulk.action} ({selectedEligible.length})
-          </button>
+
+          {/* Bulk STATUS change — distinct from "Traiter en masse" (which
+              schedules makeup sessions). Selector sits immediately before the
+              bulk-treatment button; the action is explicit, never on change. */}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <label htmlFor="bulk-status" className="text-[11px] font-medium text-neutral-400">
+              {t.bulk.bulkStatusLabel}
+            </label>
+            <select
+              id="bulk-status"
+              value={bulkStatus}
+              onChange={(e) => {
+                setBulkStatus(e.target.value as DirectStatus);
+                setBulkStatusMsg(null);
+                setBulkStatusError(null);
+              }}
+              disabled={selectedEligible.length === 0}
+              className="text-xs px-2 py-2 rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed min-h-[40px]"
+            >
+              {DIRECT_STATUS_ORDER.map((value) => (
+                <option key={value} value={value}>
+                  {bulkStatusLabels[value]}
+                </option>
+              ))}
+            </select>
+            {bulkStatus === 'PLANNED_OTHER' && (
+              <input
+                type="date"
+                aria-label={t.bulk.bulkStatusOtherDateLabel}
+                value={bulkStatusDate}
+                onChange={(e) => setBulkStatusDate(e.target.value)}
+                disabled={selectedEligible.length === 0}
+                className="text-xs px-2 py-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500 min-h-[40px] disabled:opacity-40"
+              />
+            )}
+            <button
+              onClick={() => setBulkStatusConfirming(true)}
+              disabled={selectedEligible.length === 0 || bulkStatusBusy}
+              className="px-4 py-2 rounded-lg border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-red-200 text-xs font-bold transition cursor-pointer min-h-[40px]"
+            >
+              {bulkStatusBusy ? t.treatment.statusSaving : `${t.bulk.bulkStatusApply} (${selectedEligible.length})`}
+            </button>
+            <button
+              onClick={() => setBulkOpen(true)}
+              disabled={selectedEligible.length === 0}
+              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
+            >
+              {t.bulk.action} ({selectedEligible.length})
+            </button>
+          </div>
+
+          {(bulkStatusMsg || bulkStatusError) && (
+            <p
+              role="status"
+              className={`w-full text-[11px] font-semibold rounded-lg px-2.5 py-1.5 ${
+                bulkStatusError
+                  ? 'text-red-200 bg-red-500/15 border border-red-500/30'
+                  : 'text-emerald-300 bg-emerald-500/10 border border-emerald-500/30'
+              }`}
+            >
+              {bulkStatusError || bulkStatusMsg}
+            </p>
+          )}
+
+          {bulkStatusConfirming && (
+            <div className="w-full rounded-lg border border-white/10 bg-black/40 p-3 space-y-2">
+              <p className="text-xs font-bold text-neutral-100">{t.bulk.bulkStatusConfirmTitle}</p>
+              <p className="text-xs text-neutral-300">
+                {t.bulk.bulkStatusConfirmBody
+                  .replace('{status}', bulkStatusLabels[bulkStatus])
+                  .replace('{count}', selectedEligible.length.toString())}
+              </p>
+              {bulkStatus === 'REJECTED' && (
+                <p className="text-[11px] font-semibold text-amber-200">{t.bulk.bulkStatusRejectWarning}</p>
+              )}
+              {bulkStatus === 'PLANNED_OTHER' && (
+                <p className="text-[11px] text-neutral-400">
+                  {t.bulk.bulkStatusOtherDateLabel} : <span className="font-mono text-neutral-100">{bulkStatusDate}</span>
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => void applyBulkStatus()}
+                  disabled={bulkStatusBusy}
+                  className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
+                >
+                  {bulkStatusBusy ? t.treatment.statusSaving : t.bulk.bulkStatusConfirm}
+                </button>
+                <button
+                  onClick={() => setBulkStatusConfirming(false)}
+                  disabled={bulkStatusBusy}
+                  className="px-3 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold transition cursor-pointer min-h-[40px]"
+                >
+                  {t.bulk.bulkStatusCancel}
+                </button>
+              </div>
+            </div>
+          )}
         </PageSection>
       )}
 
@@ -1138,9 +1300,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             the treatment workflow or bulk modal owns the screen: exactly one
             active modal layer, no stacked backdrops or Escape handlers. On
             close, the details restore with the persisted request data. */}
-        {selectedRequest && !treatWorkflow && !bulkOpen && (
+        {selectedRequest && !treatWorkflow && !bulkOpen && typeof document !== 'undefined' &&
+          createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-6"
             role="dialog"
             aria-modal="true"
             aria-label={selectedRequest.studentName}
@@ -1151,10 +1314,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             />
             <div
               ref={detailsRef}
-              className="odak-noscrollbar odak-modal-scroll relative w-full max-w-lg max-h-[90dvh] overflow-y-auto min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-5"
+              className="relative w-full max-w-lg max-h-[92dvh] sm:max-h-[90dvh] flex flex-col min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl overflow-hidden"
             >
-            {/* Drawer Header */}
-            <div className="flex items-start justify-between pb-3 border-b border-white/10">
+            {/* Drawer Header (fixed; the body scrolls independently below) */}
+            <div className="flex items-start justify-between gap-3 p-5 pb-3 border-b border-white/10 shrink-0">
               <div>
                 <div className="flex items-center gap-2">
                   {getStatusBadge(selectedRequest.status)}
@@ -1184,15 +1347,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </button>
             </div>
 
-            {/* Primary treatment action (Phase 3): real workflow, not a dialog */}
-            {isEligible(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED' ? (
-              <button
-                onClick={() => setTreatWorkflow(selectedRequest)}
-                className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-sm transition cursor-pointer min-h-[44px]"
-              >
-                {t.treatment.action}
-              </button>
-            ) : null}
+            {/* Scrollable body — request information first, primary action last. */}
+            <div className="odak-noscrollbar odak-modal-scroll overflow-y-auto p-5 space-y-5 flex-1">
 
             {/* Context Card — submitted values only, never derived facts */}
             <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
@@ -1402,6 +1558,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               }}
             />
 
+            {/* Primary treatment action — moved BELOW the request information
+                and treatment status so context is established before acting. */}
+            {isEligible(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED' ? (
+              <button
+                onClick={() => setTreatWorkflow(selectedRequest)}
+                className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-sm transition cursor-pointer min-h-[44px]"
+              >
+                {t.treatment.action}
+              </button>
+            ) : null}
+
             {/* Send to manual Exception Queue (explicit action + reason + audit) */}
             {onSendToExceptions && (
               <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
@@ -1496,8 +1663,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 ))}
               </div>
             </div>
+            </div>
           </div>
         </div>
+          ,
+          document.body
         )}
       </PageSection>
       {treatWorkflow && (

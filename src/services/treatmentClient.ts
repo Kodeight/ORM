@@ -122,6 +122,15 @@ export interface BulkResponse {
   requests: MakeUpRequest[];
 }
 
+export interface BulkStatusResponse {
+  success: boolean;
+  okCount: number;
+  failCount: number;
+  results: Array<{ requestId: string; ok: boolean; duplicate?: boolean; error?: string; message?: string }>;
+  requests: MakeUpRequest[];
+  slots: MakeUpSlot[];
+}
+
 export class TreatmentClient {
   static recommend(requestId: string): Promise<RecommendResponse> {
     return postTreatment<RecommendResponse>('/recommend', { requestId });
@@ -147,5 +156,17 @@ export class TreatmentClient {
     date?: string
   ): Promise<{ success: boolean; duplicate: boolean; request: MakeUpRequest; slots: MakeUpSlot[] }> {
     return postTreatment('/status', { requestId, status, date });
+  }
+
+  /**
+   * Applies ONE treatment status to many requests (never schedules makeup
+   * sessions — that is `bulk`). Partial successes are reported and persisted.
+   */
+  static setBulkStatus(
+    requestIds: string[],
+    status: 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED',
+    date?: string
+  ): Promise<BulkStatusResponse> {
+    return postTreatment<BulkStatusResponse>('/bulk-status', { requestIds, status, date });
   }
 }
