@@ -6,12 +6,6 @@
  * re-exports these so both sides share identical behavior.
  */
 
-/** Google's public sample spreadsheet — never a real school source. */
-export const GOOGLE_SAMPLE_SPREADSHEET_ID =
-  '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
-
-/**
- * Extracts a bare spreadsheet ID from raw admin input. Accepts a pasted
 /**
  * Extracts a bare spreadsheet ID from raw admin input. Accepts a pasted
  * full Google Sheets URL (`.../d/<id>/...`), Drive open URLs (`open?id=<id>`),

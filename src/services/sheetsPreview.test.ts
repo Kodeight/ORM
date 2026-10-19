@@ -75,6 +75,83 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
       withLesson.rows[0]?.missedLesson === 'Lektion 4'
   );
 
+  // Source dates are preserved, never truncated or replaced with today.
+  const dateHeader = {
+    rowNumber: 1,
+    values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'Groupe', 'Date du cours manqué', 'Email'],
+    isTreated: false,
+  };
+  const frenchDate = mapSheetRowsToPreview(
+    [
+      dateHeader,
+      { rowNumber: 90, values: ['2026-10-01', 'Ines', '0555', 'A1.1', 'A1G', '6 septembre 2026', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'French month dates are normalized, not truncated',
+    frenchDate.rows[0]?.missedDate === '2026-09-06' &&
+      frenchDate.rows[0]?.missedDateRaw === '6 septembre 2026' &&
+      frenchDate.rows[0]?.missedDates?.join(',') === '2026-09-06'
+  );
+
+  const multiDate = mapSheetRowsToPreview(
+    [
+      dateHeader,
+      {
+        rowNumber: 91,
+        values: ['2026-10-01', 'Yacine', '0555', 'A2.1', 'A2G', '6 septembre 2026, 13 septembre 2026', ''],
+        isTreated: false,
+      },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Multiple requested dates are preserved in source order',
+    multiDate.rows[0]?.missedDates?.join(',') === '2026-09-06,2026-09-13' &&
+      multiDate.rows[0]?.missedDate === '2026-09-06' &&
+      multiDate.rows[0]?.missedDateRaw === '6 septembre 2026, 13 septembre 2026'
+  );
+  const multiBuilt = previewRowToRequest(multiDate.rows[0], {
+    sessionId: 'sess-x',
+    sessionShortCode: 'SEPT-26',
+    performedBy: 'test',
+    tabLabel: 'tab',
+  });
+  check(
+    'Multi-date requests persist every date through the builder',
+    multiBuilt.missedDates?.join(',') === '2026-09-06,2026-09-13' &&
+      multiBuilt.missedDateRaw === '6 septembre 2026, 13 septembre 2026'
+  );
+
+  const unparseable = mapSheetRowsToPreview(
+    [
+      dateHeader,
+      { rowNumber: 92, values: ['2026-10-01', 'Samir', '0555', 'B1.1', 'B1G', 'à confirmer', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Unparseable dates stay verbatim (never replaced with today)',
+    unparseable.rows[0]?.missedDate === 'à confirmer' &&
+      unparseable.rows[0]?.missedDateRaw === 'à confirmer' &&
+      (unparseable.rows[0]?.missedDates || []).length === 0
+  );
+
+  const missingDate = mapSheetRowsToPreview(
+    [
+      { ...dateHeader, values: ['Horodateur', 'Nom', 'Tél', 'Niveau', 'Groupe', 'Leçon manquée', 'Date du cours manqué'] },
+      { rowNumber: 93, values: ['2026-10-01', 'Nadia', '0555', 'A1.1', 'A1G', 'Lektion 8', ''], isTreated: false },
+    ],
+    'SEPT-26'
+  );
+  check(
+    'Empty date cells stay empty (no fabricated date)',
+    missingDate.rows[0]?.missedDate === '' &&
+      missingDate.rows[0]?.missedDateRaw === '' &&
+      (missingDate.rows[0]?.missedDates || []).length === 0
+  );
+
   // Entity separation: name/group/level/lesson land in their own fields.
   const mapped = mapSheetRowsToPreview(
     [

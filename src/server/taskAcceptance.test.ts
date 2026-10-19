@@ -23,7 +23,7 @@ import {
   requestMergeKey,
   treatmentRowClass,
 } from '../services/planningManage.ts';
-import { appendSyncHistory } from './sheetsSync.ts';
+import { appendSyncHistory, mergeSessionRequests } from './sheetsSync.ts';
 import { evaluateCandidateSlots } from '../services/schedulingEngine.ts';
 import { translations } from '../i18n/translations.ts';
 import type { MakeUpRequest, MakeUpSlot, TimetableSlot } from '../types/index.ts';
@@ -419,6 +419,32 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     'Details modal orders the primary action after the request information',
     rvText.indexOf('{t.treatment.action}') > rvText.indexOf('<StatusControls')
   );
+  // §5.2 — the primary action lives in a sticky footer sibling of the scroll
+  // region (not an overlay), respecting the mobile safe area.
+  check(
+    'Details modal keeps the primary action in a sticky safe-area footer',
+    rvText.includes('shrink-0 border-t border-white/10 bg-[#0B0B0D]') &&
+      rvText.includes('env(safe-area-inset-bottom)') &&
+      rvText.indexOf('{t.treatment.action}') > rvText.indexOf('odak-modal-scroll')
+  );
+
+  // §1 — the Créneaux list reads persisted assignments (slot/lesson snapshot),
+  // never a status label alone, so legacy scheduled statuses cannot hide them.
+  const slotsViewSrc = fs.readFileSync(path.join(compDir, 'timetable/MakeUpSlotsView.tsx'), 'utf-8');
+  check(
+    'Créneaux list derives assignments from persisted slot/lesson, not status',
+    slotsViewSrc.includes('r.confirmedSlotId || r.confirmedLesson') &&
+      !slotsViewSrc.includes("r.status === 'APPROVED' || r.status === 'CONFIRMED'")
+  );
+
+  // §3.3/§8 — obsolete Worksheet/Class Data configuration is absent from Imports.
+  const importSrc = fs.readFileSync(path.join(compDir, 'imports/ImportView.tsx'), 'utf-8');
+  check(
+    'Imports page has no worksheet/Class Data configuration UI or messages',
+    !importSrc.includes('Onglet du tableur') &&
+      !importSrc.includes('tabFallbackNote') &&
+      !importSrc.includes('Class Data')
+  );
 
   // Cron contract: daily noon Algiers = 11:00 UTC (Vercel is UTC-only).
   const vercel = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf-8'));
@@ -549,6 +575,29 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   walkTsx(compDir);
   check('No pink remains in any component', pinkHits.length === 0, pinkHits.join('; '));
   check('No pink remains in theme CSS', !/pink/i.test(cssText));
+
+  // § Sync merge — each scoped record appears exactly once and new rows stay
+  const existing = req({ id: 'REQ-ACC-0001' });
+  const absent = req({ id: 'REQ-ACC-0002', submittedAtRaw: '07/10/2026 09:00:00' });
+  const otherSession = req({ id: 'REQ-OTHER-0001', schoolSessionId: 'sess-other' });
+  const fresh = req({ id: 'REQ-ACC-0003', submittedAtRaw: '08/10/2026 10:00:00' });
+  const merged = mergeSessionRequests([existing, absent, otherSession], 'sess-acc', [existing, absent, fresh]);
+  check(
+    'Sync merge keeps each scoped record exactly once and preserves new rows',
+    merged.requests.length === 4 &&
+      merged.collapsedCount === 0 &&
+      merged.requests.filter((r) => r.id === 'REQ-ACC-0002').length === 1 &&
+      merged.requests.filter((r) => r.id === 'REQ-ACC-0003').length === 1 &&
+      merged.requests.filter((r) => r.id === 'REQ-OTHER-0001').length === 1
+  );
+  // Legacy flow: duplicates already in the store flow through reconcileImport
+  // and must collapse to a single record on the next sync.
+  const legacyRec = reconcileImport([existing, existing], [existing], []);
+  const legacyDup = mergeSessionRequests([existing, otherSession], 'sess-acc', legacyRec.nextRequests);
+  check(
+    'Legacy exact sync duplicates collapse on the next run',
+    legacyDup.requests.length === 2 && legacyDup.collapsedCount === 1
+  );
 
   // §8 — translation parity for every new string
   const fr: any = (translations.fr as any);

@@ -1,6 +1,5 @@
 import {
   READONLY_SHEETS_SCOPE,
-  GOOGLE_SAMPLE_SPREADSHEET_ID,
   getSheetsConfigurationState,
   testSheetsConnection,
   toA1SheetTitle,

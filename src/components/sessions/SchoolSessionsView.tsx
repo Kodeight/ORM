@@ -14,7 +14,7 @@ import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getAuthHeaders } from '../../services/apiClient';
-import { normalizeSheetsConfigInput } from '../../services/sheetsFormat';
+import { extractSpreadsheetId } from '../../services/sheetsFormat';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import {
   calculateSessionStatus,
@@ -67,9 +67,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   // Per-session Google Sheets config modal state
   const [editingSession, setEditingSession] = useState<SchoolSession | null>(null);
   const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
-  const [worksheetNameInput, setWorksheetNameInput] = useState('');
   const [isTestingConnection, setIsTestingConnection] = useState(false);
-  const [isLoadingTabs, setIsLoadingTabs] = useState(false);
 
   useModalScrollLock(!!editingSession);
   useEffect(() => {
@@ -80,15 +78,9 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [editingSession]);
-  const [discoveredTabs, setDiscoveredTabs] = useState<string[] | null>(null);
-  // Worksheet verified against real tab inventory (picked or tested-found).
-  // A hand-typed name that was never verified shows a warning, never a block.
-  const [verifiedTab, setVerifiedTab] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
     success: boolean;
     message: string;
-    worksheets?: string[];
-    suggestions?: string[];
   } | null>(null);
 
   const handleCreate = (e: React.FormEvent) => {
@@ -111,7 +103,6 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       status: computedStatus,
       totalStudents: 0,
       totalRequests: 0,
-      worksheetName: '',
       connectionStatus: 'NOT_CONFIGURED',
     };
 
@@ -130,37 +121,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
   const handleOpenSheetsModal = (sess: SchoolSession) => {
     setEditingSession(sess);
     setSpreadsheetIdInput(sess.spreadsheetId || '');
-    setWorksheetNameInput(sess.worksheetName || '');
     setTestResult(null);
-    setDiscoveredTabs(null);
-    setVerifiedTab(null);
-  };
-
-  // Worksheet discovery: real tab inventory from the typed spreadsheet ID.
-  const handleLoadTabs = async () => {
-    const normalizedId = normalizeSheetsConfigInput(spreadsheetIdInput, '').spreadsheetId;
-    if (!normalizedId || isLoadingTabs) return;
-    setIsLoadingTabs(true);
-    try {
-      const res = await fetch('/api/sheets/worksheets', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
-        body: JSON.stringify({ spreadsheetId: normalizedId }),
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data && Array.isArray(data.worksheets)) {
-        setDiscoveredTabs(data.worksheets);
-      } else {
-        setDiscoveredTabs([]);
-        setTestResult({ success: false, message: data?.message || 'Impossible de lister les onglets de ce tableur.' });
-      }
-    } catch {
-      setDiscoveredTabs([]);
-      setTestResult({ success: false, message: 'Erreur réseau lors de la découverte des onglets.' });
-    } finally {
-      setIsLoadingTabs(false);
-    }
   };
 
   const handleTestAndSaveSheets = async (saveAfterTest = false) => {
@@ -168,46 +129,33 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     setIsTestingConnection(true);
     setTestResult(null);
 
-    // Normalize once (pasted URLs → bare IDs, trimmed names) so test, save,
-    // and later imports all resolve the identical configuration.
-    const normalized = normalizeSheetsConfigInput(spreadsheetIdInput, worksheetNameInput);
-    const normalizedId = normalized.spreadsheetId;
-    const normalizedWorksheet = normalized.worksheetName;
+    // Pasted URLs → bare IDs so test, save, and imports resolve the same file.
+    const normalizedId = extractSpreadsheetId(spreadsheetIdInput);
 
     try {
       const res = await fetch('/api/sheets/test-spreadsheet', {
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ spreadsheetId: normalizedId, worksheetName: normalizedWorksheet || undefined }),
+        body: JSON.stringify({ spreadsheetId: normalizedId }),
       });
       const data = await res.json();
       if (data.connected) {
-        if (data.worksheetChecked && data.worksheetFound === true) {
-          setVerifiedTab(data.worksheetChecked);
-        }
-        setTestResult({
-          success: !data.worksheetChecked || data.worksheetFound !== false,
-          message: data.message,
-          worksheets: Array.isArray(data.worksheets) ? data.worksheets : undefined,
-          suggestions: Array.isArray(data.suggestions) ? data.suggestions : undefined,
-        });
+        setTestResult({ success: true, message: data.message });
         if (saveAfterTest) {
-          // Never mark CONNECTED when the configured tab itself is missing.
-          const status = data.worksheetChecked && data.worksheetFound === false ? 'CONNECTION_ERROR' : 'CONNECTED';
-          onUpdateSessionSheets(editingSession.id, normalizedId, normalizedWorksheet, status);
+          onUpdateSessionSheets(editingSession.id, normalizedId, '', 'CONNECTED');
           setEditingSession(null);
         }
       } else {
         setTestResult({ success: false, message: data.message || 'Échec de connexion au tableur.' });
         if (saveAfterTest) {
-          onUpdateSessionSheets(editingSession.id, normalizedId, normalizedWorksheet, 'CONNECTION_ERROR');
+          onUpdateSessionSheets(editingSession.id, normalizedId, '', 'CONNECTION_ERROR');
         }
       }
     } catch (err: any) {
       setTestResult({ success: false, message: err.message || 'Erreur réseau lors du test de connexion.' });
       if (saveAfterTest) {
-        onUpdateSessionSheets(editingSession.id, normalizedId, normalizedWorksheet, 'CONNECTION_ERROR');
+        onUpdateSessionSheets(editingSession.id, normalizedId, '', 'CONNECTION_ERROR');
       }
     } finally {
       setIsTestingConnection(false);
@@ -464,7 +412,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
             <div className="space-y-3 text-xs">
               <p className="text-neutral-400 leading-relaxed">
-                Chaque session scolaire se connecte à son propre Google Spreadsheet ID. Les identifiants du compte de service (Google Service Account) restent partagés en arrière-plan.
+                Chaque session scolaire se connecte à son propre Google Spreadsheet. L'onglet des réponses au formulaire est détecté et lu automatiquement. Les identifiants du compte de service (Google Service Account) restent partagés en arrière-plan.
               </p>
 
               <div>
@@ -475,76 +423,12 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   type="text"
                   value={spreadsheetIdInput}
                   onChange={(e) => setSpreadsheetIdInput(e.target.value)}
-                  placeholder="1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4... ou URL complète Google Sheets"
+                  placeholder="URL ou ID du Google Sheet"
                   className="w-full p-2.5 font-mono bg-black/60 border border-white/10 rounded-lg text-xs text-neutral-100"
                 />
                 <p className="text-[11px] text-neutral-400 mt-1">
                   Extrait de l'URL du Google Sheet entre <code className="bg-white/10 px-1 py-0.5 rounded">/d/</code> et <code className="bg-white/10 px-1 py-0.5 rounded">/edit</code>.
                 </p>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-neutral-300 mb-1">
-                  Nom de la feuille / onglet (Worksheet)
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={worksheetNameInput}
-                    onChange={(e) => {
-                      setWorksheetNameInput(e.target.value);
-                      setVerifiedTab(null);
-                    }}
-                    placeholder="Ex: Form Responses 1 ou Réponses au formulaire 1"
-                    className="flex-1 min-w-0 p-2.5 bg-black/60 border border-white/10 rounded-lg text-xs text-neutral-100"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleLoadTabs}
-                    disabled={isLoadingTabs || !spreadsheetIdInput.trim()}
-                    title="Lister les onglets réels de ce tableur"
-                    className="shrink-0 px-3 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs disabled:opacity-50 cursor-pointer"
-                  >
-                    {isLoadingTabs ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-400" />
-                    ) : (
-                      <span>Onglets</span>
-                    )}
-                  </button>
-                </div>
-                {discoveredTabs !== null && (
-                  <div className="mt-2">
-                    {discoveredTabs.length === 0 ? (
-                      <p className="text-[11px] text-red-300">Aucun onglet trouvé pour cet ID de tableur.</p>
-                    ) : (
-                      <div className="flex flex-wrap gap-1.5">
-                        {discoveredTabs.map((tab) => (
-                          <button
-                            key={tab}
-                            type="button"
-                            onClick={() => {
-                              setWorksheetNameInput(tab);
-                              setVerifiedTab(tab);
-                            }}
-                            title={`Utiliser l’onglet "${tab}"`}
-                            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                              worksheetNameInput.trim() === tab
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-white/5 text-neutral-300 border-white/10 hover:border-emerald-500'
-                            }`}
-                          >
-                            {tab}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {worksheetNameInput.trim() && verifiedTab !== worksheetNameInput.trim() && (
-                  <p className="text-[11px] text-amber-200 bg-amber-500/15 border border-amber-500/30 rounded-lg px-2.5 py-1.5 mt-2">
-                    Onglet non vérifié : chargez les onglets du tableur ou testez la connexion avant d’enregistrer.
-                  </p>
-                )}
               </div>
 
               {testResult && (
@@ -565,23 +449,6 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                       {testResult.success ? 'Connexion réussie' : 'Échec de connexion'}
                     </p>
                     <p className="text-[11px] leading-relaxed">{testResult.message}</p>
-                    {testResult.suggestions && testResult.suggestions.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {testResult.suggestions.map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            onClick={() => {
-                              setWorksheetNameInput(s);
-                              setVerifiedTab(s);
-                            }}
-                            className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[11px] font-semibold hover:bg-amber-500/25 transition cursor-pointer"
-                          >
-                            Utiliser « {s} »
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 </div>
               )}

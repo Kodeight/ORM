@@ -29,7 +29,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient, getAuthHeaders } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
+import { collapseExactDuplicateIds, isAwaitingTreatment, isManualQueueCase, reconcileImport, releaseAutoRejectedImports, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
 import { applyHistorySnapshots, historyEntryStale } from './services/historyUtils';
 import { parseRequestsQuery, pathForSection, sectionFromPath } from './services/routing';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
@@ -303,19 +303,28 @@ export default function App() {
       // One-time audited repair: records stamped with historically hardcoded
       // import defaults (t-weber + default schedule + GRP-*-SOIR) get those
       // fields cleared. Runs once — repaired records no longer match.
-      const repaired = repairFabricatedImportFields(data.requests || []);
+      const collapsed = collapseExactDuplicateIds(data.requests || []);
+      const released = releaseAutoRejectedImports(collapsed.requests);
+      const repaired = repairFabricatedImportFields(released.requests);
       setRequests(repaired.requests);
       setExceptions(data.exceptions || []);
       if (data.schedulingConfig) setSchedulingConfig(data.schedulingConfig);
       loadFailuresRef.current = 0;
       if (pollPaused) setPollPaused(false);
       setDataError(null);
-      if (repaired.repairedCount > 0) {
+      if (repaired.repairedCount > 0 || collapsed.collapsedCount > 0 || released.releasedCount > 0) {
         syncToServer({ requests: repaired.requests });
-        showToast(
-          `${repaired.repairedCount} demande(s) historique(s) nettoyée(s) : valeurs codées en dur effacées, décisions conservées.`,
-          'info'
-        );
+        const parts: string[] = [];
+        if (repaired.repairedCount > 0) {
+          parts.push(`${repaired.repairedCount} demande(s) historique(s) nettoyée(s)`);
+        }
+        if (collapsed.collapsedCount > 0) {
+          parts.push(`${collapsed.collapsedCount} doublon(s) exact(s) supprimé(s)`);
+        }
+        if (released.releasedCount > 0) {
+          parts.push(`${released.releasedCount} rejet(s) automatique(s) annulé(s) → non traitée`);
+        }
+        showToast(`${parts.join(' ; ')} : décisions conservées.`, 'info');
       }
       return true;
     } catch (err: any) {

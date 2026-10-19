@@ -17,6 +17,7 @@ import {
   extractSpreadsheetId,
   fetchSheetRowsWithColors,
   listWorksheets,
+  pickPreferredWorksheet,
   probeSpreadsheet,
   testSheetsConnection,
 } from './googleSheets.ts';
@@ -232,7 +233,6 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
           name: s.name,
           shortCode: s.shortCode,
           spreadsheetConfigured: Boolean((s as { spreadsheetId?: string }).spreadsheetId?.trim()),
-          worksheetName: (s as { worksheetName?: string }).worksheetName || '',
           lastSyncedAt: s.lastSyncedAt || null,
           lastSyncResult: s.lastSyncResult || null,
           history: ((s as { syncHistory?: unknown }).syncHistory as unknown[]) || [],
@@ -308,7 +308,7 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         id: session.id,
         shortCode: session.shortCode,
         spreadsheetId: (session as { spreadsheetId?: string }).spreadsheetId,
-        worksheetName: (session as { worksheetName?: string }).worksheetName,
+        worksheetName: '',
       });
       if (syncResult.outcome === 'failed') {
         return res.status(502).json({
@@ -478,13 +478,12 @@ export async function runSheetsImport(
     throw classified;
   }
 
-  const rawWorksheet = typeof worksheetName === 'string' && worksheetName.trim()
-    ? worksheetName.trim()
-    : (sessionRecord?.worksheetName ? sessionRecord.worksheetName.trim() : '');
+  // Worksheet configuration is gone: legacy stored tab names are ignored so a
+  // "Class Data" dump is never read. An explicit API tab remains accepted.
+  const rawWorksheet = typeof worksheetName === 'string' ? worksheetName.trim() : '';
 
-  // Worksheet name is OPTIONAL: any valid spreadsheet link/ID is accepted.
-  // Empty request → first available tab (reported honestly). A requested tab
-  // that fails to read falls back to the first tab (reported honestly).
+  // Empty request → auto-resolved form responses tab (reported honestly).
+  // A requested tab that fails to read falls back the same way.
   // Only a spreadsheet with zero tabs still fails as MISSING_WORKSHEET.
   let sheetName = rawWorksheet;
   let worksheetFallback = false;
@@ -509,7 +508,9 @@ export async function runSheetsImport(
     if (tabs.length === 0) {
       throw failImport('MISSING_WORKSHEET', 'Aucun onglet lisible dans ce tableur.', 400, requestId, 'validation');
     }
-    sheetName = tabs[0];
+    // No worksheet configuration required: auto-resolve the form responses
+    // tab and never the "Class Data" dump.
+    sheetName = pickPreferredWorksheet(tabs);
     worksheetFallback = true;
   }
 
@@ -555,7 +556,9 @@ export async function runSheetsImport(
     ) {
       try {
         const tabs = await deps.listTabs(sheetId);
-        const fallbackTab = (tabs?.worksheets || []).find((t) => t !== sheetName) || (tabs?.worksheets || [])[0];
+        const fallbackTab = pickPreferredWorksheet(
+          (tabs?.worksheets || []).filter((t) => t !== sheetName)
+        );
         if (fallbackTab) {
           const retry = await deps.fetchRows(sheetId, fallbackTab);
           console.log(

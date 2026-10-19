@@ -64,61 +64,8 @@ export function parseStudentPreferredDate(req: Pick<MakeUpRequest, 'missedDate' 
   return null;
 }
 
-const FRENCH_MONTHS: Record<string, string> = {
-  janvier: '01', jan: '01',
-  fevrier: '02', fev: '02',
-  mars: '03', mar: '03',
-  avril: '04', avr: '04',
-  mai: '05',
-  juin: '06', jun: '06',
-  juillet: '07', jul: '07',
-  aout: '08', aou: '08',
-  septembre: '09', sept: '09', sep: '09',
-  octobre: '10', oct: '10',
-  novembre: '11', nov: '11',
-  decembre: '12', dec: '12',
-};
-
-/** Extracts every calendar date mentioned in free text (ISO, French
- * DD/MM/YYYY, and French month names like "6 octobre 2026" — accents,
- * case, and filler words tolerated). Years default to the current year
- * when omitted. Never throws, never invents: only calendrically valid
- * dates are returned. */
-export function extractMentionedDates(text: string, defaultYear?: number): string[] {
-  const found: string[] = [];
-  const yearFallback = defaultYear || new Date().getFullYear();
-  const push = (iso: string) => {
-    const parts = /^(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(iso);
-    if (!parts || found.includes(iso)) return;
-    // Reject calendrically impossible dates (Feb 31) instead of accepting
-    // the JS rollover into the next month.
-    const d = new Date(Date.UTC(parseInt(parts[1], 10), parseInt(parts[2], 10) - 1, parseInt(parts[3], 10)));
-    if (
-      d.getUTCFullYear() === parseInt(parts[1], 10) &&
-      d.getUTCMonth() === parseInt(parts[2], 10) - 1 &&
-      d.getUTCDate() === parseInt(parts[3], 10)
-    ) {
-      found.push(iso);
-    }
-  };
-  const src = String(text || '');
-  for (const m of src.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g)) push(m[0]);
-  for (const m of src.matchAll(/\b(0[1-9]|[12]\d|3[01])[\/.](0[1-9]|1[0-2])[\/.](20\d{2})\b/g)) {
-    push(`${m[3]}-${m[2]}-${m[1]}`);
-  }
-  const ascii = src
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-  const monthAlt = Object.keys(FRENCH_MONTHS).join('|');
-  const re = new RegExp(`\\b(0?[1-9]|[12]\\d|3[01])\\s*(?:er)?\\s+(${monthAlt})\\b(?:\\s+(20\\d{2}))?`, 'g');
-  for (const m of ascii.matchAll(re)) {
-    const mm = FRENCH_MONTHS[m[2]];
-    const yyyy = m[3] || String(yearFallback);
-    push(`${yyyy}-${mm}-${m[1].padStart(2, '0')}`);
-  }
-  return found;
-}
+import { extractMentionedDates } from '../services/dateText.ts';
+export { extractMentionedDates };
 
 
 
@@ -143,11 +90,19 @@ export interface ResolvedMissedLesson {
  * honestly with the searched dates preserved.
  */
 export function resolveMissedLesson(
-  req: Pick<MakeUpRequest, 'missedDate' | 'missedLessonTitle' | 'level'> & { missedLessonNumber?: number },
+  req: Pick<MakeUpRequest, 'missedDate' | 'missedLessonTitle' | 'level'> & {
+    missedDateRaw?: string;
+    missedDates?: string[];
+    missedLessonNumber?: number;
+  },
   timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
   resolvedGroups: string[]
 ): ResolvedMissedLesson {
-  const dates = extractMentionedDates(`${req.missedDate || ''} ${req.missedLessonTitle || ''}`);
+  // Search every preserved date (raw text + parsed list), not just the first,
+  // so multi-date submissions resolve all requested occurrences.
+  const dates = extractMentionedDates(
+    [req.missedDateRaw || '', req.missedDate || '', (req.missedDates || []).join(' '), req.missedLessonTitle || ''].join(' ')
+  );
   if (dates.length === 0) {
     // Lesson name without a date: identify the occurrence directly from the
     // student's original-group Planning records (by lesson identity). A single
@@ -920,7 +875,7 @@ export function computeStatusTransition(
   performedBy: string
 ): StatusTransition {
   const currentCat =
-    target.status === 'CANCELLED' || target.sourceStatus === 'rejected'
+    target.status === 'CANCELLED'
       ? 'REJECTED'
       : target.sourceStatus === 'planned_today'
         ? 'PLANNED_TODAY'

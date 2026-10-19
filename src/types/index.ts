@@ -245,6 +245,12 @@ export interface MakeUpRequest {
   missedLessonNumber: number;
   missedLessonTitle: string;
   missedDate: string;
+  /** Source date cell verbatim (trimmed); never truncated or fabricated. */
+  missedDateRaw?: string;
+  /** Every parseable date from the source cell, as YYYY-MM-DD (source order). */
+  missedDates?: string[];
+  /** Source lesson cell verbatim (trimmed); '' when no lesson column exists. */
+  missedLessonRaw?: string;
   reason: string;
   submissionDate: string;
   /** Full original Google Forms Horodateur (date + time as submitted). */
@@ -378,7 +384,13 @@ export interface ImportPreviewRow {
   studentName: string;
   level: string;
   missedDate: string;
+  /** Source date cell verbatim (trimmed); never truncated or fabricated. */
+  missedDateRaw?: string;
+  /** Every parseable date from the source cell, as YYYY-MM-DD (source order). */
+  missedDates?: string[];
   missedLesson: string;
+  /** Source lesson cell verbatim (trimmed); '' when no lesson column exists. */
+  missedLessonRaw?: string;
   phone: string;
   schoolSession: string;
   isValid: boolean;

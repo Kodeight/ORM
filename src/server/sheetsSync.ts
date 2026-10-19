@@ -15,8 +15,14 @@ import { fetchSheetRowsWithColors } from './googleSheets.ts';
 import { runSheetsImport } from './sheetsRoutes.ts';
 import { listWorksheets } from './googleSheets.ts';
 import { mapSheetRowsToPreview, previewRowToRequest } from '../services/sheetsPreview.ts';
-import { reconcileImport, repairFabricatedImportFields } from '../services/planningManage.ts';
+import {
+  collapseExactDuplicateIds,
+  reconcileImport,
+  releaseAutoRejectedImports,
+  repairFabricatedImportFields,
+} from '../services/planningManage.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import type { MakeUpRequest } from '../types/index.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsSync.ts is server-only and must never be loaded in browser bundles.');
@@ -112,6 +118,21 @@ async function fetchWithRetry(
 }
 
 /**
+ * Pure merge of one session's reconciliation result into the full store.
+ * `nextRequests` already contains every scoped record exactly once (fresh +
+ * preserved existing); only other sessions are appended. Exact same-ID
+ * copies are collapsed. Exported for regression tests.
+ */
+export function mergeSessionRequests(
+  currentRequests: MakeUpRequest[],
+  sessionId: string,
+  nextRequests: MakeUpRequest[]
+): { requests: MakeUpRequest[]; collapsedCount: number } {
+  const otherRequests = currentRequests.filter((rq) => rq.schoolSessionId !== sessionId);
+  return collapseExactDuplicateIds([...otherRequests, ...nextRequests]);
+}
+
+/**
  * Syncs one configured session. Never throws: failures are reported per
  * session so one broken spreadsheet cannot block the others.
  */
@@ -147,7 +168,9 @@ export async function syncSessionFromSheet(
     const imported = await runSheetsImport(
       {
         spreadsheetId,
-        worksheetName: (session.worksheetName || '').trim(),
+        // Worksheet selection is automatic (form responses tab); any legacy
+        // stored tab name is ignored so a "Class Data" dump is never read.
+        worksheetName: '',
         schoolSessionId: session.id,
       },
       {
@@ -162,7 +185,7 @@ export async function syncSessionFromSheet(
     const report = mapSheetRowsToPreview(imported.rows, session.shortCode);
     const validRows = report.rows.filter((r) => r.isValid);
     const rejectedRows = report.rows.filter((r) => !r.isValid);
-    const tabLabel = imported.worksheetResolved || imported.source.sheetTitle || session.worksheetName || '';
+    const tabLabel = imported.worksheetResolved || imported.source.sheetTitle || '';
 
     // One malformed row must never abort the whole batch: isolate failures.
     const incoming: ReturnType<typeof previewRowToRequest>[] = [];
@@ -187,24 +210,25 @@ export async function syncSessionFromSheet(
     }));
 
     const current = await getAppDataAsync('sheets-sync:base');
-    const scoped = current.requests.filter((rq) => rq.schoolSessionId === session.id);
+    // Historical red-fill auto-rejections are released before reconciling so
+    // the incoming (now untreated) source status matches instead of raising
+    // a spurious source conflict.
+    const released = releaseAutoRejectedImports(current.requests);
+    const currentRequests = released.requests;
+    const scoped = currentRequests.filter((rq) => rq.schoolSessionId === session.id);
     const { nextRequests, nextExceptions, freshCount, conflictCount, refreshedCount } = reconcileImport(
       scoped,
       incoming,
       current.exceptions.filter((e) => e.schoolSessionId === session.id)
     );
 
-    // Merge back without touching other sessions' records.
-    const incomingIds = new Set(incoming.map((r) => r.id));
-    const untouched = current.requests.filter(
-      (rq) => rq.schoolSessionId !== session.id || !incomingIds.has(rq.id)
-    );
-    // nextRequests already contains fresh + updated scoped records.
-    const scopedIds = new Set(scoped.map((r) => r.id));
-    const mergedScoped = nextRequests.filter((rq) => scopedIds.has(rq.id) || incomingIds.has(rq.id));
+    // The previous merge appended scoped records absent from the latest
+    // fetch a SECOND time, so every sync duplicated them and new rows never
+    // surfaced cleanly. `mergeSessionRequests` appends other sessions only.
+    const merged = mergeSessionRequests(currentRequests, session.id, nextRequests);
     const otherExceptions = current.exceptions.filter((e) => e.schoolSessionId !== session.id);
     // Same audited legacy repair as the client load path.
-    const repaired = repairFabricatedImportFields([...untouched, ...mergedScoped]);
+    const repaired = repairFabricatedImportFields(merged.requests);
 
     await saveAppDataAsync(
       { requests: repaired.requests, exceptions: [...otherExceptions, ...nextExceptions] },
@@ -291,7 +315,7 @@ export async function syncAllSessionsFromSheets(): Promise<SheetsSyncSummary> {
         id: s.id,
         shortCode: s.shortCode,
         spreadsheetId: (s as { spreadsheetId?: string }).spreadsheetId,
-        worksheetName: (s as { worksheetName?: string }).worksheetName,
+        worksheetName: '',
       })
     );
   }

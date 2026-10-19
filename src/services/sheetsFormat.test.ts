@@ -9,12 +9,10 @@ import {
   isPlaceholderSpreadsheetId,
   normalizeSheetsConfigInput,
   classifySourceRow,
-  GOOGLE_SAMPLE_SPREADSHEET_ID,
 } from './sheetsFormat.ts';
 import {
   extractSpreadsheetId as serverExtract,
   isPlaceholderSpreadsheetId as serverIsPlaceholder,
-  GOOGLE_SAMPLE_SPREADSHEET_ID as serverSample,
 } from '../server/googleSheets.ts';
 
 export interface SheetsFormatTestSummary {
@@ -92,7 +90,7 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
   );
 
   // Server re-exports behave identically (single source of truth).
-  const samples = [REAL_URL, REAL_ID, 'short', '', GOOGLE_SAMPLE_SPREADSHEET_ID, idWithExample, idWithXxx];
+  const samples = [REAL_URL, REAL_ID, 'short', '', 'your_google_spreadsheet_id', idWithExample, idWithXxx];
   check(
     'Server extract matches client extract on all inputs',
     samples.every((s) => serverExtract(s) === extractSpreadsheetId(s))
@@ -101,8 +99,6 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     'Server placeholder check matches client check on all inputs',
     samples.every((s) => serverIsPlaceholder(s) === isPlaceholderSpreadsheetId(s))
   );
-  check('Sample constant identical on both sides', serverSample === GOOGLE_SAMPLE_SPREADSHEET_ID);
-
   // Source-color classification (business rules, exact).
   const noFill = classifySourceRow([{}, { userEnteredFormat: {} }]);
   check(

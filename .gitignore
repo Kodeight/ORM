@@ -6,6 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+.vercel/
+.vercel
 .admin-store.json
 .app-data.json
 TODO.md

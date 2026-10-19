@@ -157,6 +157,24 @@ export function extractWorksheetTitles(data: unknown): { title: string | null; w
  * Exact match wins (Google tab names are case-sensitive); otherwise returns
  * up to 3 close suggestions so a renamed tab is explainable, not silent.
  */
+/** Tabs that are configuration/data dumps, never the form responses. */
+const NON_FORM_TAB = /^(class\s*data|donn[ée]es|data|config|param[èe]tres|settings|r[ée]f[ée]rentiel|liste)\b/i;
+
+/**
+ * Chooses the worksheet to read when the administrator did not configure one.
+ * Form-response tabs win (any language), then the first non-configuration
+ * tab; "Class Data" and similar dumps are never silently imported.
+ */
+export function pickPreferredWorksheet(worksheets: string[]): string {
+  const tabs = (Array.isArray(worksheets) ? worksheets : []).map((t) => String(t || '').trim()).filter(Boolean);
+  const form = tabs.find((t) =>
+    /r[ée]ponses|reponses|responses|formulaire|form\s*responses|^form\b/i.test(t)
+  );
+  if (form) return form;
+  const candidate = tabs.find((t) => !NON_FORM_TAB.test(t));
+  return candidate || tabs[0] || '';
+}
+
 export function matchWorksheet(
   worksheets: string[],
   configuredName: unknown
@@ -323,11 +341,10 @@ export async function listWorksheets(
 import {
   extractSpreadsheetId,
   isPlaceholderSpreadsheetId,
-  GOOGLE_SAMPLE_SPREADSHEET_ID,
   classifySourceRow,
 } from '../services/sheetsFormat.ts';
 import type { SourceCellFormat } from '../services/sheetsFormat.ts';
-export { extractSpreadsheetId, isPlaceholderSpreadsheetId, GOOGLE_SAMPLE_SPREADSHEET_ID };
+export { extractSpreadsheetId, isPlaceholderSpreadsheetId };
 
 export function assertRealSpreadsheetId(id: unknown): string {
   // Resolve pasted URLs first: a full link is valid input, not a placeholder.

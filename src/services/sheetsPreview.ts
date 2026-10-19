@@ -14,6 +14,7 @@
  */
 import type { ImportPreviewRow, MakeUpRequest } from '../types/index.ts';
 import { normalizeDateToISO } from './dashboardStats.ts';
+import { resolveMissedDateFields } from './dateText.ts';
 
 export interface SheetApiRow {
   rowNumber: number;
@@ -262,15 +263,24 @@ export function resolvePreviewRow(
   // date is not a lesson — the flag records the derivation so matching and
   // display never treat it as lesson content.
   const lessonHeader = headerVal('lesson');
-  const lessonVal = lessonHeader !== undefined ? lessonHeader : dateVal || take('lesson');
-  const lessonFromDate = lessonHeader === undefined;
+  const hasLessonColumn = lessonHeader !== undefined;
+  const lessonVal = hasLessonColumn ? lessonHeader : dateVal || take('lesson');
+  // True whenever the stored label actually comes from the date (no lesson
+  // text), whether the lesson column is missing or merely empty.
+  const lessonFromDate = hasLessonColumn ? !lessonVal && Boolean(dateVal) : Boolean(dateVal);
   const phone = take('phone');
   const studentEmail = take('email');
   const submittedGroup = take('group');
   const reason = take('reason');
 
-  const dateBase = dateVal || lessonVal;
-  const missedDate = dateBase.slice(0, 10) || new Date().toISOString().split('T')[0];
+  // A refusal to fabricate: the raw source text is preserved verbatim and
+  // every parseable date is kept. A real lesson column is never reused as a
+  // date fallback; an unparseable or empty cell stays as-is (never
+  // truncated, never replaced with today's date).
+  const dateBase = dateVal || (lessonFromDate ? lessonVal : '');
+  const dateFields = resolveMissedDateFields(dateBase);
+  const missedDate = dateFields.missedDate;
+  const missedLessonRaw = hasLessonColumn ? lessonHeader : '';
   const missedLesson = lessonVal || dateVal || opts.missedLessonFallback || 'Cours raté';
 
   const isTreated = Boolean(opts.isTreated);
@@ -295,7 +305,10 @@ export function resolvePreviewRow(
     studentName,
     level,
     missedDate,
+    missedDateRaw: dateFields.missedDateRaw,
+    missedDates: dateFields.missedDates,
     missedLesson,
+    missedLessonRaw,
     phone: phone || '—',
     schoolSession: sessionShortCode || 'SEPT-26',
     isValid,
@@ -369,12 +382,12 @@ export interface PreviewRequestContext {
  * traceable audit entry. Callers filter to valid rows first.
  */
 export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): MakeUpRequest {
-  let mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
-  if (r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day') {
-    mappedStatus = 'APPROVED';
-  } else if (r.sourceStatus === 'rejected') {
-    mappedStatus = 'CANCELLED';
-  }
+  // Only an explicit planned source produces a status. A red fill is a
+  // source annotation, never an automatic rejection: it stores as untreated
+  // so the administrator decides.
+  const plannedSource = r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day';
+  const mappedStatus: MakeUpRequest['status'] = plannedSource ? 'APPROVED' : 'READY_FOR_REVIEW';
+  const mappedSourceStatus = r.sourceStatus === 'rejected' ? 'untreated' : r.sourceStatus;
 
   const stableId = `REQ-${ctx.sessionShortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
 
@@ -400,6 +413,9 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     missedLessonNumber: 0,
     missedLessonTitle: r.missedLesson,
     missedDate: r.missedDate,
+    missedDateRaw: r.missedDateRaw || '',
+    missedDates: r.missedDates && r.missedDates.length > 0 ? [...r.missedDates] : undefined,
+    missedLessonRaw: r.missedLessonRaw || '',
     // The form-submitted absence reason passes through verbatim ('' when
     // unmapped, shown as "Motif non indiqué") — never a technical label.
     reason: r.reason || '',
@@ -409,9 +425,9 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     submittedAtRaw: r.horodateur || '',
     status: mappedStatus,
     priority: 'NORMAL',
-    availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
-    zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
-    sourceStatus: r.sourceStatus,
+    availabilityStatus: plannedSource ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
+    zoomStatus: plannedSource ? 'SENT' : 'MISSING',
+    sourceStatus: mappedSourceStatus,
     auditLog: [
       {
         id: 'aud-' + Date.now() + '-' + r.rowNumber,

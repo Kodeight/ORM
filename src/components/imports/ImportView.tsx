@@ -82,7 +82,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const { language, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'SHEETS' | 'CSV'>('SHEETS');
   const [sheetUrl, setSheetUrl] = useState('');
-  const [selectedSheetTab, setSelectedSheetTab] = useState('');
+  // Tab actually read by the server (display only, never configured).
+  const [resolvedTab, setResolvedTab] = useState('');
   const [isSimulatingSync, setIsSimulatingSync] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncErrorCode, setSyncErrorCode] = useState<string | null>(null);
@@ -115,9 +116,6 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const [aiResult, setAiResult] = useState<string | null>(null);
   const [lastImportedIds, setLastImportedIds] = useState<string[]>([]);
 
-  const [discoveredTabs, setDiscoveredTabs] = useState<string[]>([]);
-  const [isLoadingTabs, setIsLoadingTabs] = useState(false);
-  const [tabFallbackNote, setTabFallbackNote] = useState<string | null>(null);
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [autoSyncResult, setAutoSyncResult] = useState<string | null>(null);
 
@@ -260,31 +258,20 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
   };
 
-  const loadDiscoveredTabs = async (spreadsheetId: string) => {
-    if (!spreadsheetId || isLoadingTabs) return;
-    setIsLoadingTabs(true);
+  // Remember the last sheet link entered, per session (global fallback).
+  const sheetStorageKey = activeSession ? `odak.sheetUrl.${activeSession.id}` : 'odak.sheetUrl.last';
+
+  const handleSheetUrlChange = (value: string) => {
+    setSheetUrl(value);
     try {
-      const res = await fetch('/api/sheets/worksheets', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
-        body: JSON.stringify({ spreadsheetId, schoolSessionId: activeSession?.id }),
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data && Array.isArray(data.worksheets)) {
-        setDiscoveredTabs(data.worksheets);
-        // If current selected tab is not in discovered tabs, select the best matching tab
-        if (data.worksheets.length > 0 && !data.worksheets.includes(selectedSheetTab)) {
-          const formTab = data.worksheets.find((w: string) => /r[ée]ponses|responses|form/i.test(w));
-          setSelectedSheetTab(formTab || data.worksheets[0]);
-        }
+      if (value.trim()) {
+        localStorage.setItem(sheetStorageKey, value);
+        localStorage.setItem('odak.sheetUrl.last', value);
       } else {
-        setDiscoveredTabs([]);
+        localStorage.removeItem(sheetStorageKey);
       }
     } catch {
-      setDiscoveredTabs([]);
-    } finally {
-      setIsLoadingTabs(false);
+      /* storage unavailable (private mode): the field still works */
     }
   };
 
@@ -294,50 +281,43 @@ export const ImportView: React.FC<ImportViewProps> = ({
       (s) => setAiReady(s.configured),
       () => setAiReady(false)
     );
-    if (activeSession?.spreadsheetId) {
-      setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
-      loadDiscoveredTabs(activeSession.spreadsheetId);
-    } else {
-      // Never prefill Google's sample spreadsheet: importing it produces a
-      // fake "Example Spreadsheet" connection and doomed imports. The admin
-      // configures the real ID in Sessions scolaires (or pastes a URL below).
-      setSheetUrl('');
-      setDiscoveredTabs([]);
+    let remembered = '';
+    try {
+      remembered =
+        (activeSession ? localStorage.getItem(`odak.sheetUrl.${activeSession.id}`) || '' : '') ||
+        localStorage.getItem('odak.sheetUrl.last') ||
+        '';
+    } catch {
+      remembered = '';
     }
-    if (activeSession?.worksheetName) {
-      setSelectedSheetTab(activeSession.worksheetName);
+    // The last link entered wins; the session's saved spreadsheet is the
+    // fallback. Never prefill a sample spreadsheet.
+    if (remembered.trim()) {
+      setSheetUrl(remembered);
+    } else if (activeSession?.spreadsheetId) {
+      setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
+    } else {
+      setSheetUrl('');
     }
     // Primitive deps: the session object identity changes on every poll,
     // which must not wipe typed input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSession?.id, activeSession?.spreadsheetId, activeSession?.worksheetName]);
+  }, [activeSession?.id, activeSession?.spreadsheetId]);
 
-  // Effective import source: explicit field values win over saved session
-  // config (they express deliberate intent); saved config is the fallback.
-  // Never invented: an empty tab stays empty and the server reports
-  // MISSING_WORKSHEET instead of silently reading a default tab.
+  // Effective import source: the typed/pasted link wins over the saved
+  // session spreadsheet. The worksheet is auto-resolved by the server.
   const urlSpreadsheetId = extractSpreadsheetId(sheetUrl);
   const effectiveSpreadsheetId = urlSpreadsheetId || activeSession?.spreadsheetId || '';
-  const effectiveWorksheet =
-    selectedSheetTab.trim() || activeSession?.worksheetName?.trim() || '';
   const differsFromSaved =
     Boolean(activeSession) &&
-    ((Boolean(urlSpreadsheetId) &&
-      Boolean(activeSession?.spreadsheetId) &&
-      urlSpreadsheetId !== activeSession?.spreadsheetId) ||
-      (Boolean(activeSession?.worksheetName) &&
-        selectedSheetTab.trim() !== activeSession?.worksheetName));
-  const unsavedSessionConfig =
-    Boolean(activeSession) && (!activeSession?.spreadsheetId || !activeSession?.worksheetName);
+    Boolean(urlSpreadsheetId) &&
+    Boolean(activeSession?.spreadsheetId) &&
+    urlSpreadsheetId !== activeSession?.spreadsheetId;
+  const unsavedSessionConfig = Boolean(activeSession) && !activeSession?.spreadsheetId;
 
   const handleSaveToSession = () => {
-    if (!activeSession || !onUpdateSessionSheets || !effectiveSpreadsheetId || !effectiveWorksheet) return;
-    onUpdateSessionSheets(
-      activeSession.id,
-      effectiveSpreadsheetId,
-      effectiveWorksheet,
-      'CONNECTED'
-    );
+    if (!activeSession || !onUpdateSessionSheets || !effectiveSpreadsheetId) return;
+    onUpdateSessionSheets(activeSession.id, effectiveSpreadsheetId, '', 'CONNECTED');
   };
 
   // Safe data validation preview & live fetch per session
@@ -346,6 +326,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     setSyncError(null);
     setSyncErrorCode(null);
     setHasCommitted(false);
+    setResolvedTab('');
 
     const targetSpreadsheetId = effectiveSpreadsheetId;
     if (!targetSpreadsheetId) {
@@ -361,7 +342,6 @@ export const ImportView: React.FC<ImportViewProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           spreadsheetId: targetSpreadsheetId,
-          worksheetName: effectiveWorksheet,
           schoolSessionId: activeSession?.id,
         }),
       });
@@ -382,16 +362,6 @@ export const ImportView: React.FC<ImportViewProps> = ({
       }
 
       const data = await res.json();
-      // Honest tab resolution: the server reports which tab was actually read.
-      if (data.worksheetFallback && data.worksheetResolved) {
-        const asked = data.worksheetRequested ? `« ${data.worksheetRequested} »` : 'aucun onglet précisé';
-        setTabFallbackNote(`Onglet ${asked} introuvable ou non précisé — lecture de « ${data.worksheetResolved} » (premier onglet).`);
-        if (data.worksheetResolved && data.worksheetResolved !== selectedSheetTab) {
-          setSelectedSheetTab(data.worksheetResolved);
-        }
-      } else {
-        setTabFallbackNote(null);
-      }
       const apiRows: Array<{
         rowNumber: number;
         values: string[];
@@ -401,9 +371,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       // Authoritative read receipt: which tab was actually retrieved.
       const sourceTitle: string | null =
         data.source && typeof data.source.sheetTitle === 'string' ? data.source.sheetTitle : null;
-      if (sourceTitle && sourceTitle !== selectedSheetTab) {
-        setSelectedSheetTab(sourceTitle);
-      }
+      setResolvedTab(data.worksheetResolved || sourceTitle || '');
       const headerValues: string[] = apiRows.length > 0 ? [...(apiRows[0].values || [])] : [];
 
       if (apiRows.length === 0) {
@@ -411,7 +379,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         setSyncError(
           sourceTitle
             ? `Le tableur a répondu avec succès mais l’onglet « ${sourceTitle} » est vide.`
-            : 'Le tableur a répondu avec succès mais l\'onglet sélectionné est vide.'
+            : 'Le tableur a répondu avec succès mais l\'onglet des réponses est vide.'
         );
         return;
       }
@@ -421,7 +389,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       const dataRows = apiRows.slice(1);
       if (dataRows.length === 0) {
         setIsSimulatingSync(false);
-        setSyncError('Seule la ligne d\'en-tête a été trouvée. Aucune demande d\'élève présente dans cet onglet.');
+        setSyncError('Seule la ligne d\'en-tête a été trouvée. Aucune demande d\'élève présente dans l\'onglet des réponses.');
         return;
       }
 
@@ -629,7 +597,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       sessionId: activeSession ? activeSession.id : 'sess-sept-2026',
       sessionShortCode: activeSession?.shortCode || 'SESS',
       performedBy: 'Pipeline ODAK',
-      tabLabel: selectedSheetTab,
+      tabLabel: resolvedTab,
     };
     const newRequests: MakeUpRequest[] = validRows.map((r) => previewRowToRequest(r, ctx));
 
@@ -640,7 +608,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
     const logEntry: ImportSummaryLog = {
       timestamp: new Date().toLocaleTimeString(),
-      source: activeTab === 'SHEETS' ? `Google Sheets: ${selectedSheetTab}` : 'Fichier CSV',
+      source: activeTab === 'SHEETS' ? `Google Sheets: ${resolvedTab || 'onglet des réponses'}` : 'Fichier CSV',
       totalRead: importReport.totalRead,
       newCount: importReport.newCount,
       existingCount: importReport.existingCount,
@@ -777,8 +745,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <input
                   type="text"
                   value={sheetUrl}
-                  onChange={(e) => setSheetUrl(e.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  onChange={(e) => handleSheetUrlChange(e.target.value)}
+                  placeholder="URL ou ID du Google Sheet"
                   className="w-full p-2.5 font-mono text-[11px] border bg-black/60 border-white/10 text-neutral-100 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-500"
                 />
                 {activeSession?.spreadsheetId && (
@@ -788,46 +756,18 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 )}
               </div>
 
-              {/* No free-text worksheet field: the source tab is resolved
-                  from the session's saved configuration or, failing that,
-                  auto-detected from the spreadsheet (first readable tab),
-                  surfaced honestly in the effective-source panel below. */}
-              {discoveredTabs.length > 0 && (
-                <div>
-                  <label className="block font-semibold text-neutral-300 mb-1">
-                    Onglet du tableur
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {discoveredTabs.map((tab) => (
-                      <button
-                        key={tab}
-                        type="button"
-                        onClick={() => setSelectedSheetTab(tab)}
-                        title={`Importer depuis l’onglet "${tab}"`}
-                        className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                          selectedSheetTab.trim() === tab
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-white/5 text-neutral-300 border-white/10 hover:border-emerald-500'
-                        }`}
-                      >
-                        {tab}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {activeSession?.spreadsheetId && !isLoadingTabs && discoveredTabs.length === 0 && (
-                <p className="text-[11px] text-neutral-400">
-                  Onglets non chargés — l’import utilisera l’onglet enregistré de la session, sinon le premier onglet lisible.
-                </p>
-              )}
+              {/* Worksheet configuration is gone: the server auto-resolves
+                  the form responses tab and reports what it actually read. */}
 
               {/* Effective import source: exactly what will be sent */}
               <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-neutral-400 space-y-1.5">
                 <p className="leading-relaxed">
-                  Importera depuis l’onglet <span className="font-bold text-white">{effectiveWorksheet || '—'}</span>
+                  L’onglet des réponses au formulaire est détecté automatiquement
+                  {resolvedTab ? (
+                    <> — dernier onglet lu : <span className="font-bold text-white">{resolvedTab}</span></>
+                  ) : null}
                   {effectiveSpreadsheetId ? (
-                    <> du tableur <code className="font-mono text-[10px] bg-white/10 px-1 py-px rounded border border-white/10">{effectiveSpreadsheetId}</code></>
+                    <> · Tableur <code className="font-mono text-[10px] bg-white/10 px-1 py-px rounded border border-white/10">{effectiveSpreadsheetId}</code></>
                   ) : (
                     <span className="font-semibold text-red-200"> — aucun tableur renseigné</span>
                   )}
@@ -847,11 +787,6 @@ export const ImportView: React.FC<ImportViewProps> = ({
                       Enregistrer dans la session
                     </button>
                   </div>
-                )}
-                {tabFallbackNote && (
-                  <p className="text-[11px] text-amber-200 leading-relaxed">
-                    {tabFallbackNote}
-                  </p>
                 )}
                 <p className="leading-relaxed">
                   <span className="font-bold text-neutral-200">{t.sync.autoTitle}</span>

@@ -35,6 +35,17 @@ type DirectStatus = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED'
 
 const DIRECT_STATUS_ORDER: DirectStatus[] = ['UNTREATED', 'PLANNED_TODAY', 'PLANNED_OTHER', 'REJECTED'];
 
+/** Every requested date, in source order; raw text when none is parseable. */
+function formatMissedDates(req: MakeUpRequest): string {
+  const dates =
+    req.missedDates && req.missedDates.length > 0
+      ? req.missedDates
+      : req.missedDate
+        ? [req.missedDate]
+        : [];
+  return dates.join(' · ');
+}
+
 /**
  * Four compact selectable treatment-status indicators (radiogroup). Selection
  * persists through the existing treatment backend immediately (no extra
@@ -355,6 +366,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         req.studentName.toLowerCase().includes(q) ||
         req.studentPhone.toLowerCase().includes(q) ||
         req.missedLessonTitle.toLowerCase().includes(q) ||
+        (req.missedDateRaw || '').toLowerCase().includes(q) ||
         req.regularTeacherName.toLowerCase().includes(q) ||
         (req.level || '').toLowerCase().includes(q) ||
         (req.regularGroupId || '').toLowerCase().includes(q) ||
@@ -855,7 +867,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             {lessonTitle && (
               <div className="text-xs text-neutral-100 line-clamp-2 break-words" title={req.missedLessonTitle}>{lessonTitle}</div>
             )}
-            <div className="text-[11px] text-neutral-400 font-mono">{req.missedDate}</div>
+            <div
+              className="text-[11px] text-neutral-400 font-mono break-words"
+              title={req.missedDateRaw || req.missedDate}
+            >
+              {formatMissedDates(req) || '—'}
+            </div>
           </div>
         );
       }
@@ -1259,7 +1276,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <p className="text-xs text-neutral-300 leading-snug">
                     {(() => {
                       const lessonTitle = displayLessonTitle(req.missedLessonTitle, req.missedDate);
-                      return lessonTitle ? (<>{lessonTitle}<span className="text-neutral-400"> · {req.missedDate}</span></>) : (<span className="text-neutral-400">{req.missedDate}</span>);
+                      const dates = formatMissedDates(req);
+                      return lessonTitle ? (<>{lessonTitle}<span className="text-neutral-400"> · {dates}</span></>) : (<span className="text-neutral-400">{dates || '—'}</span>);
                     })()}
                   </p>
                   <p className="text-xs text-neutral-300 leading-snug">
@@ -1420,7 +1438,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               <div className="flex justify-between gap-3">
                 <span className="text-neutral-400 shrink-0">{t.requests.colLesson}</span>
                 <span className="font-semibold text-neutral-100 text-right break-words min-w-0">
-                  {[selectedRequest.missedLessonTitle, selectedRequest.missedDate].filter(Boolean).join(' · ') || '—'}
+                  {[selectedRequest.missedLessonTitle, formatMissedDates(selectedRequest)].filter(Boolean).join(' · ') || '—'}
                 </span>
               </div>
               {selectedRequest.regularSchedule && (
@@ -1558,17 +1576,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               }}
             />
 
-            {/* Primary treatment action — moved BELOW the request information
-                and treatment status so context is established before acting. */}
-            {isEligible(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED' ? (
-              <button
-                onClick={() => setTreatWorkflow(selectedRequest)}
-                className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-sm transition cursor-pointer min-h-[44px]"
-              >
-                {t.treatment.action}
-              </button>
-            ) : null}
-
             {/* Send to manual Exception Queue (explicit action + reason + audit) */}
             {onSendToExceptions && (
               <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
@@ -1664,6 +1671,21 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </div>
             </div>
             </div>
+
+            {/* Sticky footer: the primary treatment action stays reachable at
+                the bottom of the modal while the content above scrolls. It is
+                a flex sibling (never an overlay), so it cannot cover the last
+                fields, and it respects the mobile safe area. */}
+            {(isEligible(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED') && (
+              <div className="shrink-0 border-t border-white/10 bg-[#0B0B0D] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+                <button
+                  onClick={() => setTreatWorkflow(selectedRequest)}
+                  className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-sm transition cursor-pointer min-h-[44px]"
+                >
+                  {t.treatment.action}
+                </button>
+              </div>
+            )}
           </div>
         </div>
           ,

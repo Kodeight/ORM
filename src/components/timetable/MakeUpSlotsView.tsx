@@ -53,17 +53,16 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     return true;
   });
 
-  // Confirmed make-up assignments, derived from persisted treatments.
+  // Confirmed make-up assignments, derived from persisted treatments. The
+  // persisted assignment (confirmedSlotId / confirmedLesson + scheduledDate)
+  // is the source of truth — never the status label alone. Legacy requests
+  // that carry an assignment but an older status (e.g. TREATED) still appear.
   const assignments = useMemo(() => {
     const slotById = new Map(sessionSlots.map((s) => [s.id, s]));
     return requests
-      .filter(
-        (r) =>
-          (!activeSession || r.schoolSessionId === activeSession.id) &&
-          (r.status === 'APPROVED' || r.status === 'CONFIRMED') &&
-          (r.confirmedSlotId || r.confirmedLesson) &&
-          r.scheduledDate
-      )
+      .filter((r) => !activeSession || r.schoolSessionId === activeSession.id)
+      .filter((r) => r.status !== 'CANCELLED')
+      .filter((r) => Boolean(r.scheduledDate) && Boolean(r.confirmedSlotId || r.confirmedLesson))
       .map((r) => {
         const slot = r.confirmedSlotId ? slotById.get(r.confirmedSlotId) : undefined;
         const lesson = r.confirmedLesson;
@@ -80,7 +79,8 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
             : lesson
               ? `${lesson.dayName} ${lesson.startTime}–${lesson.endTime}`
               : '',
-          host: slot ? slot.lessonTitle : lesson?.groupName || '',
+          lesson: slot ? slot.lessonTitle : lesson?.lessonTitle || '',
+          makeupGroup: lesson?.groupName || '',
           teacher: slot ? slot.teacherName : lesson?.teacherName || '',
           status: r.status,
         };
@@ -141,9 +141,17 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
                   <span className="font-mono font-bold text-emerald-300">{a.date}</span>
                   {a.time && <span className="text-neutral-400"> · {a.time}</span>}
                 </div>
-                <div className="shrink-0 text-neutral-400 min-w-0 sm:max-w-[220px] truncate">
-                  <span className="text-neutral-500">{t.slots.assignmentsHost} </span>
-                  {a.host}
+                <div
+                  className="shrink-0 text-neutral-400 min-w-0 sm:max-w-[260px] truncate"
+                  title={`${a.lesson}${a.makeupGroup ? ` · ${a.makeupGroup}` : ''}${a.teacher ? ` · ${a.teacher}` : ''}`}
+                >
+                  <span className="text-neutral-500">{t.slots.assignmentsLesson} </span>
+                  {a.lesson || '—'}
+                  {a.makeupGroup && (
+                    <span className="text-neutral-500">
+                      {' '}· {t.slots.assignmentsGroup} <span className="text-neutral-300">{a.makeupGroup}</span>
+                    </span>
+                  )}
                   {a.teacher && <span> · {a.teacher}</span>}
                 </div>
                 <span className="shrink-0 text-[10px] font-bold text-emerald-300">
