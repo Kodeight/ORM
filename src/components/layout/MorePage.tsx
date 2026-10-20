@@ -46,6 +46,19 @@ export const MorePage: React.FC<MorePageProps> = ({
   onLogout,
 }) => {
   const { t } = useLanguage();
+  const [avatarError, setAvatarError] = React.useState(false);
+
+  React.useEffect(() => {
+    setAvatarError(false);
+  }, [currentUser?.avatarUrl]);
+
+  const getInitials = (name?: string): string => {
+    if (!name) return 'OP';
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'OP';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
 
   const groups: Array<{
     label: string;
@@ -144,9 +157,18 @@ export const MorePage: React.FC<MorePageProps> = ({
       {/* Account area */}
       <PageSection aria-label="Compte" className="bg-[#0B0B0D] rounded-2xl border border-white/10 p-5 space-y-4">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-full bg-neutral-800 flex items-center justify-center text-sm font-bold text-amber-400 shrink-0">
-            OP
-          </div>
+          {currentUser?.avatarUrl && !avatarError ? (
+            <img
+              src={currentUser.avatarUrl}
+              alt={currentUser.name || 'Photo de profil'}
+              onError={() => setAvatarError(true)}
+              className="w-10 h-10 rounded-full object-cover border border-white/10 shrink-0"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-full bg-neutral-800 border border-neutral-700 flex items-center justify-center text-sm font-bold text-amber-400 shrink-0">
+              {getInitials(currentUser?.name)}
+            </div>
+          )}
           <div className="min-w-0 flex-1">
             <p className="text-sm font-bold text-white truncate">
               {currentUser?.name || 'ODAK Pedago'}

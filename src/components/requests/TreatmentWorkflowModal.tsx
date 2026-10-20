@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -182,10 +183,14 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true">
-      <div className="absolute inset-0 bg-black/70" onClick={onClose} />
-      <div className="odak-modal-scroll relative w-full max-w-2xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="fixed inset-0 bg-black/70 backdrop-blur-xs" onClick={onClose} />
+      <div className="odak-modal-scroll relative w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[90dvh] overflow-y-auto overscroll-contain bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-4 sm:p-5 space-y-4">
         <div className="flex items-start justify-between pb-3 border-b border-white/10">
           <div>
             <h2 className="text-base font-bold text-white">{t.treatment.title}</h2>
@@ -494,4 +499,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

@@ -990,7 +990,7 @@ export default function App() {
   // Heights use dvh with vh fallback for dynamic mobile viewports.
   return (
     <div
-      className="flex h-screen bg-[#08080A] text-neutral-100 font-sans overflow-hidden overflow-x-clip"
+      className="flex h-screen bg-[#08080A] text-neutral-100 font-sans overflow-hidden"
       style={{ height: '100dvh' }}
     >
       {/* Desktop Dark Sidebar */}
