@@ -972,7 +972,7 @@ export default function App() {
   // 2. Initial Session Check Screen (logoless, centered, large spinner)
   if (isVerifyingSession) {
     return (
-      <div className="min-h-dvh bg-neutral-950 flex flex-col justify-center items-center p-6 text-white select-none">
+      <div className="min-h-dvh h-full w-full bg-[#08080A] flex flex-col justify-center items-center p-6 text-white select-none" style={{ height: '100dvh' }}>
         <div className="w-10 h-10 border-[3px] border-neutral-700 border-t-red-600 rounded-full animate-spin mb-4" role="status" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...

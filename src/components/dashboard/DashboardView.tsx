@@ -198,7 +198,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       NEEDS_REVIEW: 0,
     };
     for (const r of filteredRequests) {
-      counts[categorizeRequest(r, slots, todayISO)]++;
+      counts[categorizeRequest(r, slots as any, todayISO)]++;
     }
     return counts;
   }, [filteredRequests, slots, todayISO]);
@@ -206,7 +206,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const reviewCauses = useMemo(() => {
     const causes = { 'ambiguous-source': 0, 'overdue-assignment': 0, 'review-status': 0 };
     for (const r of filteredRequests) {
-      const cause = explainNeedsReview(r, slots, todayISO);
+      const cause = explainNeedsReview(r, slots as any, todayISO);
       if (cause) causes[cause]++;
     }
     return causes;
