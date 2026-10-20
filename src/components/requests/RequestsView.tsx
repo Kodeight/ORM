@@ -1342,18 +1342,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         {selectedRequest && !treatWorkflow && !bulkOpen && typeof document !== 'undefined' &&
           createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#08080A]/85 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden"
             role="dialog"
             aria-modal="true"
             aria-label={selectedRequest.studentName}
           >
             <div
-              className="absolute inset-0 bg-black/60 backdrop-blur-xs"
+              className="fixed inset-0 odak-modal-overlay"
               onClick={() => setSelectedRequest(null)}
             />
             <div
               ref={detailsRef}
-              className="relative w-full max-w-lg max-h-[calc(100dvh-5rem)] sm:max-h-[82vh] flex flex-col min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl overflow-hidden"
+              className="relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] flex flex-col min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl border-t sm:border border-white/10 shadow-2xl overflow-hidden"
             >
             {/* Drawer Header (fixed; the body scrolls independently below) */}
             <div className="flex items-start justify-between gap-3 p-5 pb-3 border-b border-white/10 shrink-0">
