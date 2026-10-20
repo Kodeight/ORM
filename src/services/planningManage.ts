@@ -765,8 +765,7 @@ export const TREATMENT_CATEGORY_LABELS: Record<TreatmentCategory, string> = {
 
 /**
  * Derives one display category per request. Truthful precedence:
- * 1. Explicitly cancelled workflow status → REJECTED. A source color alone
- *    never rejects: red rows stay untreated until the administrator decides.
+ * 1. Cancelled workflow status or rejected source color → REJECTED.
  * 2. Planned source colors → their day scope.
  * 3. Terminal COMPLETED → PLANNED_OTHER (resolved history, never untreated).
  * 4. A resolved assignment (confirmed slot date or scheduled date):
@@ -779,7 +778,7 @@ export function categorizeRequest(
   slots: TimetableSlot[] = [],
   todayISO = ''
 ): TreatmentCategory {
-  if (req.status === 'CANCELLED') return 'REJECTED';
+  if (req.status === 'CANCELLED' || req.sourceStatus === 'rejected') return 'REJECTED';
   if (req.sourceStatus === 'planned_today') return 'PLANNED_TODAY';
   if (req.sourceStatus === 'planned_other_day') return 'PLANNED_OTHER';
   if (req.status === 'COMPLETED') return 'PLANNED_OTHER';
@@ -828,17 +827,16 @@ export function explainNeedsReview(
 }
 
 /**
- * "À traiter" rule: uncolored and red rows qualify as new work. A red source
- * fill is NOT an automatic rejection — only an explicit administrator
- * decision can reject a request, so legacy red rows stay actionable.
- * Yellow/green/ambiguous fills are already decided in the sheet and must
- * never appear in new-request queues or counts.
+ * "À traiter" rule: only rows with NO source color qualify as new work.
+ * Yellow/green/red/ambiguous fills are already decided in the sheet and
+ * must never appear in new-request queues or counts, even when the ORM
+ * workflow status is still NEW/READY_FOR_REVIEW/AWAITING_STUDENT.
  * Missing sourceStatus (legacy imports predating color tracking) counts
  * as untreated so old work never silently disappears.
  */
 export function isAwaitingTreatment(req: MakeUpRequest): boolean {
   const s = req.sourceStatus as string | undefined;
-  return s === undefined || s === null || s === '' || s === 'untreated' || s === 'rejected';
+  return s === undefined || s === null || s === '' || s === 'untreated';
 }
 
 /**
@@ -870,6 +868,8 @@ export interface ImportReconciliation {
   conflictCount: number;
   /** Matched rows whose source fields were backfilled/refreshed from the sheet. */
   refreshedCount: number;
+  /** Matched rows with no source field/color change (nothing written). */
+  unchangedCount: number;
 }
 
 /**
@@ -987,6 +987,7 @@ export function reconcileImport(
 
   let conflictCount = 0;
   let refreshedCount = 0;
+  let unchangedCount = 0;
 
   for (const incoming of incomingScoped) {
     let existing = byId.get(incoming.id);
@@ -1093,7 +1094,10 @@ export function reconcileImport(
     }
     const prevSource = existing.sourceStatus || 'untreated';
     const nextSource = incoming.sourceStatus || 'untreated';
-    if (prevSource === nextSource && changedLabels.length === 0) continue;
+    if (prevSource === nextSource && changedLabels.length === 0) {
+      unchangedCount += 1;
+      continue;
+    }
     updatedById.set(existing.id, { ...merged, sourceStatus: incoming.sourceStatus });
     // Only flag conflict if there was a real manual ORM decision already recorded
     if (prevSource !== nextSource) {
@@ -1114,6 +1118,7 @@ export function reconcileImport(
     freshCount: fresh.length,
     conflictCount,
     refreshedCount,
+    unchangedCount,
   };
 }
 
@@ -1173,62 +1178,6 @@ export function repairFabricatedImportFields(
     };
   });
   return { requests: next, repairedCount: repairedIds.length, repairedIds };
-}
-
-// ---------------------------------------------------------------------------
-// Release of legacy automatic source-color rejections (audited)
-// ---------------------------------------------------------------------------
-
-/**
- * True when a record was cancelled solely because its source row was red,
- * with no manual treatment decision or assignment. Those records must fall
- * back to untreated: a sheet color alone never rejects a request.
- */
-export function isAutoRejectedImport(r: MakeUpRequest): boolean {
-  if (r.status !== 'CANCELLED' || r.sourceStatus !== 'rejected') return false;
-  const manual = (r.auditLog || []).some(
-    (a) =>
-      a.action === 'TREATMENT_STATUS' ||
-      a.action === 'TREATMENT_DECISION' ||
-      a.action === 'BOOKING_APPROVED'
-  );
-  return !manual && !r.confirmedSlotId && !r.scheduledDate && !r.confirmedLesson;
-}
-
-/**
- * Releases historically auto-rejected imports back to untreated. Manual
- * rejections (audited treatment decisions) are never touched. Pure —
- * callers persist the result.
- */
-export function releaseAutoRejectedImports(requests: MakeUpRequest[]): {
-  requests: MakeUpRequest[];
-  releasedCount: number;
-  releasedIds: string[];
-} {
-  const releasedIds: string[] = [];
-  const next = requests.map((r) => {
-    if (!isAutoRejectedImport(r)) return r;
-    releasedIds.push(r.id);
-    return {
-      ...r,
-      status: 'READY_FOR_REVIEW' as const,
-      sourceStatus: 'untreated' as const,
-      availabilityStatus: 'NOT_CHECKED' as const,
-      zoomStatus: 'MISSING' as const,
-      auditLog: [
-        {
-          id: `aud-release-${Date.now().toString(36)}-${r.id}`,
-          timestamp: new Date().toLocaleString(),
-          action: 'RELEASE_AUTO_REJECT',
-          performedBy: 'Pipeline ODAK',
-          details:
-            'Rejet automatique hérité de la couleur rouge du tableur annulé : la demande redevient non traitée en attente de décision.',
-        },
-        ...r.auditLog,
-      ],
-    };
-  });
-  return { requests: next, releasedCount: releasedIds.length, releasedIds };
 }
 
 // ---------------------------------------------------------------------------

@@ -18,6 +18,8 @@ interface RowState {
   data?: RecommendResponse;
   selected: { kind: 'slot' | 'lesson'; id: string } | null;
   reject: boolean;
+  /** No eligible session chosen: leave the request untouched (non traitée). */
+  skipped?: boolean;
   error?: string;
   result?: { ok: boolean; message?: string };
 }
@@ -95,7 +97,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             phase: 'ready' as const,
             data,
             selected,
-            reject: !selected,
+            // Never auto-reject: without an eligible session the request
+            // simply stays untreated (the administrator may still reject).
+            reject: false,
           };
         })
       );
@@ -113,8 +117,10 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     setConfirming(true);
     setBulkError(null);
     try {
-      const items = rows
-        .filter((row) => row.phase === 'ready')
+      // Only explicit choices reach the API. Rows without a session are left
+      // untouched ("non traitée") instead of being automatically rejected.
+      const confirmable = rows.filter((row) => row.phase === 'ready' && (row.reject || row.selected));
+      const items = confirmable
         .map((row) => {
           const scheduled = !row.reject && row.selected;
           const slotCand = scheduled && row.selected!.kind === 'slot'
@@ -140,7 +146,12 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       setRows((prev) =>
         prev.map((row) => {
           const r = byId.get(row.request.id);
-          if (!r) return row;
+          if (!r) {
+            // Explicitly left untreated: keep the record as-is.
+            return row.phase === 'ready' && !row.result
+              ? { ...row, skipped: true }
+              : row;
+          }
           return { ...row, result: { ok: r.ok, message: r.ok ? undefined : r.message || r.error } };
         })
       );
@@ -155,6 +166,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
   const okRows = rows.filter((r) => r.result?.ok);
   const failRows = rows.filter((r) => r.result && !r.result.ok);
+  const skippedRows = rows.filter((r) => r.skipped);
   const analyzing = rows.some((r) => r.phase === 'pending');
 
   const contactText = okRows
@@ -210,10 +222,11 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     if (!row.data) return null;
     return (
       <select
-        value={row.reject || !row.selected ? '__reject' : rowKey(row.selected)}
+        value={row.reject ? '__reject' : row.selected ? rowKey(row.selected) : '__none'}
         onChange={(e) => {
           const v = e.target.value;
           if (v === '__reject') setRow(row.request.id, { reject: true, selected: null });
+          else if (v === '__none') setRow(row.request.id, { reject: false, selected: null });
           else {
             const [kind, ...rest] = v.split(':');
             setRow(row.request.id, {
@@ -234,10 +247,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             {c.date} {c.startTime} · {c.groupName} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
           </option>
         ))}
-        {row.data.candidates.filter((c) => c.eligible).length === 0 &&
-          (row.data.planningCandidates || []).filter((c) => c.eligible).length === 0 && (
-          <option value="__none">{t.treatment.noSession}</option>
-        )}
+        <option value="__none">{t.bulk.leaveUntreated}</option>
         <option value="__reject">{t.treatment.reject}</option>
       </select>
     );
@@ -245,7 +255,13 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
   const statusBadge = (row: RowState) => {
     if (row.phase === 'failed') return <span className="text-amber-300 text-[11px] font-bold">{t.bulk.needsManual}</span>;
-    if (row.reject || !row.selected) return <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>;
+    if (row.result) {
+      return row.result.ok
+        ? <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.succeeded}</span>
+        : <span className="text-red-300 text-[11px] font-bold">{t.bulk.failed}</span>;
+    }
+    if (row.reject) return <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>;
+    if (!row.selected) return <span className="text-neutral-300 text-[11px] font-bold">{t.bulk.leaveUntreated}</span>;
     return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>;
   };
 
@@ -352,9 +368,12 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
         {finished && (
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-2 text-center text-xs font-bold">
+            <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
               <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
                 {t.bulk.succeeded}: {okRows.length}
+              </div>
+              <div className="p-3 rounded-xl border border-neutral-500/30 bg-neutral-500/10 text-neutral-200">
+                {t.bulk.skipped}: {skippedRows.length}
               </div>
               <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200">
                 {t.bulk.failed}: {failRows.length}

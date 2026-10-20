@@ -61,7 +61,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     const slotById = new Map(sessionSlots.map((s) => [s.id, s]));
     return requests
       .filter((r) => !activeSession || r.schoolSessionId === activeSession.id)
-      .filter((r) => r.status !== 'CANCELLED')
+      .filter((r) => r.status !== 'CANCELLED' && r.sourceStatus !== 'rejected')
       .filter((r) => Boolean(r.scheduledDate) && Boolean(r.confirmedSlotId || r.confirmedLesson))
       .map((r) => {
         const slot = r.confirmedSlotId ? slotById.get(r.confirmedSlotId) : undefined;

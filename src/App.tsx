@@ -29,7 +29,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient, getAuthHeaders } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { collapseExactDuplicateIds, isAwaitingTreatment, isManualQueueCase, reconcileImport, releaseAutoRejectedImports, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
+import { collapseExactDuplicateIds, isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
 import { applyHistorySnapshots, historyEntryStale } from './services/historyUtils';
 import { parseRequestsQuery, pathForSection, sectionFromPath } from './services/routing';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
@@ -127,6 +127,11 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     AppState.setTheme(theme);
+    // PWA/Android system bars paint the safe area with theme-color: keep it
+    // identical to the shell so the bottom region never shows a different
+    // strip (#111111 vs #08080A was the historical mismatch).
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'light' ? '#f4f4f5' : '#08080A');
   }, [theme]);
 
   // Circular theme reveal from the pressed control (View Transitions API).
@@ -192,6 +197,7 @@ export default function App() {
       const fresh = sessions.reduce((n, s) => n + (s.fresh || 0), 0);
       const refreshed = sessions.reduce((n, s) => n + (s.refreshed || 0), 0);
       const conflicts = sessions.reduce((n, s) => n + (s.conflicts || 0), 0);
+      const unchanged = sessions.reduce((n, s) => n + (s.unchanged || 0), 0);
       const failed = sessions.filter((s) => s.outcome === 'failed').length;
       const reloadOk = await loadPersistedData();
       if (!reloadOk) {
@@ -200,15 +206,19 @@ export default function App() {
       }
       if (failed > 0) {
         showToast(
-          `Synchronisation partielle : ${fresh} nouvelle(s), ${refreshed} actualisée(s), ${failed} session(s) en échec.`,
+          `Synchronisation partielle : ${fresh} nouvelle(s), ${refreshed} actualisée(s), ${unchanged} inchangée(s), ${failed} session(s) en échec.`,
           'error'
         );
       } else if (fresh === 0 && refreshed === 0 && conflicts === 0) {
-        showToast('Aucune nouvelle demande trouvée.', 'info');
+        showToast(`Synchronisation terminée : aucune nouvelle demande, ${unchanged} inchangée(s).`, 'info');
       } else {
-        const parts = [`${fresh} nouvelle(s)`, `${refreshed} actualisée(s)`];
+        const parts = [
+          `${fresh} nouvelle(s)`,
+          `${refreshed} actualisée(s)`,
+          `${unchanged} inchangée(s)`,
+        ];
         if (conflicts > 0) parts.push(`${conflicts} conflit(s) à vérifier`);
-        showToast(`Synchronisation : ${parts.join(', ')}.`, 'success');
+        showToast(`Synchronisation terminée : ${parts.join(', ')}.`, 'success');
       }
     } catch (err: any) {
       showToast(`Synchronisation impossible (${err?.message || 'réseau'}).`, 'error');
@@ -304,15 +314,14 @@ export default function App() {
       // import defaults (t-weber + default schedule + GRP-*-SOIR) get those
       // fields cleared. Runs once — repaired records no longer match.
       const collapsed = collapseExactDuplicateIds(data.requests || []);
-      const released = releaseAutoRejectedImports(collapsed.requests);
-      const repaired = repairFabricatedImportFields(released.requests);
+      const repaired = repairFabricatedImportFields(collapsed.requests);
       setRequests(repaired.requests);
       setExceptions(data.exceptions || []);
       if (data.schedulingConfig) setSchedulingConfig(data.schedulingConfig);
       loadFailuresRef.current = 0;
       if (pollPaused) setPollPaused(false);
       setDataError(null);
-      if (repaired.repairedCount > 0 || collapsed.collapsedCount > 0 || released.releasedCount > 0) {
+      if (repaired.repairedCount > 0 || collapsed.collapsedCount > 0) {
         syncToServer({ requests: repaired.requests });
         const parts: string[] = [];
         if (repaired.repairedCount > 0) {
@@ -320,9 +329,6 @@ export default function App() {
         }
         if (collapsed.collapsedCount > 0) {
           parts.push(`${collapsed.collapsedCount} doublon(s) exact(s) supprimé(s)`);
-        }
-        if (released.releasedCount > 0) {
-          parts.push(`${released.releasedCount} rejet(s) automatique(s) annulé(s) → non traitée`);
         }
         showToast(`${parts.join(' ; ')} : décisions conservées.`, 'info');
       }

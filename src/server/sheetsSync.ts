@@ -18,7 +18,6 @@ import { mapSheetRowsToPreview, previewRowToRequest } from '../services/sheetsPr
 import {
   collapseExactDuplicateIds,
   reconcileImport,
-  releaseAutoRejectedImports,
   repairFabricatedImportFields,
 } from '../services/planningManage.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
@@ -51,6 +50,8 @@ export interface SessionSyncResult {
   fresh: number;
   /** Existing rows whose source fields were backfilled/refreshed. */
   refreshed: number;
+  /** Existing rows with no source-field/color change (nothing written). */
+  unchanged: number;
   conflicts: number;
   skippedRows: number;
   failedRows: number;
@@ -210,13 +211,16 @@ export async function syncSessionFromSheet(
     }));
 
     const current = await getAppDataAsync('sheets-sync:base');
-    // Historical red-fill auto-rejections are released before reconciling so
-    // the incoming (now untreated) source status matches instead of raising
-    // a spurious source conflict.
-    const released = releaseAutoRejectedImports(current.requests);
-    const currentRequests = released.requests;
+    const currentRequests = current.requests;
     const scoped = currentRequests.filter((rq) => rq.schoolSessionId === session.id);
-    const { nextRequests, nextExceptions, freshCount, conflictCount, refreshedCount } = reconcileImport(
+    const {
+      nextRequests,
+      nextExceptions,
+      freshCount,
+      conflictCount,
+      refreshedCount,
+      unchangedCount,
+    } = reconcileImport(
       scoped,
       incoming,
       current.exceptions.filter((e) => e.schoolSessionId === session.id)
@@ -241,6 +245,7 @@ export async function syncSessionFromSheet(
       valid: validRows.length,
       fresh: freshCount,
       refreshed: refreshedCount,
+      unchanged: unchangedCount,
       conflicts: conflictCount,
       skippedRows: rejectedRows.length,
       failedRows,

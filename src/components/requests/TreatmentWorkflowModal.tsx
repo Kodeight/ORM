@@ -143,15 +143,14 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     }
   };
 
-  // Marks the request as genuinely impossible for now: persisted
-  // NEEDS_REVIEW (red row, status-driven — changing the status recolors).
-  // Client-side decision like the availability tracker; the request stays
-  // eligible for a later retry.
+  // No eligible session right now: keep the request NON TRAITÉE (never
+  // auto-reject it). It stays in the treatment queue for a later retry;
+  // only an explicit status change can reject it.
   const handleMarkImpossible = () => {
     if (confirming) return;
     const updated: MakeUpRequest = {
       ...request,
-      status: 'NEEDS_REVIEW',
+      status: 'NEW',
       auditLog: [
         {
           id: `aud-${Date.now().toString(36)}`,

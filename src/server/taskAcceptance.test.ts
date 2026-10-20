@@ -409,6 +409,25 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     'Bulk-status propagates only backend-confirmed rows',
     rvText.includes('onBulkUpdate(res.requests)') && rvText.includes('partitionBulkStatusResults(res.results)')
   );
+  // §3.1 — an untreatable request is never auto-rejected: bulk treatment only
+  // sends explicit choices and leaves the rest non traitées.
+  const bulkModalSrc = fs.readFileSync(path.join(compDir, 'requests/BulkTreatmentModal.tsx'), 'utf-8');
+  check(
+    'Bulk treatment never auto-rejects rows without a session',
+    bulkModalSrc.includes("row.phase === 'ready' && (row.reject || row.selected)") &&
+      bulkModalSrc.includes('reject: false') &&
+      !bulkModalSrc.includes('reject: !selected')
+  );
+  check(
+    'Bulk treatment reports untouched rows instead of rejecting them',
+    bulkModalSrc.includes('skipped: true') && bulkModalSrc.includes('t.bulk.skipped')
+  );
+  const treatModalSrc = fs.readFileSync(path.join(compDir, 'requests/TreatmentWorkflowModal.tsx'), 'utf-8');
+  check(
+    'Single workflow keeps an untreatable request untreated',
+    treatModalSrc.includes("status: 'NEW'") && !treatModalSrc.includes("status: 'NEEDS_REVIEW',\n      auditLog")
+  );
+
   // §1 — the details modal is portalled to the viewport (never clipped behind
   // the header) and the primary action follows the request information.
   check(
@@ -446,11 +465,12 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
       !importSrc.includes('Class Data')
   );
 
-  // Cron contract: daily noon Algiers = 11:00 UTC (Vercel is UTC-only).
+  // Manual-only synchronization: no scheduled job may invoke the import
+  // pipeline automatically. The authenticated POST /api/sheets/sync remains.
   const vercel = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf-8'));
   check(
-    'Cron scheduled daily at 11:00 UTC on the sync endpoint',
-    vercel?.crons?.[0]?.schedule === '0 11 * * *' && vercel?.crons?.[0]?.path === '/api/cron/sheets-sync'
+    'No daily cron remains (manual sync only)',
+    !Array.isArray(vercel?.crons) || vercel.crons.length === 0
   );
 
   // Numbering contract: N° shows the source row, never list position.

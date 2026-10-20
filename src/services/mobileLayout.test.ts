@@ -77,6 +77,29 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
     app.includes("height: '100dvh'") && app.includes('h-screen')
   );
 
+  // 4b. PWA bottom gap regression: system-painted safe area + nav paint the
+  // exact shell colour. History: the shell moved to #08080A while theme-color
+  // and the manifest stayed #111111 → a visibly different strip.
+  const indexHtmlPath = path.resolve(process.cwd(), 'index.html');
+  const manifestPath = path.resolve(process.cwd(), 'public', 'manifest.json');
+  if (fs.existsSync(indexHtmlPath) && fs.existsSync(manifestPath)) {
+    const indexHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+    check('PWA theme-color matches the dark shell', indexHtml.includes('content="#08080A"'));
+    check(
+      'Manifest background/theme colors match the shell',
+      manifest.background_color === '#08080A' && manifest.theme_color === '#08080A'
+    );
+    check(
+      'Bottom nav paints the shell colour through the safe area',
+      mobileNav.includes('bg-[#08080A]') && mobileNav.includes('pb-[env(safe-area-inset-bottom)]')
+    );
+    check(
+      'Root background fills the viewport with the shell colour',
+      css.includes('#root') && css.includes('background-color: #08080a')
+    );
+  }
+
   // 5. More page: touch targets, account section, no desktop sidebar.
   check('More rows meet touch minimums', more.includes('min-h-[60px]'));
   check('Logout meets touch minimums', more.includes('min-h-[54px]'));

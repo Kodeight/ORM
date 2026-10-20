@@ -875,7 +875,7 @@ export function computeStatusTransition(
   performedBy: string
 ): StatusTransition {
   const currentCat =
-    target.status === 'CANCELLED'
+    target.status === 'CANCELLED' || target.sourceStatus === 'rejected'
       ? 'REJECTED'
       : target.sourceStatus === 'planned_today'
         ? 'PLANNED_TODAY'

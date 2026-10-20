@@ -26,7 +26,6 @@ import {
   normalizeGroupName,
   partitionBulkStatusResults,
   reconcileImport,
-  releaseAutoRejectedImports,
   repairFabricatedImportFields,
   replacePlanningLessons,
   resolveTeachers,
@@ -279,8 +278,8 @@ export function runPlanningManageTests(): PlanningManageSummary {
     categorizeRequest(req({ status: 'CANCELLED', sourceStatus: 'planned_today' }), [], '2026-10-12') === 'REJECTED'
   );
   check(
-    'Red source alone never rejects → untreated',
-    categorizeRequest(req({ status: 'READY_FOR_REVIEW', sourceStatus: 'rejected' }), [], '2026-10-12') === 'UNTREATED'
+    'Rejected source → rejected',
+    categorizeRequest(req({ status: 'READY_FOR_REVIEW', sourceStatus: 'rejected' }), [], '2026-10-12') === 'REJECTED'
   );
   check(
     'Planned-today source → planned today',
@@ -343,52 +342,15 @@ export function runPlanningManageTests(): PlanningManageSummary {
     categorizeRequest(req({ status: 'APPROVED' }), [], '2026-10-12') === 'UNTREATED'
   );
 
-  // --- "À traiter" = uncolored/red source rows (never yellow/green) ---
+  // --- "À traiter" = uncolored source rows only (never yellow/red) ---
   check('Uncolored NEW row awaits treatment', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'untreated' })) === true);
   check('Legacy row without source color still awaits treatment', isAwaitingTreatment(req({ status: 'READY_FOR_REVIEW' })) === true);
   check('Yellow row never awaits treatment, even with NEW status', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'planned_other_day' })) === false);
   check('Green row never awaits treatment', isAwaitingTreatment(req({ status: 'READY_FOR_REVIEW', sourceStatus: 'planned_today' })) === false);
-  check('Red row awaits treatment (never auto-rejected)', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'rejected' })) === true);
+  check('Red row never awaits treatment', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'rejected' })) === false);
   check('Ambiguous color never awaits treatment (goes to review)', isAwaitingTreatment(req({ status: 'NEW', sourceStatus: 'needs_review' })) === false);
 
-  // --- Legacy red-fill auto-rejections are released (manual ones kept) ---
-  const legacyRed = req({
-    id: 'legacy-red',
-    status: 'CANCELLED',
-    sourceStatus: 'rejected',
-    availabilityStatus: 'BOOKING_CONFIRMED',
-    zoomStatus: 'SENT',
-  });
-  const released = releaseAutoRejectedImports([legacyRed]);
-  check(
-    'Legacy auto-rejected red row returns to untreated',
-    released.releasedCount === 1 &&
-      released.requests[0].status === 'READY_FOR_REVIEW' &&
-      released.requests[0].sourceStatus === 'untreated' &&
-      released.requests[0].availabilityStatus === 'NOT_CHECKED' &&
-      released.requests[0].zoomStatus === 'MISSING' &&
-      released.requests[0].auditLog[0]?.action === 'RELEASE_AUTO_REJECT'
-  );
-  const manualReject = req({
-    id: 'manual-reject',
-    status: 'CANCELLED',
-    sourceStatus: 'rejected',
-    auditLog: [
-      { id: 'a1', timestamp: '2026-10-01', action: 'TREATMENT_STATUS', performedBy: 'admin', details: 'Rejet manuel' },
-    ],
-  });
-  check(
-    'Manual rejection is never released',
-    releaseAutoRejectedImports([manualReject]).releasedCount === 0 &&
-      releaseAutoRejectedImports([manualReject]).requests[0].status === 'CANCELLED'
-  );
-  const assignedReject = req({
-    id: 'assigned-reject',
-    status: 'CANCELLED',
-    sourceStatus: 'rejected',
-    confirmedSlotId: 'slot-1',
-  });
-  check('Assigned record is never released', releaseAutoRejectedImports([assignedReject]).releasedCount === 0);
+
 
   // --- Bulk-status result partition (partial failures keep only failed rows) ---
   const part = partitionBulkStatusResults([
@@ -817,6 +779,7 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Empty sheet cells never blank stored values',
     keptBlank.refreshedCount === 0 &&
+      keptBlank.unchangedCount === 1 &&
       keptBlankRec.studentPhone === '0555000000' &&
       keptBlankRec.regularGroupId === 'KEEP-ME'
   );
@@ -829,6 +792,7 @@ export function runPlanningManageTests(): PlanningManageSummary {
     'Color-only change moves the color without refresh audit spam',
     colorOnly.conflictCount === 1 &&
       colorOnly.refreshedCount === 0 &&
+      colorOnly.unchangedCount === 0 &&
       colorOnly.nextRequests.find((r) => r.id === 'REQ-OLD-3')!.auditLog.length === 0
   );
   const numbered = reconcileImport(

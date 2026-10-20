@@ -382,12 +382,12 @@ export interface PreviewRequestContext {
  * traceable audit entry. Callers filter to valid rows first.
  */
 export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): MakeUpRequest {
-  // Only an explicit planned source produces a status. A red fill is a
-  // source annotation, never an automatic rejection: it stores as untreated
-  // so the administrator decides.
-  const plannedSource = r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day';
-  const mappedStatus: MakeUpRequest['status'] = plannedSource ? 'APPROVED' : 'READY_FOR_REVIEW';
-  const mappedSourceStatus = r.sourceStatus === 'rejected' ? 'untreated' : r.sourceStatus;
+  let mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
+  if (r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day') {
+    mappedStatus = 'APPROVED';
+  } else if (r.sourceStatus === 'rejected') {
+    mappedStatus = 'CANCELLED';
+  }
 
   const stableId = `REQ-${ctx.sessionShortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
 
@@ -425,9 +425,9 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     submittedAtRaw: r.horodateur || '',
     status: mappedStatus,
     priority: 'NORMAL',
-    availabilityStatus: plannedSource ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
-    zoomStatus: plannedSource ? 'SENT' : 'MISSING',
-    sourceStatus: mappedSourceStatus,
+    availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
+    zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
+    sourceStatus: r.sourceStatus,
     auditLog: [
       {
         id: 'aud-' + Date.now() + '-' + r.rowNumber,

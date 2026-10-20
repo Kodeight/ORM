@@ -808,11 +808,6 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <p className="leading-relaxed text-neutral-500">
                   {t.sync.noDataLoss}
                 </p>
-                {syncStatus && !syncStatus.cronConfigured && (
-                  <p className="text-[11px] leading-relaxed text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
-                    {t.sync.cronMissing}
-                  </p>
-                )}
                 {(() => {
                   const hist = (syncStatus?.sessions || []).find((s) => activeSession && s.id === activeSession.id)?.history || [];
                   if (hist.length === 0) return null;
