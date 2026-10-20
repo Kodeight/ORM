@@ -284,8 +284,8 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
 
       {/* Resolution Action Modal */}
       {selectedException && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
-          <div className="odak-modal-scroll w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#08080A]/85 backdrop-blur-sm" role="dialog" aria-modal="true">
+          <div className="odak-modal-scroll w-full max-w-lg max-h-[calc(100dvh-5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] rounded-2xl p-5 shadow-2xl border border-white/10">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-500" />

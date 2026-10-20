@@ -1028,8 +1028,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
       {/* IMPORT MODAL (Apple Sheet / Overlay Design) */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs" role="dialog" aria-modal="true">
-          <div className="odak-modal-scroll bg-[#0B0B0D] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#08080A]/85 backdrop-blur-sm" role="dialog" aria-modal="true">
+          <div className="odak-modal-scroll bg-[#0B0B0D] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[calc(100dvh-5rem)] sm:max-h-[82vh] overflow-y-auto shadow-2xl p-6 text-white">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div>
