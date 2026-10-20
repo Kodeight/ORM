@@ -94,6 +94,8 @@ html[data-theme="light"] {
   
   html, body {
     font-family: var(--font-sans);
+    height: 100dvh;
+    min-height: 100dvh;
     background-color: #08080a;
     color-scheme: dark;
     -webkit-font-smoothing: antialiased;
@@ -101,6 +103,7 @@ html[data-theme="light"] {
     /* No rubber-band strip: the app shell owns the viewport background, so
        overscroll must never reveal a differently-coloured page behind it. */
     overscroll-behavior: none;
+    overflow: hidden;
   }
 }
 
@@ -108,13 +111,18 @@ html[data-theme="light"] {
    overscroll/standalone background must match — no dark strip on iOS PWA). */
 html[data-theme="light"] {
   background-color: #f4f4f5;
+  height: 100dvh;
+  min-height: 100dvh;
 }
 
 /* The root always fills the viewport with the shell colour, so any downdrag
    on mobile shows the same colour as the app — no unexplained bottom strip. */
 #root {
+  height: 100dvh;
+  min-height: 100dvh;
   background-color: #08080a;
-  min-height: 100%;
+  overscroll-behavior: none;
+  overflow: hidden;
 }
 html[data-theme="light"] #root {
   background-color: #f4f4f5;
