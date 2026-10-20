@@ -28,7 +28,7 @@ import {
 } from '../services/mockData.ts';
 import { enrichSessionsWithComputedStatus } from '../services/sessionService.ts';
 import { applyRowLevelSecurity } from './rls.ts';
-import { isPlaceholderSpreadsheetId, extractSpreadsheetId } from './googleSheets.ts';
+import { isPlaceholderSpreadsheetId } from './googleSheets.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
 
 const DATA_FILE = path.resolve(process.cwd(), '.app-data.json');
@@ -116,24 +116,13 @@ function writeDiskData(merged: AppDataPayload): void {
 }
 
 function applyEnvMigrationAndStatus(data: AppDataPayload): AppDataPayload {
-  // Migrate GOOGLE_SHEETS_SPREADSHEET_ID into the September session only
-  // when it is a REAL spreadsheet ID. Placeholder/example values must never
-  // seed session configuration (they produce fake "Example Spreadsheet"
-  // connections and doomed imports).
-  if (process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
-    const envSheetId = extractSpreadsheetId(process.env.GOOGLE_SHEETS_SPREADSHEET_ID);
-    if (envSheetId && !isPlaceholderSpreadsheetId(envSheetId)) {
-      for (const sess of data.schoolSessions) {
-        const isSeptSession =
-          sess.id === 'sess-sept-2026' ||
-          sess.shortCode === 'SEPT-26' ||
-          (sess.name && sess.name.toLowerCase().includes('sept'));
-        if (isSeptSession && (!sess.spreadsheetId || isPlaceholderSpreadsheetId(sess.spreadsheetId))) {
-          sess.spreadsheetId = envSheetId;
-          // Worksheet name is never invented here: an unconfigured tab stays
-          // empty and surfaces as NOT_CONFIGURED instead of a default tab.
-          sess.connectionStatus = sess.spreadsheetId ? 'CONNECTED' : 'NOT_CONFIGURED';
-        }
+  // Never let placeholder/example/template IDs persist as session config.
+  // Only an administrator-entered real spreadsheet ID is allowed.
+  if (Array.isArray(data.schoolSessions)) {
+    for (const sess of data.schoolSessions) {
+      if (sess.spreadsheetId && isPlaceholderSpreadsheetId(sess.spreadsheetId)) {
+        sess.spreadsheetId = undefined;
+        sess.connectionStatus = 'NOT_CONFIGURED';
       }
     }
   }

@@ -602,6 +602,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
     };
     const newRequests: MakeUpRequest[] = validRows.map((r) => previewRowToRequest(r, ctx));
 
+    // Remember the entered sheet for this session only, in the server DB,
+    // so reopening this session reuses the same spreadsheet and never falls
+    // back to another session's link or a demo/example sheet.
+    if (activeSession && onUpdateSessionSheets && targetSpreadsheetId) {
+      onUpdateSessionSheets(activeSession.id, targetSpreadsheetId, '', 'CONNECTED');
+    }
+
     onImportRequests(newRequests);
     setHasCommitted(true);
     setLastImportedIds(newRequests.map((r) => r.id));

@@ -478,10 +478,6 @@ export async function runSheetsImport(
     }
   }
 
-  if (!resolvedId && process.env.GOOGLE_SHEETS_SPREADSHEET_ID) {
-    resolvedId = extractSpreadsheetId(process.env.GOOGLE_SHEETS_SPREADSHEET_ID);
-  }
-
   if (!resolvedId) {
     throw failImport('MISSING_SPREADSHEET_ID', 'ID du tableur Google requis.', 400, requestId, 'validation');
   }
