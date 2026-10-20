@@ -11,7 +11,11 @@
  * automatic and manual imports produce identical records. Read-only on the
  * sheet. Decisions preserved. Transient Google failures are retried.
  */
-import { fetchSheetRowsWithColors } from './googleSheets.ts';
+import {
+  extractSpreadsheetId,
+  fetchSheetRowsWithColors,
+  isPlaceholderSpreadsheetId,
+} from './googleSheets.ts';
 import { runSheetsImport } from './sheetsRoutes.ts';
 import { listWorksheets } from './googleSheets.ts';
 import { mapSheetRowsToPreview, previewRowToRequest } from '../services/sheetsPreview.ts';
@@ -19,6 +23,7 @@ import {
   collapseExactDuplicateIds,
   reconcileImport,
   repairFabricatedImportFields,
+  restoreAutoReleasedRejections,
 } from '../services/planningManage.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import type { MakeUpRequest } from '../types/index.ts';
@@ -32,6 +37,58 @@ export interface SyncSessionConfig {
   shortCode: string;
   spreadsheetId?: string;
   worksheetName?: string;
+}
+
+export type SyncTargetResolution =
+  | { ok: true; session: SyncSessionConfig }
+  | { ok: false; status: number; error: string; message: string };
+
+/**
+ * Resolves the one session a manual sync is allowed to touch. Pure so the
+ * route cannot fall back to "sync everything" when the selected session is
+ * missing, unknown, or has no real spreadsheet saved.
+ */
+export function resolveSyncTarget(
+  sessions: SyncSessionConfig[],
+  rawSessionId: unknown
+): SyncTargetResolution {
+  if (typeof rawSessionId !== 'string' || !rawSessionId.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'MISSING_SESSION_ID',
+      message: 'Sélectionnez la session à synchroniser.',
+    };
+  }
+  const session = sessions.find((s) => s.id === rawSessionId.trim());
+  if (!session) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'SESSION_NOT_FOUND',
+      message: "La session sélectionnée n'existe plus.",
+    };
+  }
+  const spreadsheetId = extractSpreadsheetId(session.spreadsheetId);
+  if (!spreadsheetId) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'SESSION_NOT_CONFIGURED',
+      message:
+        "Aucun tableur Google n'est enregistré pour cette session. Enregistrez son URL dans Importer avant de synchroniser.",
+    };
+  }
+  if (isPlaceholderSpreadsheetId(spreadsheetId)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'SHEETS_PLACEHOLDER_ID',
+      message:
+        "Le tableur enregistré est un exemple ou un espace réservé. Enregistrez l'URL du vrai tableur de la session.",
+    };
+  }
+  return { ok: true, session: { ...session, spreadsheetId } };
 }
 
 export interface RejectedSample {
@@ -148,6 +205,7 @@ export async function syncSessionFromSheet(
     valid: 0,
     fresh: 0,
     refreshed: 0,
+    unchanged: 0,
     conflicts: 0,
     skippedRows: 0,
     failedRows: 0,
@@ -155,12 +213,19 @@ export async function syncSessionFromSheet(
     rejectedSample: [],
   };
 
-  const spreadsheetId = (session.spreadsheetId || '').trim();
+  const spreadsheetId = extractSpreadsheetId(session.spreadsheetId);
   if (!spreadsheetId) {
     return {
       ...base,
       outcome: 'skipped',
       skipReason: 'SESSION_NOT_CONFIGURED',
+    };
+  }
+  if (isPlaceholderSpreadsheetId(spreadsheetId)) {
+    return {
+      ...base,
+      outcome: 'skipped',
+      skipReason: 'SHEETS_PLACEHOLDER_ID',
     };
   }
 
@@ -177,9 +242,7 @@ export async function syncSessionFromSheet(
       {
         fetchRows: (id, tab) => fetchWithRetry(id, tab),
         findSession: async (id: string) =>
-          id === session.id
-            ? { id: session.id, spreadsheetId: session.spreadsheetId }
-            : null,
+          id === session.id ? { id: session.id, spreadsheetId } : null,
         listTabs: async (id: string) => listWorksheets(id),
       }
     );
@@ -211,7 +274,12 @@ export async function syncSessionFromSheet(
     }));
 
     const current = await getAppDataAsync('sheets-sync:base');
-    const currentRequests = current.requests;
+    // Repair legacy duplicates and reverse the short-lived auto-release
+    // before reconciling, so a previously rejected red row cannot be
+    // reported or persisted as non traitée on this sync.
+    const collapsed = collapseExactDuplicateIds(current.requests);
+    const normalized = restoreAutoReleasedRejections(collapsed.requests);
+    const currentRequests = normalized.requests;
     const scoped = currentRequests.filter((rq) => rq.schoolSessionId === session.id);
     const {
       nextRequests,
@@ -306,6 +374,37 @@ async function stampSyncHistory(result: SessionSyncResult): Promise<void> {
   }
 }
 
+/** Human-readable, secret-free sync outcome for the session status card. */
+export function formatSyncResultSummary(r: SessionSyncResult): string {
+  return r.outcome === 'synced'
+    ? `OK ${r.fresh} nouvelles, ${r.refreshed} actualisée(s), ${r.unchanged} inchangée(s), ${r.conflicts} conflit(s), ${r.skippedRows} ignorée(s) sur ${r.inspected}`
+    : r.outcome === 'skipped'
+      ? `Ignorée (${r.skipReason || 'non configurée'})`
+      : `Échec (${r.errorCode || 'SYNC_FAILED'})`;
+}
+
+/**
+ * Persists per-session last-sync status for the UI status display. Works for
+ * one selected session (manual header sync) or the inactive cron sweep.
+ * Best-effort: a status write can never invalidate synced records.
+ */
+export async function stampSyncStatus(results: SessionSyncResult[]): Promise<string> {
+  const completedAt = new Date().toISOString();
+  try {
+    const latest = await getAppDataAsync('sheets-sync:stamp');
+    const byId = new Map(results.map((r) => [r.sessionId, r]));
+    const stamped = (latest.schoolSessions || []).map((s) => {
+      const r = byId.get(s.id);
+      if (!r) return s;
+      return { ...s, lastSyncedAt: completedAt, lastSyncResult: formatSyncResultSummary(r) };
+    });
+    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:stamp');
+  } catch {
+    // Status stamping is best-effort; the record sync already persisted.
+  }
+  return completedAt;
+}
+
 /**
  * Syncs every school session that has a spreadsheet configured.
  * Sessions without configuration are reported as skipped, never failed.
@@ -324,24 +423,6 @@ export async function syncAllSessionsFromSheets(): Promise<SheetsSyncSummary> {
       })
     );
   }
-  const completedAt = new Date().toISOString();
-  try {
-    const latest = await getAppDataAsync('sheets-sync:stamp');
-    const byId = new Map(sessions.map((r) => [r.sessionId, r]));
-    const stamped = (latest.schoolSessions || []).map((s) => {
-      const r = byId.get(s.id);
-      if (!r) return s;
-      const summary =
-        r.outcome === 'synced'
-          ? `OK ${r.fresh} nouvelles, ${r.refreshed} actualisée(s), ${r.conflicts} conflit(s), ${r.skippedRows} ignorée(s) sur ${r.inspected}`
-          : r.outcome === 'skipped'
-            ? `Ignorée (${r.skipReason || 'non configurée'})`
-            : `Échec (${r.errorCode || 'SYNC_FAILED'})`;
-      return { ...s, lastSyncedAt: completedAt, lastSyncResult: summary };
-    });
-    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:stamp');
-  } catch {
-    // Status stamping is best-effort; record sync already persisted.
-  }
+  const completedAt = await stampSyncStatus(sessions);
   return { completedAt, sessions };
 }

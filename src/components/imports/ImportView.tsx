@@ -258,16 +258,17 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
   };
 
-  // Remember the last sheet link entered, per session (global fallback).
-  const sheetStorageKey = activeSession ? `odak.sheetUrl.${activeSession.id}` : 'odak.sheetUrl.last';
+  // Remember the last link entered for this session only. Never borrow a
+  // different session's URL, which would make the displayed config disagree
+  // with the session the header actually syncs.
+  const sheetStorageKey = activeSession ? `odak.sheetUrl.${activeSession.id}` : '';
 
   const handleSheetUrlChange = (value: string) => {
     setSheetUrl(value);
     try {
-      if (value.trim()) {
+      if (value.trim() && sheetStorageKey) {
         localStorage.setItem(sheetStorageKey, value);
-        localStorage.setItem('odak.sheetUrl.last', value);
-      } else {
+      } else if (sheetStorageKey) {
         localStorage.removeItem(sheetStorageKey);
       }
     } catch {
@@ -283,19 +284,19 @@ export const ImportView: React.FC<ImportViewProps> = ({
     );
     let remembered = '';
     try {
-      remembered =
-        (activeSession ? localStorage.getItem(`odak.sheetUrl.${activeSession.id}`) || '' : '') ||
-        localStorage.getItem('odak.sheetUrl.last') ||
-        '';
+      remembered = activeSession
+        ? localStorage.getItem(`odak.sheetUrl.${activeSession.id}`) || ''
+        : '';
     } catch {
       remembered = '';
     }
-    // The last link entered wins; the session's saved spreadsheet is the
-    // fallback. Never prefill a sample spreadsheet.
-    if (remembered.trim()) {
-      setSheetUrl(remembered);
-    } else if (activeSession?.spreadsheetId) {
+    // The session's saved spreadsheet is authoritative; a same-session typed
+    // link is only a fallback until it is explicitly saved. Never prefill a
+    // sample spreadsheet or another session's URL.
+    if (activeSession?.spreadsheetId) {
       setSheetUrl(`https://docs.google.com/spreadsheets/d/${activeSession.spreadsheetId}/edit`);
+    } else if (remembered.trim()) {
+      setSheetUrl(remembered);
     } else {
       setSheetUrl('');
     }

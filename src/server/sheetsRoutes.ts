@@ -22,7 +22,7 @@ import {
   testSheetsConnection,
 } from './googleSheets.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
-import { syncAllSessionsFromSheets, syncSessionFromSheet } from './sheetsSync.ts';
+import { resolveSyncTarget, stampSyncStatus, syncSessionFromSheet } from './sheetsSync.ts';
 import { canManageUsers } from './auth.ts';
 import { sheetsReadLimit, sheetsWriteLimit } from './rateLimit.ts';
 
@@ -196,19 +196,38 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
   router.get('/import-session', requireAuth, sheetsReadLimit(), handleImportSession);
 
   /**
-   * POST /api/sheets/sync — manual trigger of the automatic sync pipeline
-   * (same code path as Vercel Cron). Syncs every configured session,
-   * idempotent, decisions preserved. Per-session outcomes reported honestly:
-   * synced | skipped (not configured) | failed (error code, no secrets).
+   * POST /api/sheets/sync { schoolSessionId }
+   * Manual sync of exactly the selected session's saved spreadsheet. The
+   * server resolves the saved config itself and never trusts a spreadsheet
+   * ID from the client. Missing/unknown/unconfigured sessions fail closed
+   * instead of falling back to syncing every session.
    */
-  router.post('/sync', requireAuth, sheetsWriteLimit(), async (_req, res) => {
+  router.post('/sync', requireAuth, sheetsWriteLimit(), async (req, res) => {
     try {
-      const summary = await syncAllSessionsFromSheets();
-      res.json({ success: true, ...summary });
-    } catch (err: any) {
+      const data = await getAppDataAsync('sheets-sync:resolve');
+      const resolved = resolveSyncTarget(
+        (data.schoolSessions || []).map((s) => ({
+          id: s.id,
+          shortCode: s.shortCode,
+          spreadsheetId: (s as { spreadsheetId?: string }).spreadsheetId,
+        })),
+        req.body?.schoolSessionId
+      );
+      if (!resolved.ok) {
+        res.status(resolved.status).json({
+          error: resolved.error,
+          message: resolved.message,
+          sessions: [],
+        });
+        return;
+      }
+      const result = await syncSessionFromSheet(resolved.session);
+      const completedAt = await stampSyncStatus([result]);
+      res.json({ success: true, completedAt, sessions: [result] });
+    } catch {
       res.status(500).json({
         error: 'SYNC_FAILED',
-        message: 'Échec de la synchronisation automatique.',
+        message: 'Échec de la synchronisation de la session sélectionnée.',
         completedAt: new Date().toISOString(),
         sessions: [],
       });

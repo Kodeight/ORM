@@ -88,6 +88,12 @@ export function runSheetsFormatTests(): SheetsFormatTestSummary {
     'Real 44-char ID containing "xxx" is not rejected as a placeholder',
     isPlaceholderSpreadsheetId(idWithXxx) === false
   );
+  check(
+    'Short example/demo spreadsheet labels are rejected as placeholders',
+    isPlaceholderSpreadsheetId('example-spreadsheet-id') === true &&
+      isPlaceholderSpreadsheetId('demo_sheet') === true &&
+      isPlaceholderSpreadsheetId('sample') === true
+  );
 
   // Server re-exports behave identically (single source of truth).
   const samples = [REAL_URL, REAL_ID, 'short', '', 'your_google_spreadsheet_id', idWithExample, idWithXxx];

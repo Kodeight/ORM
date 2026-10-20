@@ -63,6 +63,10 @@ export function isPlaceholderSpreadsheetId(id: unknown): boolean {
     return true;
   }
 
+  // Short demo/example labels (never a real 44-char Google ID that merely
+  // happens to contain the word "example").
+  if (trimmed.length < 30 && /^(example|demo|sample)([-_ ]|$)/i.test(lower)) return true;
+
   // Obvious non-IDs: too short or contains invalid characters like whitespace or slashes
   if (trimmed.length < 15 || /[\s/]/.test(trimmed)) return true;
   return false;

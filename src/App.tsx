@@ -29,7 +29,7 @@ import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/sche
 import { ApiClient, getAuthHeaders } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
-import { collapseExactDuplicateIds, isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers } from './services/planningManage';
+import { collapseExactDuplicateIds, isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers, restoreAutoReleasedRejections } from './services/planningManage';
 import { applyHistorySnapshots, historyEntryStale } from './services/historyUtils';
 import { parseRequestsQuery, pathForSection, sectionFromPath } from './services/routing';
 import { markAnalysisStaleIfChanged } from './services/aiAnalysisUtils';
@@ -68,11 +68,13 @@ export default function App() {
   // skeletons instead of misleading zeros only before this point, never on
   // background refreshes.
   const [dataReady, setDataReady] = useState(false);
-  const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>(() =>
-    sectionFromPath(window.location.pathname) === 'requests'
+  const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>(() => {
+    if (sectionFromPath(window.location.pathname) !== 'requests') return 'ALL';
+    // No explicit ?treatment means the production default: non traitées.
+    return new URLSearchParams(window.location.search).has('treatment')
       ? parseRequestsQuery(window.location.search).treatment
-      : 'ALL'
-  );
+      : 'UNTREATED';
+  });
   const [requestsInitialSearch, setRequestsInitialSearch] = useState<string>(() =>
     sectionFromPath(window.location.pathname) === 'requests'
       ? parseRequestsQuery(window.location.search).q
@@ -84,14 +86,15 @@ export default function App() {
    * page has a working URL (direct open, refresh, Back/Forward, new tab).
    */
   const navigate = (section: NavSection, filter?: string) => {
-    if (filter !== undefined && section === 'requests') {
-      setRequestsInitialFilter(filter);
+    const effectiveFilter = section === 'requests' ? filter ?? 'UNTREATED' : undefined;
+    if (effectiveFilter !== undefined) {
+      setRequestsInitialFilter(effectiveFilter);
     }
     setCurrentSection(section);
     try {
       const url =
-        section === 'requests' && filter !== undefined
-          ? pathForSection(section, { treatment: filter })
+        effectiveFilter !== undefined
+          ? pathForSection(section, { treatment: effectiveFilter })
           : pathForSection(section);
       window.history.pushState({ section }, '', url);
     } catch {
@@ -106,7 +109,11 @@ export default function App() {
       setCurrentSection(section);
       if (section === 'requests') {
         const parsed = parseRequestsQuery(window.location.search);
-        setRequestsInitialFilter(parsed.treatment);
+        setRequestsInitialFilter(
+          new URLSearchParams(window.location.search).has('treatment')
+            ? parsed.treatment
+            : 'UNTREATED'
+        );
         setRequestsInitialSearch(parsed.q);
       }
     };
@@ -180,6 +187,31 @@ export default function App() {
   const syncInFlightRef = useRef(false);
   const handleManualRefresh = async () => {
     if (syncInFlightRef.current) return;
+    // Sync exactly the session selected in the header. Never fall back to
+    // schoolSessions[0] or to a client-supplied spreadsheet ID.
+    const syncSession = schoolSessions.find((s) => s.id === activeSessionId);
+    const syncErrorMessages: Record<string, string> = language === 'fr'
+      ? {
+          MISSING_SESSION_ID: 'Sélectionnez la session à synchroniser.',
+          SESSION_NOT_FOUND: "La session sélectionnée n'existe plus.",
+          SESSION_NOT_CONFIGURED: `Aucun tableur Google n'est enregistré pour ${syncSession?.shortCode || 'cette session'}. Enregistrez son URL dans Importer.`,
+          SHEETS_PLACEHOLDER_ID: `Le tableur enregistré pour ${syncSession?.shortCode || 'cette session'} est un exemple. Remplacez-le par le vrai tableur dans Importer.`,
+        }
+      : {
+          MISSING_SESSION_ID: 'Select the session to synchronize.',
+          SESSION_NOT_FOUND: 'The selected session no longer exists.',
+          SESSION_NOT_CONFIGURED: `No Google spreadsheet is saved for ${syncSession?.shortCode || 'this session'}. Save its URL in Import.`,
+          SHEETS_PLACEHOLDER_ID: `The spreadsheet saved for ${syncSession?.shortCode || 'this session'} is an example. Replace it with the real sheet in Import.`,
+        };
+    if (!syncSession) {
+      showToast(syncErrorMessages.MISSING_SESSION_ID, 'error');
+      return;
+    }
+    if (!(syncSession.spreadsheetId || '').trim()) {
+      showToast(syncErrorMessages.SESSION_NOT_CONFIGURED, 'error');
+      return;
+    }
+
     syncInFlightRef.current = true;
     setIsRefreshing(true);
     try {
@@ -187,26 +219,42 @@ export default function App() {
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
+        body: JSON.stringify({ schoolSessionId: syncSession.id }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
-        showToast(`Synchronisation impossible (${data?.error || `HTTP_${res.status}`}).`, 'error');
+        const errorCode = data?.error;
+        showToast(
+          syncErrorMessages[errorCode] ||
+            data?.message ||
+            `Synchronisation impossible (HTTP_${res.status}).`,
+          'error'
+        );
         return;
       }
-      const sessions: any[] = Array.isArray(data.sessions) ? data.sessions : [];
-      const fresh = sessions.reduce((n, s) => n + (s.fresh || 0), 0);
-      const refreshed = sessions.reduce((n, s) => n + (s.refreshed || 0), 0);
-      const conflicts = sessions.reduce((n, s) => n + (s.conflicts || 0), 0);
-      const unchanged = sessions.reduce((n, s) => n + (s.unchanged || 0), 0);
-      const failed = sessions.filter((s) => s.outcome === 'failed').length;
+      const sessionResult = Array.isArray(data.sessions) ? data.sessions[0] : null;
+      if (!sessionResult) {
+        showToast('Synchronisation impossible : réponse serveur incomplète.', 'error');
+        return;
+      }
+      const fresh = sessionResult.fresh || 0;
+      const refreshed = sessionResult.refreshed || 0;
+      const conflicts = sessionResult.conflicts || 0;
+      const unchanged = sessionResult.unchanged || 0;
       const reloadOk = await loadPersistedData();
       if (!reloadOk) {
         showToast('Synchronisation terminée mais le rechargement a échoué. Réessayez.', 'error');
         return;
       }
-      if (failed > 0) {
+      if (sessionResult.outcome === 'failed') {
         showToast(
-          `Synchronisation partielle : ${fresh} nouvelle(s), ${refreshed} actualisée(s), ${unchanged} inchangée(s), ${failed} session(s) en échec.`,
+          `Synchronisation échouée pour ${syncSession.shortCode} (${sessionResult.errorCode || 'SYNC_FAILED'}). Aucune donnée existante modifiée.`,
+          'error'
+        );
+      } else if (sessionResult.outcome === 'skipped') {
+        showToast(
+          syncErrorMessages[sessionResult.skipReason] ||
+            `Synchronisation ignorée pour ${syncSession.shortCode}.`,
           'error'
         );
       } else if (fresh === 0 && refreshed === 0 && conflicts === 0) {
@@ -314,14 +362,15 @@ export default function App() {
       // import defaults (t-weber + default schedule + GRP-*-SOIR) get those
       // fields cleared. Runs once — repaired records no longer match.
       const collapsed = collapseExactDuplicateIds(data.requests || []);
-      const repaired = repairFabricatedImportFields(collapsed.requests);
+      const restored = restoreAutoReleasedRejections(collapsed.requests);
+      const repaired = repairFabricatedImportFields(restored.requests);
       setRequests(repaired.requests);
       setExceptions(data.exceptions || []);
       if (data.schedulingConfig) setSchedulingConfig(data.schedulingConfig);
       loadFailuresRef.current = 0;
       if (pollPaused) setPollPaused(false);
       setDataError(null);
-      if (repaired.repairedCount > 0 || collapsed.collapsedCount > 0) {
+      if (repaired.repairedCount > 0 || collapsed.collapsedCount > 0 || restored.restoredCount > 0) {
         syncToServer({ requests: repaired.requests });
         const parts: string[] = [];
         if (repaired.repairedCount > 0) {
@@ -329,6 +378,9 @@ export default function App() {
         }
         if (collapsed.collapsedCount > 0) {
           parts.push(`${collapsed.collapsedCount} doublon(s) exact(s) supprimé(s)`);
+        }
+        if (restored.restoredCount > 0) {
+          parts.push(`${restored.restoredCount} rejet(s) rouge(s) restauré(s)`);
         }
         showToast(`${parts.join(' ; ')} : décisions conservées.`, 'info');
       }
@@ -853,7 +905,7 @@ export default function App() {
     );
     if (freshCount === 0 && conflictCount === 0 && refreshedCount === 0) {
       showToast('Aucune nouvelle demande : doublons ignorés.', 'info');
-      navigate('requests');
+      navigate('requests', 'ALL');
       return;
     }
     setRequests(nextRequests);
@@ -871,7 +923,7 @@ export default function App() {
       if (conflictCount > 0) parts.push(`${conflictCount} conflit(s) source à vérifier`);
       showToast(`Import : ${parts.join(', ')}.`);
     });
-    navigate('requests');
+    navigate('requests', 'ALL');
   };
 
   // Development Fixtures Loader (RULE 2)
@@ -1006,7 +1058,7 @@ export default function App() {
                 isLoading={!dataReady}
                 onNavigate={handleDashboardNavigate}
                 onSelectSession={handleSelectActiveSession}
-                onRetryLoad={handleManualRefresh}
+                onRetryLoad={() => void loadPersistedData()}
                 onOpenRequest={(req) => {
                   setSelectedRequestForDetail(req);
                   navigate('requests');
@@ -1174,7 +1226,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-16 lg:bottom-6 right-6 z-50 animate-bounce">
+        <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-6 right-6 z-50 animate-bounce">
           <div
             className={`px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold text-white flex items-center gap-2 ${
               toastMessage.type === 'error'

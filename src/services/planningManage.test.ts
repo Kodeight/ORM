@@ -28,6 +28,7 @@ import {
   reconcileImport,
   repairFabricatedImportFields,
   replacePlanningLessons,
+  restoreAutoReleasedRejections,
   resolveTeachers,
   sortRequests,
   sourceRowNumberOf,
@@ -890,6 +891,49 @@ export function runPlanningManageTests(): PlanningManageSummary {
     multiRefresh.nextRequests.find((r) => r.id === 'REQ-DATES')?.missedDates?.join(',') ===
       '2026-09-06,2026-09-13'
   );
+
+  // --- Targeted correction of the historical auto-release ---
+  const released = req({
+    id: 'REQ-RELEASED-1',
+    status: 'READY_FOR_REVIEW',
+    sourceStatus: 'untreated',
+    availabilityStatus: 'NOT_CHECKED',
+    zoomStatus: 'MISSING',
+    auditLog: [
+      {
+        id: 'aud-release-1',
+        timestamp: '01/01/2026',
+        action: 'RELEASE_AUTO_REJECT',
+        performedBy: 'Pipeline ODAK',
+        details: 'historical',
+      },
+    ],
+  });
+  const restored = restoreAutoReleasedRejections([released]);
+  check(
+    'Auto-released red imports return to rejected with an audit entry',
+    restored.restoredCount === 1 &&
+      restored.requests[0].status === 'CANCELLED' &&
+      restored.requests[0].sourceStatus === 'rejected' &&
+      restored.requests[0].auditLog?.[0].action === 'RESTORE_AUTO_REJECT'
+  );
+  const laterDecision = restoreAutoReleasedRejections([
+    {
+      ...released,
+      auditLog: [
+        { id: 'aud-later', timestamp: '02/01/2026', action: 'TREATMENT_STATUS', performedBy: 'Admin', details: '' },
+        ...(released.auditLog || []),
+      ],
+    },
+  ]);
+  check(
+    'A later manual treatment decision is never overwritten',
+    laterDecision.restoredCount === 0 && laterDecision.requests[0].status === 'READY_FOR_REVIEW'
+  );
+  const unknownStatus = categorizeRequest(
+    req({ id: 'REQ-UNKNOWN', status: 'BROKEN' as MakeUpRequest['status'], sourceStatus: 'mystery' as never })
+  );
+  check('Unknown persisted statuses surface as needs review', unknownStatus === 'NEEDS_REVIEW');
 
   return { passed, failed, logs };
 }

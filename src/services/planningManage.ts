@@ -755,14 +755,6 @@ export type TreatmentCategory =
   | 'PLANNED_OTHER'
   | 'NEEDS_REVIEW';
 
-export const TREATMENT_CATEGORY_LABELS: Record<TreatmentCategory, string> = {
-  UNTREATED: 'Non traitée',
-  REJECTED: 'Refusée',
-  PLANNED_TODAY: 'Programmée le même jour',
-  PLANNED_OTHER: 'Programmée un autre jour',
-  NEEDS_REVIEW: 'À vérifier',
-};
-
 /**
  * Derives one display category per request. Truthful precedence:
  * 1. Cancelled workflow status or rejected source color → REJECTED.
@@ -796,6 +788,29 @@ export function categorizeRequest(
     return 'NEEDS_REVIEW';
   }
 
+  const knownSourceStatuses = new Set([
+    'planned_other_day',
+    'planned_today',
+    'rejected',
+    'untreated',
+    'needs_review',
+  ]);
+  const knownRequestStatuses = new Set([
+    'NEW',
+    'READY_FOR_REVIEW',
+    'NEEDS_REVIEW',
+    'AWAITING_STUDENT',
+    'APPROVED',
+    'CONFIRMED',
+    'COMPLETED',
+    'CANCELLED',
+    'UNRESOLVED',
+    'TREATED',
+  ]);
+  // An unrecognized persisted source/status is ambiguous, never silently
+  // treated as non traitée or rejected.
+  if (req.sourceStatus && !knownSourceStatuses.has(req.sourceStatus)) return 'NEEDS_REVIEW';
+  if (req.status && !knownRequestStatuses.has(req.status)) return 'NEEDS_REVIEW';
   if (req.sourceStatus === 'needs_review' || req.status === 'NEEDS_REVIEW') return 'NEEDS_REVIEW';
   return 'UNTREATED';
 }
@@ -1178,6 +1193,50 @@ export function repairFabricatedImportFields(
     };
   });
   return { requests: next, repairedCount: repairedIds.length, repairedIds };
+}
+
+/**
+ * Reverses the short-lived historical auto-release of red source rows.
+ * Only records whose latest audit entry is exactly RELEASE_AUTO_REJECT and
+ * that still carry the untouched post-release state are restored; any later
+ * treatment decision or assignment is left untouched. Pure and auditable.
+ */
+export function restoreAutoReleasedRejections(requests: MakeUpRequest[]): {
+  requests: MakeUpRequest[];
+  restoredCount: number;
+  restoredIds: string[];
+} {
+  const restoredIds: string[] = [];
+  const next = requests.map((r) => {
+    const latestAudit = (r.auditLog || [])[0];
+    const untouchedAfterRelease =
+      r.status === 'READY_FOR_REVIEW' &&
+      r.sourceStatus === 'untreated' &&
+      r.availabilityStatus === 'NOT_CHECKED' &&
+      r.zoomStatus === 'MISSING' &&
+      !r.confirmedSlotId &&
+      !r.scheduledDate &&
+      !r.confirmedLesson;
+    if (latestAudit?.action !== 'RELEASE_AUTO_REJECT' || !untouchedAfterRelease) return r;
+    restoredIds.push(r.id);
+    return {
+      ...r,
+      status: 'CANCELLED' as const,
+      sourceStatus: 'rejected' as const,
+      auditLog: [
+        {
+          id: `aud-restore-reject-${Date.now().toString(36)}-${r.id}`,
+          timestamp: new Date().toLocaleString(),
+          action: 'RESTORE_AUTO_REJECT',
+          performedBy: 'Pipeline ODAK',
+          details:
+            'Rejet rouge du tableur restauré : la libération automatique historique est annulée sans toucher aux décisions ultérieures.',
+        },
+        ...r.auditLog,
+      ],
+    };
+  });
+  return { requests: next, restoredCount: restoredIds.length, restoredIds };
 }
 
 // ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
  * Unit tests for automatic-sync helpers. Live Google/DB sync is verified
  * via the sync status UI + server logs, never unit-tested with secrets.
  */
-import { isSyncErrorTransient } from './sheetsSync.ts';
+import { isSyncErrorTransient, resolveSyncTarget } from './sheetsSync.ts';
 
 export interface SheetsSyncTestSummary {
   passed: number;
@@ -36,6 +36,40 @@ export function runSheetsSyncTests(): SheetsSyncTestSummary {
       !isSyncErrorTransient({ code: 'MISSING_WORKSHEET' })
   );
   check('Empty errors are NOT retried', !isSyncErrorTransient(null) && !isSyncErrorTransient({}));
+
+  const sessions = [
+    { id: 'sess-a', shortCode: 'A1', spreadsheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz12345' },
+    { id: 'sess-empty', shortCode: 'A2', spreadsheetId: '' },
+    { id: 'sess-demo', shortCode: 'A3', spreadsheetId: 'example-spreadsheet-id' },
+  ];
+  const missing = resolveSyncTarget(sessions, '');
+  check(
+    'Manual sync rejects a missing session ID',
+    !missing.ok && missing.error === 'MISSING_SESSION_ID'
+  );
+  const unknown = resolveSyncTarget(sessions, 'sess-other');
+  check(
+    'Manual sync cannot fall back to another session',
+    !unknown.ok && unknown.status === 404 && unknown.error === 'SESSION_NOT_FOUND'
+  );
+  const unconfigured = resolveSyncTarget(sessions, 'sess-empty');
+  check(
+    'Manual sync fails closed when the selected session has no sheet',
+    !unconfigured.ok && unconfigured.error === 'SESSION_NOT_CONFIGURED'
+  );
+  const placeholder = resolveSyncTarget(sessions, 'sess-demo');
+  check(
+    'Manual sync rejects placeholder/example spreadsheets',
+    !placeholder.ok && placeholder.error === 'SHEETS_PLACEHOLDER_ID'
+  );
+  const urlSaved = resolveSyncTarget(
+    [{ id: 'sess-url', shortCode: 'B1', spreadsheetId: 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz12345/edit' }],
+    'sess-url'
+  );
+  check(
+    'Manual sync resolves exactly the selected saved session',
+    urlSaved.ok && urlSaved.session.id === 'sess-url' && urlSaved.session.spreadsheetId === '1AbCdEfGhIjKlMnOpQrStUvWxYz12345'
+  );
 
   return { passed, failed, logs };
 }

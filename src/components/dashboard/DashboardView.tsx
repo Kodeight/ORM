@@ -42,7 +42,6 @@ import {
   displayLessonTitle,
   explainNeedsReview,
   isAwaitingTreatment,
-  TREATMENT_CATEGORY_LABELS,
   type TreatmentCategory,
 } from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
@@ -142,6 +141,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const d = t.dashboard;
+  const treatmentCategoryLabels: Record<TreatmentCategory, string> = {
+    UNTREATED: t.treatment.statusUntreated,
+    REJECTED: t.treatment.statusRejected,
+    PLANNED_TODAY: t.treatment.statusToday,
+    PLANNED_OTHER: t.treatment.statusOther,
+    NEEDS_REVIEW: d.statusReview,
+  };
   const reduceMotion = useReducedMotion();
 
   // Dashboard-local filters (session comes exclusively from the global header selector).
@@ -490,7 +496,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ) : (
         <PageSection className="odak-glass rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
           <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wide">{d.stripTitle}</span>
-          {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
+          {(Object.keys(treatmentCategoryLabels) as TreatmentCategory[]).map((cat) => (
             <button
               key={cat}
               onClick={() => onNavigate('requests', cat)}
@@ -498,7 +504,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               className="flex items-center gap-1.5 text-xs cursor-pointer group active:scale-95 transition"
             >
               <span className={`w-2 h-2 rounded-full ${TREATMENT_DOT_CLASSES[cat]}`} />
-              <span className="text-neutral-300 group-hover:text-white transition">{TREATMENT_CATEGORY_LABELS[cat]}</span>
+              <span className="text-neutral-300 group-hover:text-white transition">{treatmentCategoryLabels[cat]}</span>
               <CountUp value={catCounts[cat]} className="font-bold text-white tabular-nums" />
             </button>
           ))}

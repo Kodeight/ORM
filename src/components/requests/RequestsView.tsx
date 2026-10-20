@@ -24,7 +24,7 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, TREATMENT_CATEGORY_LABELS, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
@@ -32,6 +32,14 @@ import { TreatmentClient } from '../../services/treatmentClient';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
 type DirectStatus = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED';
+
+const TREATMENT_CATEGORIES: TreatmentCategory[] = [
+  'UNTREATED',
+  'PLANNED_TODAY',
+  'PLANNED_OTHER',
+  'REJECTED',
+  'NEEDS_REVIEW',
+];
 
 const DIRECT_STATUS_ORDER: DirectStatus[] = ['UNTREATED', 'PLANNED_TODAY', 'PLANNED_OTHER', 'REJECTED'];
 
@@ -221,6 +229,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   loadError = null,
 }) => {
   const { t } = useLanguage();
+  const treatmentCategoryLabels: Record<TreatmentCategory, string> = {
+    UNTREATED: t.treatment.statusUntreated,
+    REJECTED: t.treatment.statusRejected,
+    PLANNED_TODAY: t.treatment.statusToday,
+    PLANNED_OTHER: t.treatment.statusOther,
+    NEEDS_REVIEW: t.dashboard.statusReview,
+  };
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
 
   // Sync search text when navigating via URL (Back/Forward/shared links).
@@ -228,30 +243,36 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     setSearchQuery(initialSearchQuery);
   }, [initialSearchQuery]);
   const isTreatmentInitial =
-    !!initialFilter &&
-    (Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).includes(
-      initialFilter as TreatmentCategory
-    );
+    !!initialFilter && TREATMENT_CATEGORIES.includes(initialFilter as TreatmentCategory);
   const [statusFilter, setStatusFilter] = useState<string>(!isTreatmentInitial && initialFilter ? initialFilter : 'ALL');
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
   const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>(
-    isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'
+    isTreatmentInitial
+      ? (initialFilter as TreatmentCategory)
+      : initialFilter
+        ? 'ALL'
+        : 'UNTREATED'
   );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
 
-  // Sync filter state when initialFilter changes (e.g., dashboard card navigation)
+  // Sync filter state when initialFilter changes (e.g., dashboard card navigation).
+  // No filter means the production default: non traitées only. An explicit
+  // ALL must still show every treatment category.
   useEffect(() => {
-    if (!initialFilter || initialFilter === 'ALL') {
+    if (!initialFilter) {
+      setTreatmentFilter('UNTREATED');
+      setStatusFilter('ALL');
+      return;
+    }
+    if (initialFilter === 'ALL') {
       setTreatmentFilter('ALL');
       setStatusFilter('ALL');
       return;
     }
-    const isTreatCat = (Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).includes(
-      initialFilter as TreatmentCategory
-    );
+    const isTreatCat = TREATMENT_CATEGORIES.includes(initialFilter as TreatmentCategory);
     if (isTreatCat) {
       setTreatmentFilter(initialFilter as TreatmentCategory);
       setStatusFilter('ALL');
@@ -790,7 +811,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-white whitespace-nowrap">
         {dots[cat] && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[cat]}`} aria-hidden="true" />}
-        {TREATMENT_CATEGORY_LABELS[cat]}
+        {treatmentCategoryLabels[cat]}
       </span>
     );
   };
@@ -983,9 +1004,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
             >
               <option value="ALL">{t.requests.treatmentAll}</option>
-              {(Object.keys(TREATMENT_CATEGORY_LABELS) as TreatmentCategory[]).map((cat) => (
+              {TREATMENT_CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
-                  {TREATMENT_CATEGORY_LABELS[cat]}
+                  {treatmentCategoryLabels[cat]}
                 </option>
               ))}
             </select>
