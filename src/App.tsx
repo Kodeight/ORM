@@ -972,7 +972,7 @@ export default function App() {
   // 2. Initial Session Check Screen (logoless, centered, large spinner)
   if (isVerifyingSession) {
     return (
-      <div className="min-h-dvh bg-neutral-950 flex flex-col justify-center items-center p-6 text-white select-none">
+      <div className="min-h-dvh h-full w-full bg-[#08080A] flex flex-col justify-center items-center p-6 text-white select-none" style={{ height: '100dvh' }}>
         <div className="w-10 h-10 border-[3px] border-neutral-700 border-t-red-600 rounded-full animate-spin mb-4" role="status" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...
@@ -990,7 +990,7 @@ export default function App() {
   // Heights use dvh with vh fallback for dynamic mobile viewports.
   return (
     <div
-      className="flex h-screen bg-[#08080A] text-neutral-100 font-sans overflow-hidden overflow-x-clip"
+      className="flex h-screen bg-[#08080A] text-neutral-100 font-sans overflow-hidden"
       style={{ height: '100dvh' }}
     >
       {/* Desktop Dark Sidebar */}
@@ -1032,7 +1032,7 @@ export default function App() {
             Shared bottom rule (mobile): 56px nav (h-14) + bottom safe-area
             + 16px breathing room, so the last action scrolls fully above
             the fixed navigation. Desktop keeps its own spacing. */}
-        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8'}`}>
+        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-14 lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+1rem)] lg:pb-8'}`}>
           <AnimatePresence>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views

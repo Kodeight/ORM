@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   LayoutDashboard,
   Inbox,
@@ -42,10 +43,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   const moreActive = currentSection === 'more' ||
     !['dashboard', 'requests', 'timetable', 'slots'].includes(currentSection);
 
-  return (
+  const navContent = (
     <nav
       aria-label="Mobile Navigation"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#08080A] border-t border-neutral-800 pb-[env(safe-area-inset-bottom)]"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#08080A] border-t border-neutral-800"
     >
       <div className="grid grid-cols-5 h-14 items-center">
         {mainBottomTabs.map((tab) => {
@@ -96,4 +97,9 @@ export const MobileNav: React.FC<MobileNavProps> = ({
       </div>
     </nav>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(navContent, document.body);
+  }
+  return navContent;
 };

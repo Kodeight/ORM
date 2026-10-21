@@ -96,8 +96,9 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
     'w-full p-2 bg-black/60 border border-white/10 text-neutral-100 rounded-lg text-xs [color-scheme:dark] focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-60 placeholder:text-neutral-400';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs" role="dialog" aria-modal="true">
-      <div className="odak-modal-scroll bg-[#0B0B0D] border border-white/10 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl p-5 sm:p-6 text-white">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
+      <div className="fixed inset-0 odak-modal-overlay" onClick={onClose} />
+      <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-white/10 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
         <div className="flex items-center justify-between pb-3 border-b border-white/10">
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-white">Modifier la séance</h3>

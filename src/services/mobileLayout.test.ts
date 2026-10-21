@@ -61,14 +61,14 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   check('Desktop selector row hidden on phones', header.includes('hidden sm:'));
   check('Session selector is full-width on phones', header.includes('fullWidth'));
 
-  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) + bottom inset + margin.
+  // 3. Shared bottom rule = nav height (h-14 = 3.5rem).
   check(
-    'Bottom nav is h-14 with bottom safe-area',
-    mobileNav.includes('h-14') && mobileNav.includes('env(safe-area-inset-bottom)')
+    'Bottom nav is h-14 with fixed positioning',
+    mobileNav.includes('h-14') && mobileNav.includes('fixed')
   );
   check(
-    'Main content clears nav + inset + breathing room on mobile',
-    app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)]') && app.includes('lg:pb-8')
+    'Main content clears nav + breathing room on mobile',
+    app.includes('pb-[calc(3.5rem+1rem)]') && app.includes('lg:pb-8')
   );
 
   // 4. Dynamic viewport heights with fallback.
@@ -91,8 +91,8 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       manifest.background_color === '#08080A' && manifest.theme_color === '#08080A'
     );
     check(
-      'Bottom nav paints the shell colour through the safe area',
-      mobileNav.includes('bg-[#08080A]') && mobileNav.includes('pb-[env(safe-area-inset-bottom)]')
+      'Bottom nav paints the shell colour',
+      mobileNav.includes('bg-[#08080A]')
     );
     check(
       'Root background fills the viewport with the shell colour',

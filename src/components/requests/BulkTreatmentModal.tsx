@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Loader2, CheckCircle, Copy, Download } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -265,10 +266,14 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>;
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true">
-      <div className="absolute inset-0 bg-black/70" onClick={onClose} />
-      <div className="odak-modal-scroll relative w-full max-w-4xl max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] text-neutral-100 rounded-2xl border border-white/10 shadow-2xl p-5 space-y-4">
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="fixed inset-0 odak-modal-overlay" onClick={onClose} />
+      <div className="odak-modal-scroll relative w-full max-w-4xl max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto overscroll-contain bg-[#0B0B0D] text-neutral-100 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl border-t sm:border border-white/10 shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
         <div className="flex items-start justify-between pb-3 border-b border-white/10">
           <div>
             <h2 className="text-base font-bold text-white">
@@ -408,4 +413,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

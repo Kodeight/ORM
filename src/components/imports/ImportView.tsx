@@ -901,9 +901,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
             {/* Reset confirmation dialog */}
             {resetOpen && activeSession && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-                <div className="absolute inset-0 bg-black/70" onClick={() => setResetOpen(false)} />
-                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
+              <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
+                <div className="fixed inset-0 odak-modal-overlay" onClick={() => setResetOpen(false)} />
+                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-red-500/30 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
                   <ul className="text-neutral-300 space-y-1 leading-relaxed">
@@ -950,9 +950,9 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
             {/* Delete-ALL confirmation dialog */}
             {deleteOpen && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-                <div className="absolute inset-0 bg-black/70" onClick={() => setDeleteOpen(false)} />
-                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0B0B0D] rounded-2xl border border-red-500/30 p-5 space-y-3 text-xs">
+              <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
+                <div className="fixed inset-0 odak-modal-overlay" onClick={() => setDeleteOpen(false)} />
+                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-red-500/30 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.deleteAll.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">
                     {t.deleteAll.explainer.replace('{count}', String(sessionRequests.length))}
