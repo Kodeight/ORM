@@ -432,3 +432,90 @@ html.theme-reveal-active::view-transition-new(root) {
 @media (prefers-reduced-motion: reduce) {
   html.theme-reveal-active::view-transition-new(root) { animation: none; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Dropdown scrollbar containment & border radii.
+ *
+ * Native <select> popups are browser-controlled and cannot be styled — they
+ * keep native behavior for accessibility. This CSS targets custom scrollable
+ * dropdown-like surfaces (portal popovers, modal bodies, audit-log scroll
+ * areas, any element that overflows within a rounded container).
+ *
+ * Strategy: outer container carries border-radius + overflow:hidden so the
+ * scrollbar (and any overflowing content) is clipped inside the rounded
+ * boundary. An inner scroll container carries overflow:auto so long lists
+ * remain scrollable. overscroll-behavior:contain keeps wheel/touch scrolling
+ * inside the dropdown and never chains to the page behind it.
+ * ------------------------------------------------------------------------- */
+
+/* Outer: clips everything (including scrollbar) inside rounded corners. */
+.odak-scroll-contain {
+  position: relative;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Inner: the actual scrollable region. Padding keeps content away from the
+   scrollbar track so the thumb never overlaps text or touch targets. */
+.odak-scroll-inner {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(156, 163, 175, 0.4) transparent;
+  -ms-overflow-style: none; /* hide IE/Edge scrollbar; track still clicks */
+  padding-right: 2px;       /* visual gutter so content never touches thumb */
+}
+.odak-scroll-inner::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.odak-scroll-inner::-webkit-scrollbar-track {
+  background: transparent;
+}
+.odak-scroll-inner::-webkit-scrollbar-thumb {
+  background: rgba(156, 163, 175, 0.4);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.odak-scroll-inner::-webkit-scrollbar-thumb:hover {
+  background: rgba(156, 163, 175, 0.6);
+}
+.odak-scroll-inner::-webkit-scrollbar-thumb:active {
+  background: rgba(156, 163, 175, 0.75);
+}
+
+/* Light theme scrollbar thumb contrast. */
+html[data-theme="light"] .odak-scroll-inner::-webkit-scrollbar-thumb {
+  background: rgba(96, 96, 104, 0.35);
+}
+html[data-theme="light"] .odak-scroll-inner::-webkit-scrollbar-thumb:hover {
+  background: rgba(96, 96, 104, 0.55);
+}
+
+/* Modal body scroll containment — wheel/touch stays inside the modal, never
+   chains to the page behind. Scrollbar stays within the rounded border. */
+.odak-modal-scroll-contain {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Audit log and similar inner scroll lists inside rounded cards. */
+.odak-scroll-list {
+  max-height: 36rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.odak-scroll-list::-webkit-scrollbar {
+  width: 6px;
+}
+.odak-scroll-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.odak-scroll-list::-webkit-scrollbar-thumb {
+  background: rgba(156, 163, 175, 0.35);
+  border-radius: 9999px;
+}
+html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
+  background: rgba(96, 96, 104, 0.3);
+}

@@ -9,6 +9,7 @@ import {
   History,
   UserCheck,
   FileSpreadsheet,
+  Edit,
 } from 'lucide-react';
 import {
   AvailabilityStatus,
@@ -24,7 +25,7 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, matchSubmittedGroupWithLevel, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { AIClient } from '../../services/aiClient';
@@ -311,6 +312,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [exceptionReason, setExceptionReason] = useState('');
   const [exceptionSent, setExceptionSent] = useState(false);
 
+  // Group correction inline-edit state (pencil icon beside submitted group).
+  const [groupEditMode, setGroupEditMode] = useState(false);
+  const [groupEditValue, setGroupEditValue] = useState('');
+  const [groupEditError, setGroupEditError] = useState<string | null>(null);
+  const [groupEditSuccess, setGroupEditSuccess] = useState<string | null>(null);
+  const [groupEditBusy, setGroupEditBusy] = useState(false);
+
   // Bulk STATUS change (distinct from bulk makeup scheduling): an explicit,
   // confirmable action that only writes the canonical persisted status.
   const [bulkStatus, setBulkStatus] = useState<DirectStatus>('UNTREATED');
@@ -356,6 +364,62 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       }
     } finally {
       setMatchLoading(false);
+    }
+  };
+
+  // Save an administrator group correction: validate against real Planning
+  // groups, persist the corrected value + resolved group, keep the original
+  // submittedGroup verbatim. Only the selected request is touched.
+  const handleSaveGroupCorrection = async () => {
+    if (!selectedRequest || groupEditBusy) return;
+    setGroupEditBusy(true);
+    setGroupEditError(null);
+    setGroupEditSuccess(null);
+    try {
+      const corrected = (groupEditValue || '').trim();
+      if (!corrected) {
+        setGroupEditError(t.requests.groupNotFound);
+        return;
+      }
+      const groups = groupsForRequest(selectedRequest);
+      const match = matchSubmittedGroupWithLevel(corrected, selectedRequest.level, groups);
+      if (match.state === 'missing' || match.state === 'unmatched') {
+        setGroupEditError(t.requests.groupNotFound);
+        return;
+      }
+      if (match.state === 'ambiguous') {
+        setGroupEditError(t.requests.groupAmbiguous);
+        return;
+      }
+      const resolvedGroup = match.candidates[0];
+      const updated: MakeUpRequest = {
+        ...selectedRequest,
+        groupCorrection: {
+          correctedGroup: corrected,
+          correctedAt: new Date().toLocaleString(),
+          correctedBy: t.common.coordinator,
+          resolvedGroup,
+        },
+        auditLog: [
+          {
+            id: `aud-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`,
+            timestamp: new Date().toLocaleString(),
+            action: 'GROUP_CORRECTION',
+            performedBy: t.common.coordinator,
+            details: `Groupe corrigé : "${corrected}" → "${resolvedGroup}"`,
+          },
+          ...selectedRequest.auditLog,
+        ],
+      };
+      onUpdateRequest(updated);
+      setSelectedRequest(updated);
+      setGroupEditSuccess(t.requests.groupEditSuccess);
+      setGroupEditMode(false);
+      setGroupEditValue(corrected);
+    } catch (err: any) {
+      setGroupEditError(err.serverMessage || t.requests.groupEditError);
+    } finally {
+      setGroupEditBusy(false);
     }
   };
 
@@ -1391,12 +1455,78 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
             {/* Context Card — submitted values only, never derived facts */}
             <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
-              <div className="flex justify-between gap-3">
+              <div className="flex justify-between gap-3 items-end">
                 <span className="text-neutral-400">{t.requests.submittedGroup}</span>
-                <span className="font-semibold text-neutral-100 text-right">{selectedRequest.regularGroupId ? `${selectedRequest.regularGroupId} (${selectedRequest.level})` : `${selectedRequest.level} · ${t.requests.groupMissing}`}</span>
+                <div className="flex items-center gap-2 text-right">
+                  {groupEditMode ? (
+                    <>
+                      <input
+                        value={groupEditValue}
+                        onChange={(e) => setGroupEditValue(e.target.value)}
+                        className="text-xs px-2 py-1 rounded-lg border border-white/10 bg-black/60 text-neutral-100 font-semibold min-w-[80px] focus:outline-none focus:ring-1 focus:ring-red-500"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleSaveGroupCorrection();
+                          if (e.key === 'Escape') {
+                            setGroupEditMode(false);
+                            setGroupEditValue(selectedRequest.submittedGroup || selectedRequest.regularGroupId || '');
+                          }
+                        }}
+                      />
+                      <button
+                        onClick={() => void handleSaveGroupCorrection()}
+                        disabled={groupEditBusy}
+                        className="px-2 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 text-[10px] font-bold transition disabled:opacity-50 cursor-pointer"
+                      >
+                        {t.common.save}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setGroupEditMode(false);
+                          setGroupEditValue(selectedRequest.submittedGroup || selectedRequest.regularGroupId || '');
+                        }}
+                        className="px-2 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-400 text-[10px] font-bold transition cursor-pointer"
+                      >
+                        {t.common.cancel}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-neutral-100">
+                        {selectedRequest.submittedGroup || selectedRequest.regularGroupId || t.requests.groupMissing}
+                      </span>
+                      {selectedRequest.submittedGroup && (
+                        <button
+                          onClick={() => {
+                            setGroupEditValue(selectedRequest.submittedGroup);
+                            setGroupEditError(null);
+                            setGroupEditSuccess(null);
+                            setGroupEditMode(true);
+                          }}
+                          className="p-1 text-neutral-400 hover:text-white hover:bg-white/10 rounded transition cursor-pointer"
+                          title={t.requests.groupCorrection}
+                          aria-label={t.requests.groupCorrection}
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {selectedRequest.groupCorrection && (
+                        <span className="text-[10px] text-emerald-300 ml-1" title={t.requests.groupResolvedPlanning}>
+                          ✓ {selectedRequest.groupCorrection.resolvedGroup}
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {groupEditError && (
+                    <span className="text-[10px] text-red-300 ml-1">{groupEditError}</span>
+                  )}
+                  {groupEditSuccess && (
+                    <span className="text-[10px] text-emerald-300 ml-1">{groupEditSuccess}</span>
+                  )}
+                </div>
               </div>
               {(() => {
-                const m = matchSubmittedGroup(selectedRequest.regularGroupId, groupsForRequest(selectedRequest));
+                const matchInput = selectedRequest.submittedGroup || selectedRequest.regularGroupId;
+                const m = matchSubmittedGroupWithLevel(matchInput, selectedRequest.level, groupsForRequest(selectedRequest));
                 if (m.state === 'exact' || m.state === 'normalized') {
                   return (
                     <div className="flex justify-between gap-3">

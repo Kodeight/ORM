@@ -289,6 +289,19 @@ export interface MakeUpRequest {
     suggestedAt: string;
     source: 'deterministic' | 'ai';
   };
+
+  /**
+   * Administrator group correction — an explicit manual override of the
+   * submitted group text, validated against real Planning groups.
+   * Stored separately from submittedGroup (the verbatim Google Forms value
+   * is never overwritten). Persisted to the server and survives sync.
+   */
+  groupCorrection?: {
+    correctedGroup: string;   // administrator's corrected group text
+    correctedAt: string;      // ISO timestamp
+    correctedBy: string;      // administrator who made the correction
+    resolvedGroup: string;    // the Planning group this resolved to
+  };
   
   // Matched / Proposed Booking
   proposedSlotId?: string;

@@ -22,6 +22,7 @@ import {
   lessonIdentityKey,
   LessonUpdateError,
   matchSubmittedGroup,
+  matchSubmittedGroupWithLevel,
   mergePlanningLessons,
   normalizeGroupName,
   partitionBulkStatusResults,
@@ -934,6 +935,87 @@ export function runPlanningManageTests(): PlanningManageSummary {
     req({ id: 'REQ-UNKNOWN', status: 'BROKEN' as MakeUpRequest['status'], sourceStatus: 'mystery' as never })
   );
   check('Unknown persisted statuses surface as needs review', unknownStatus === 'NEEDS_REVIEW');
+
+  // --- Level-aware group matching (§1.2: letter-only input uses student level) ---
+  const a2Groups = ['A2-F', 'A2-G', 'A2-3', 'A2A-SEPT26'];
+  const b1Groups = ['B1-I', 'B1-H', 'B1C-SEPT26'];
+  const mixedLevels = [...a2Groups, ...b1Groups];
+
+  check(
+    'Bare letter F matches A2-F with level A2',
+    matchSubmittedGroupWithLevel('F', 'A2', a2Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('F', 'A2', a2Groups).candidates[0] === 'A2-F'
+  );
+  check(
+    'Lowercase bare letter f matches A2-F with level A2',
+    matchSubmittedGroupWithLevel('f', 'A2', a2Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('f', 'A2', a2Groups).candidates[0] === 'A2-F'
+  );
+  check(
+    'Bare letter I matches B1-I with level B1',
+    matchSubmittedGroupWithLevel('I', 'B1', b1Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('I', 'B1', b1Groups).candidates[0] === 'B1-I'
+  );
+  check(
+    'Level-prefixed B1I matches B1-I with level B1',
+    matchSubmittedGroupWithLevel('B1I', 'B1', b1Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('B1I', 'B1', b1Groups).candidates[0] === 'B1-I'
+  );
+  check(
+    'Pipe B1| interpreted as B1-I when unambiguous',
+    matchSubmittedGroupWithLevel('B1|', 'B1', b1Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('B1|', 'B1', b1Groups).candidates[0] === 'B1-I'
+  );
+  check(
+    'Pipe with session suffix B1|-SEPT26 resolves',
+    matchSubmittedGroupWithLevel('B1|-SEPT26', 'B1', b1Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('B1|-SEPT26', 'B1', b1Groups).candidates[0] === 'B1C-SEPT26'
+  );
+  check(
+    'Bare letter without level stays unresolved (no level context)',
+    matchSubmittedGroupWithLevel('F', undefined, a2Groups).state !== 'normalized'
+  );
+  check(
+    'Empty level string falls back to direct match only',
+    matchSubmittedGroupWithLevel('F', '', a2Groups).state !== 'normalized'
+  );
+  check(
+    'Ambiguous bare letter stays ambiguous for review',
+    matchSubmittedGroupWithLevel('A', 'A1', ['A1-A', 'A1-B']).state === 'ambiguous'
+  );
+  check(
+    'Direct match still works with level context',
+    matchSubmittedGroupWithLevel('A2-3', 'A2', a2Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('A2-3', 'A2', a2Groups).candidates[0] === 'A2-3'
+  );
+  check(
+    'Separator variants with level context resolve',
+    matchSubmittedGroupWithLevel('a2_3', 'A2', a2Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('A2.3', 'A2', a2Groups).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('A2 3', 'A2', a2Groups).state === 'normalized'
+  );
+  check(
+    'Session-suffixed variant with level resolves',
+    matchSubmittedGroupWithLevel('A2A-SEPT26', 'A2', mixedLevels).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('A2A-SEPT26', 'A2', mixedLevels).candidates[0] === 'A2A-SEPT26'
+  );
+  check(
+    'Unknown group with level stays unmatched (never invented)',
+    matchSubmittedGroupWithLevel('ZZZ', 'A2', a2Groups).state === 'unmatched'
+  );
+  check(
+    'Empty submitted group with level is missing',
+    matchSubmittedGroupWithLevel('', 'A2', a2Groups).state === 'missing'
+  );
+  check(
+    'Bare letter matches across mixed-level pool when unambiguous',
+    matchSubmittedGroupWithLevel('F', 'A2', mixedLevels).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('F', 'A2', mixedLevels).candidates[0] === 'A2-F'
+  );
+  check(
+    'Bare letter ambiguous across levels when same letter exists in both',
+    matchSubmittedGroupWithLevel('F', 'A2', [...a2Groups, 'B1-F']).state === 'ambiguous'
+  );
 
   return { passed, failed, logs };
 }

@@ -1486,3 +1486,89 @@ export function matchSubmittedGroup(
 
   return { state: 'unmatched', candidates: [] };
 }
+
+/**
+ * Level-aware group matching. First tries direct matching of the submitted
+ * text against planning groups. When that yields no match and the input is
+ * a bare letter or short identifier (e.g. `F`, `f`, `I`, `B1I`, `B1|`),
+ * uses the student's known level as matching context:
+ *
+ *   - `A2` + `F`   → try `A2F`, `A2-F`, `A2 F` against planning groups
+ *   - `B1` + `I`   → try `B1I`, `B1-I`, `B1 I` against planning groups
+ *   - `B1` + `B1|` → treat `|` as possible letter (`B1I`), try with suffix stripping
+ *
+ * Returns ambiguous when multiple real groups remain plausible — never
+ * guesses. Never invents groups. Level may be undefined/missing: then only
+ * direct matching is attempted.
+ */
+export function matchSubmittedGroupWithLevel(
+  submitted: string,
+  level: string | undefined,
+  planningGroups: string[]
+): GroupMatch {
+  const raw = (submitted || '').trim();
+  if (!raw) return { state: 'missing', candidates: [] };
+
+  // Pass 1 – direct match (no level context).
+  const direct = matchSubmittedGroup(raw, planningGroups);
+  if (direct.state !== 'missing' && direct.state !== 'unmatched') return direct;
+
+  // Need level context for letter-only or short-identifier input.
+  if (!level || !level.trim()) return direct;
+
+  const levelNorm = level.trim();
+  const inputNorm = normalizeGroupName(raw);
+  if (!inputNorm) return direct;
+
+  // Determine if input is a bare letter or short identifier (1-2 chars)
+  // that likely omits the level prefix.
+  const isBareLetter = /^[A-ZÀ-ÖØ-Ýà-öø-ÿ]$/.test(inputNorm);
+  const isShortId = /^[A-ZÀ-ÖØ-Ýà-öø-ÿ]{1,2}$/.test(inputNorm) && inputNorm.length <= 2;
+  const hasPipe = raw.includes('|');
+
+  const levelVariants: string[] = [];
+
+  // Build candidate level-prefixed forms.
+  if (isBareLetter || isShortId || hasPipe) {
+    // Plain concatenation: A2 + F → A2F
+    levelVariants.push(`${levelNorm}${inputNorm}`);
+    // With hyphen: A2 + F → A2-F
+    levelVariants.push(`${levelNorm}-${inputNorm}`);
+    // With space: A2 + F → A2 F
+    levelVariants.push(`${levelNorm} ${inputNorm}`);
+
+    // Pipe interpretation: `B1|` → try `B1I` (| read as I), `B1L` (| read as L)
+    if (hasPipe) {
+      const pipeBase = raw.replace(/\|/g, '').trim();
+      const pipeBaseNorm = normalizeGroupName(pipeBase);
+      if (pipeBaseNorm) {
+        levelVariants.push(`${levelNorm}${pipeBaseNorm}`);   // B1I
+        levelVariants.push(`${levelNorm}-${pipeBaseNorm}`); // B1-I
+        levelVariants.push(`${levelNorm} ${pipeBaseNorm}`); // B1 I
+      }
+    }
+  }
+
+  // Try each level-prefixed variant against planning groups.
+  const allHits: string[] = [];
+  for (const variant of levelVariants) {
+    const m = matchSubmittedGroup(variant, planningGroups);
+    if (m.state === 'exact' || m.state === 'normalized') {
+      return m; // unambiguous hit — return immediately
+    }
+    if (m.state === 'ambiguous') {
+      allHits.push(...m.candidates);
+    }
+  }
+
+  // Deduplicate hits.
+  const uniqueHits = [...new Set(allHits)];
+  if (uniqueHits.length === 1) {
+    return { state: 'normalized', candidates: uniqueHits };
+  }
+  if (uniqueHits.length > 1) {
+    return { state: 'ambiguous', candidates: uniqueHits };
+  }
+
+  return direct;
+}
