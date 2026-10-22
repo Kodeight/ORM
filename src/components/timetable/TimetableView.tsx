@@ -500,89 +500,93 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           </div>
         </div>
 
-        {/* Level Selector Tabs & View Controls */}
-        <div className="mt-4 pt-4 border-t border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          {/* Level Filter Tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0" role="tablist" aria-label="Niveaux">
-            <button
-              onClick={() => setSelectedLevel('ALL')}
-              role="tab"
-              aria-selected={selectedLevel === 'ALL'}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap ${
-                selectedLevel === 'ALL'
-                  ? 'bg-white/10 border border-white/10 text-white shadow-sm font-semibold'
-                  : 'text-neutral-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              Tous
-            </button>
-            {SUPPORTED_LEVELS.map((lvl) => {
-              const count = sessionTimetable.filter((s) => (s.level || '').toUpperCase().startsWith(lvl)).length;
-              return (
+          {/* Level Filter Tabs & View Controls */}
+          <div className="mt-4 pt-4 border-t border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            {/* Level Filter Tabs — scrollable on mobile, wrapped on desktop */}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0" role="tablist" aria-label="Niveaux">
                 <button
-                  key={lvl}
+                  onClick={() => setSelectedLevel('ALL')}
                   role="tab"
-                  aria-selected={selectedLevel === lvl}
-                  onClick={() => setSelectedLevel(lvl)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5 whitespace-nowrap ${
-                    selectedLevel === lvl
-                      ? 'bg-red-600 text-white shadow-sm font-semibold'
+                  aria-selected={selectedLevel === 'ALL'}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap shrink-0 ${
+                    selectedLevel === 'ALL'
+                      ? 'bg-white/10 border border-white/10 text-white shadow-sm font-semibold'
                       : 'text-neutral-400 hover:text-white hover:bg-white/5'
                   }`}
                 >
-                  <span>{lvl}</span>
-                  <span className="text-[10px] tabular-nums font-mono opacity-80">({count})</span>
+                  Tous
                 </button>
-              );
-            })}
-          </div>
+                {SUPPORTED_LEVELS.map((lvl) => {
+                  const count = sessionTimetable.filter((s) => (s.level || '').toUpperCase().startsWith(lvl)).length;
+                  return (
+                    <button
+                      key={lvl}
+                      role="tab"
+                      aria-selected={selectedLevel === lvl}
+                      onClick={() => setSelectedLevel(lvl)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                        selectedLevel === lvl
+                          ? 'bg-red-600 text-white shadow-sm font-semibold'
+                          : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                      }`}
+                    >
+                      <span>{lvl}</span>
+                      <span className="text-[10px] tabular-nums font-mono opacity-80">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Filters toggle with active count */}
-            <button
-              onClick={() => setShowFilters((v) => !v)}
-              aria-expanded={showFilters}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
-                showFilters || activeFilterCount > 0
-                  ? 'bg-white/10 text-white border-white/10'
-                  : 'text-neutral-300 border-white/10 hover:border-white/30'
-              }`}
-            >
-              <Filter className="w-3.5 h-3.5" />
-              <span>Filtres</span>
-              {activeFilterCount > 0 && (
-                <span className="px-1.5 py-px text-[10px] font-bold rounded-full bg-red-600 text-white tabular-nums">
-                  {activeFilterCount}
-                </span>
-              )}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Filters toggle with active count */}
+              <button
+                onClick={() => setShowFilters((v) => !v)}
+                aria-expanded={showFilters}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer shrink-0 ${
+                  showFilters || activeFilterCount > 0
+                    ? 'bg-white/10 text-white border-white/10'
+                    : 'text-neutral-300 border-white/10 hover:border-white/30'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Filtres</span>
+                {activeFilterCount > 0 && (
+                  <span className="px-1.5 py-px text-[10px] font-bold rounded-full bg-red-600 text-white tabular-nums">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
 
-            {/* View toggle */}
-            <div className="flex items-center bg-white/10 p-0.5 rounded-lg border border-white/10">
-              <button
-                onClick={() => setViewMode('WEEK')}
-                className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'WEEK' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
-                }`}
-                title="Vue Semaine"
-              >
-                <Calendar className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setViewMode('LIST')}
-                className={`px-2 py-1 text-xs rounded transition ${
-                  viewMode === 'LIST' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
-                }`}
-                title="Vue Liste"
-              >
-                <Layers className="w-3.5 h-3.5" />
-              </button>
+              {/* View toggle */}
+              <div className="flex items-center bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0">
+                <button
+                  onClick={() => setViewMode('WEEK')}
+                  className={`px-2 py-1 text-xs rounded transition shrink-0 ${
+                    viewMode === 'WEEK' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                  }`}
+                  title="Vue Semaine"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setViewMode('LIST')}
+                  className={`px-2 py-1 text-xs rounded transition shrink-0 ${
+                    viewMode === 'LIST' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                  }`}
+                  title="Vue Liste"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Single search: keywords (instant) or natural language (explicit AI submit) */}
-        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
+        {/* Single search: keywords (instant) or natural language (explicit AI submit).
+            On narrow viewports the search input takes its own full-width row so it
+            never collides with the level tabs or filter controls. */}
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 w-full">
           <div className="flex bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
             {(['keywords', 'ai'] as const).map((mode) => (
               <button
@@ -593,7 +597,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   setSearchMode(mode);
                   setNlNotice(null);
                 }}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 ${
                   searchMode === mode ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -601,7 +605,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
             ))}
           </div>
-          <div className="relative flex-1">
+          <div className="relative flex-1 w-full min-w-0">
             <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -619,7 +623,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   : 'Question : ex. cours reportés de B1 la semaine prochaine…'
               }
               aria-label={searchMode === 'keywords' ? 'Recherche par mots-clés' : 'Recherche en langage naturel'}
-              className="w-full bg-black/60 text-neutral-100 border border-white/10 rounded-lg pl-8 pr-8 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-400"
+              className="w-full bg-black/60 text-neutral-100 border border-white/10 rounded-lg pl-8 pr-8 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-400 min-w-0"
             />
             {(searchQuery.trim() || nlQuery.trim()) && (
               <button
@@ -639,7 +643,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             <button
               onClick={handleNlSearch}
               disabled={nlLoading || !nlQuery.trim()}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-white/10 border border-white/10 hover:bg-white/15 disabled:opacity-50 text-white transition cursor-pointer shrink-0"
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-white/10 border border-white/10 hover:bg-white/15 disabled:opacity-50 text-white transition cursor-pointer shrink-0 sm:self-auto"
             >
               {nlLoading ? 'Interprétation…' : 'Interpréter'}
             </button>
@@ -657,79 +661,98 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           </p>
         )}
 
-        {/* Collapsible filter panel (group, teacher, dates, changed) */}
+        {/* Collapsible filter panel (group, teacher, dates, changed).
+            Stacks vertically on mobile so controls never collide; row layout
+            on wider viewports. */}
         {showFilters && (
-          <div className="mt-3 p-3 bg-white/5 rounded-xl border border-white/10 flex flex-wrap items-center gap-2">
+          <div className="mt-3 p-3 bg-white/5 rounded-xl border border-white/10 flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2">
             {availableGroups.length > 0 && (
-              <select
-                value={selectedGroup}
-                onChange={(e) => setSelectedGroup(e.target.value)}
-                aria-label="Filtrer par groupe"
-                className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500"
-              >
-                <option value="ALL">Tous les groupes ({availableGroups.length})</option>
-                {availableGroups.map((grp) => (
-                  <option key={grp} value={grp}>
-                    {grp}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+                <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
+                  Groupe
+                </label>
+                <select
+                  value={selectedGroup}
+                  onChange={(e) => setSelectedGroup(e.target.value)}
+                  aria-label="Filtrer par groupe"
+                  className="odak-select min-w-0 flex-1 sm:flex-none max-w-[200px]"
+                >
+                  <option value="ALL">Tous les groupes ({availableGroups.length})</option>
+                  {availableGroups.map((grp) => (
+                    <option key={grp} value={grp}>
+                      {grp}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
             {availableTeachers.length > 0 && (
-              <select
-                value={selectedTeacher}
-                onChange={(e) => setSelectedTeacher(e.target.value)}
-                aria-label="Filtrer par enseignant"
-                className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[170px]"
-              >
-                <option value="ALL">Tous les enseignants</option>
-                {availableTeachers.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+                <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
+                  Enseignant
+                </label>
+                <select
+                  value={selectedTeacher}
+                  onChange={(e) => setSelectedTeacher(e.target.value)}
+                  aria-label="Filtrer par enseignant"
+                  className="odak-select min-w-0 flex-1 sm:flex-none max-w-[200px]"
+                >
+                  <option value="ALL">Tous les enseignants</option>
+                  {availableTeachers.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              aria-label="Date de début"
-              title="Date de début"
-              className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 [color-scheme:dark]"
-            />
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              aria-label="Date de fin"
-              title="Date de fin"
-              className="bg-black/60 text-neutral-100 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 [color-scheme:dark]"
-            />
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+              <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
+                Dates
+              </label>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                aria-label="Date de début"
+                title="Date de début"
+                className="odak-input min-w-0 flex-1 sm:flex-none max-w-[150px] [color-scheme:dark]"
+              />
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                aria-label="Date de fin"
+                title="Date de fin"
+                className="odak-input min-w-0 flex-1 sm:flex-none max-w-[150px] [color-scheme:dark]"
+              />
+            </div>
 
-            <button
-              onClick={() => setChangedOnly((v) => !v)}
-              aria-pressed={changedOnly}
-              title="Afficher uniquement les leçons modifiées/replanifiées"
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
-                changedOnly
-                  ? 'bg-amber-500 text-white border-amber-500'
-                  : 'text-neutral-300 border-white/10 hover:border-white/30'
-              }`}
-            >
-              Modifiées
-            </button>
-
-            {hasActiveFilters && (
+            <div className="flex items-center gap-2 w-full sm:w-auto">
               <button
-                onClick={clearAllFilters}
-                className="px-2.5 py-1.5 text-xs font-bold rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+                onClick={() => setChangedOnly((v) => !v)}
+                aria-pressed={changedOnly}
+                title="Afficher uniquement les leçons modifiées/replanifiées"
+                className={`px-3 py-2 text-xs font-bold rounded-lg border transition cursor-pointer shrink-0 ${
+                  changedOnly
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'text-neutral-300 border-white/10 hover:border-white/30'
+                }`}
               >
-                Tout effacer
+                Modifiées
               </button>
-            )}
+
+              {hasActiveFilters && (
+                <button
+                  onClick={clearAllFilters}
+                  className="px-3 py-2 text-xs font-bold rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer shrink-0"
+                >
+                  Tout effacer
+                </button>
+              )}
+            </div>
           </div>
         )}
       </PageSection>

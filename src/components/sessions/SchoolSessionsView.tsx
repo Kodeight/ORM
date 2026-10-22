@@ -331,7 +331,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ex: Session Janvier 2027"
-                  className="w-full p-2 bg-black/60 border border-white/10 rounded-lg text-neutral-100"
+                  className="odak-input"
                 />
               </div>
               <div>
@@ -342,7 +342,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   value={shortCode}
                   onChange={(e) => setShortCode(e.target.value)}
                   placeholder="JAN-27"
-                  className="w-full p-2 bg-black/60 border border-white/10 rounded-lg uppercase text-neutral-100"
+                  className="odak-input uppercase"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -352,7 +352,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                     type="date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full p-2 bg-black/60 border border-white/10 rounded-lg text-neutral-100"
+                    className="odak-input [color-scheme:dark]"
                   />
                 </div>
                 <div>
@@ -361,7 +361,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                     type="date"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="w-full p-2 bg-black/60 border border-white/10 rounded-lg text-neutral-100"
+                    className="odak-input [color-scheme:dark]"
                   />
                 </div>
               </div>
@@ -426,7 +426,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                   value={spreadsheetIdInput}
                   onChange={(e) => setSpreadsheetIdInput(e.target.value)}
                   placeholder="URL ou ID du Google Sheet"
-                  className="w-full p-2.5 font-mono bg-black/60 border border-white/10 rounded-lg text-xs text-neutral-100"
+                  className="odak-input font-mono text-xs"
                 />
                 <p className="text-[11px] text-neutral-400 mt-1">
                   Extrait de l'URL du Google Sheet entre <code className="bg-white/10 px-1 py-0.5 rounded">/d/</code> et <code className="bg-white/10 px-1 py-0.5 rounded">/edit</code>.

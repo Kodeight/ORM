@@ -250,7 +250,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     placeholder="••••••••••••"
                     required
                     minLength={8}
-                    className="w-full p-2.5 pl-3 pr-10 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
+                    className="odak-input pl-3 pr-10 font-mono text-[11px]"
                   />
                   <button
                     type="button"
@@ -274,7 +274,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   placeholder="••••••••••••"
                   required
                   minLength={8}
-                  className="w-full p-2.5 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition"
+                  className="odak-input font-mono text-[11px]"
                 />
               </div>
 
@@ -329,7 +329,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="Nom d'utilisateur ou e-mail"
                     required
-                    className="w-full p-2.5 pl-9 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
+                    className="odak-input pl-9 pr-10 font-mono text-[11px]"
                   />
                 </div>
               </div>
@@ -348,7 +348,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••••••"
                     required
-                    className="w-full p-2.5 pl-9 pr-10 bg-black/60 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition font-mono text-[11px]"
+                    className="odak-input pl-9 pr-10 font-mono text-[11px]"
                   />
                   <button
                     type="button"

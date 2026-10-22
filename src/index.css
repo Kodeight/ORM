@@ -100,10 +100,13 @@ html[data-theme="light"] {
     color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    /* No rubber-band strip: the app shell owns the viewport background, so
-       overscroll must never reveal a differently-coloured page behind it. */
+    /* The app shell owns the entire viewport background — no browser/PWA-owned
+       strip should ever show through. Overscroll is disabled so the shell
+       background is always visible at the edges. */
     overscroll-behavior: none;
     overflow: hidden;
+    /* -webkit-tap-highlight-color removed intentionally: native focus rings
+       are preserved for accessibility. */
   }
 }
 
@@ -123,9 +126,105 @@ html[data-theme="light"] {
   background-color: #08080a;
   overscroll-behavior: none;
   overflow: hidden;
+  /* Ensure the root is the painting surface for the entire viewport so the
+     browser/PWA never shows its own background color at the edges. */
+  width: 100%;
 }
 html[data-theme="light"] #root {
   background-color: #f4f4f5;
+}
+
+/* ---------------------------------------------------------------------------
+ * Bottom safe area — application-owned spacing, never a browser/PWA strip.
+ *
+ * The fixed MobileNav occupies the bottom edge. Page content needs bottom
+ * padding equal to the nav height plus the iPhone home-indicator safe area
+ * so the final content row is never obscured. This padding uses the app's
+ * actual background, never the manifest's background_color.
+ * ------------------------------------------------------------------------- */
+.odak-bottom-safe {
+  padding-bottom: max(5rem, env(safe-area-inset-bottom));
+}
+html[data-theme="light"] .odak-bottom-safe {
+  /* Light theme handled by component backgrounds; no change needed here. */
+}
+
+/* ---------------------------------------------------------------------------
+ * Shared form-control styles — consistent padding, height, focus states.
+ * Applied to text inputs, selects, date/time inputs, and textareas across
+ * the Requests, Planning, Sessions, and Settings pages.
+ * ------------------------------------------------------------------------- */
+.odak-input {
+  width: 100%;
+  font-size: 0.75rem;
+  padding: 0.625rem 0.625rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: rgba(0, 0, 0, 0.375);
+  color: #fafafa;
+  min-height: 44px;
+  box-sizing: border-box;
+  transition: all 0.2s;
+}
+.odak-input::placeholder {
+  color: rgba(107, 114, 128, 0.5);
+}
+.odak-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.5);
+}
+html[data-theme="light"] .odak-input {
+  background-color: #ffffff;
+  color: #18181b;
+  border-color: #d4d4d8;
+}
+html[data-theme="light"] .odak-input::placeholder {
+  color: #71717a;
+}
+
+.odak-select {
+  width: 100%;
+  font-size: 0.75rem;
+  padding: 0.625rem 2.5rem 0.625rem 0.625rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: rgba(0, 0, 0, 0.375);
+  color: #fafafa;
+  min-height: 44px;
+  box-sizing: border-box;
+  cursor: pointer;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%239ca3af'%3e%3cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M19 9l-7 7-7-7'/%3e%3c/svg%3e");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 1.25rem 1.25rem;
+}
+html[data-theme="light"] .odak-select {
+  background-color: #ffffff;
+  color: #18181b;
+  border-color: #d4d4d8;
+}
+html[data-theme="light"] .odak-select {
+  background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3e%3cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M19 9l-7 7-7-7'/%3e%3c/svg%3e");
+}
+
+.odak-textarea {
+  width: 100%;
+  font-size: 0.75rem;
+  padding: 0.625rem 0.625rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: rgba(0, 0, 0, 0.375);
+  color: #fafafa;
+  min-height: 44px;
+  box-sizing: border-box;
+  resize: vertical;
+  transition: all 0.2s;
+}
+html[data-theme="light"] .odak-textarea {
+  background-color: #ffffff;
+  color: #18181b;
+  border-color: #d4d4d8;
 }
 
 /* Modal scroll containment: wheel/touch scrolling stays inside the modal
@@ -498,6 +597,24 @@ html[data-theme="light"] .odak-scroll-inner::-webkit-scrollbar-thumb:hover {
 .odak-modal-scroll-contain {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+/* Modal layering: every true modal renders above the header, session
+   selector, page content, and fixed bottom navigation. z-50 (50) sits above
+   MobileNav (z-40) and Sidebar (z-30). Portals to document.body avoid
+   ancestor clipping/overflow constraints. */
+.odak-modal-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+}
+
+/* Mobile phone row: bottom-safe padding so modal footers clear the fixed
+   bottom navigation + iPhone home indicator. */
+.odak-modal-safe-bottom {
+  padding-bottom: max(calc(env(safe-area-inset-bottom) + 1rem), 5rem);
 }
 
 /* Audit log and similar inner scroll lists inside rounded cards. */
