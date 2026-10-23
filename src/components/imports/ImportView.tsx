@@ -24,6 +24,7 @@ import { mapSheetRowsToPreview, buildHeaderMap, resolvePreviewRow, previewRowToR
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
 import { isAwaitingTreatment } from '../../services/planningManage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
+import { ModalShell } from '../layout/ModalShell';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
 interface ImportViewProps {
@@ -901,9 +902,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
             {/* Reset confirmation dialog */}
             {resetOpen && activeSession && (
-              <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
-                <div className="fixed inset-0 odak-modal-overlay" onClick={() => setResetOpen(false)} />
-                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-red-500/30 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
+              <ModalShell onClose={() => setResetOpen(false)} ariaLabel={t.reset.confirmTitle}>
+                <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
                   <ul className="text-neutral-300 space-y-1 leading-relaxed">
@@ -945,14 +945,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     </button>
                   </div>
                 </div>
-              </div>
+              </ModalShell>
             )}
 
             {/* Delete-ALL confirmation dialog */}
             {deleteOpen && (
-              <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
-                <div className="fixed inset-0 odak-modal-overlay" onClick={() => setDeleteOpen(false)} />
-                <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-red-500/30 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
+              <ModalShell onClose={() => setDeleteOpen(false)} ariaLabel={t.deleteAll.confirmTitle}>
+                <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.deleteAll.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">
                     {t.deleteAll.explainer.replace('{count}', String(sessionRequests.length))}
@@ -983,7 +982,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     </button>
                   </div>
                 </div>
-              </div>
+              </ModalShell>
             )}
 
             {/* Server connection diagnostics */}

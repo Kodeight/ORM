@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { MakeUpRequest, MakeUpSlot, SchoolSession } from '../../types';
 import type { ResolvedTeacher } from '../../services/planningManage';
-import { displayLessonTitle } from '../../services/planningManage';
+import { displayLessonTitle, matchesLevelFilter, requestTreatmentDate } from '../../services/planningManage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
@@ -41,11 +41,20 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   requests = [],
 }) => {
   const { t } = useLanguage();
+  // Filter hierarchy: Niveau (course levels) → Groupe (groups of that level)
+  // → Date de traitement (actual decision date from the audit trail).
   const [levelFilter, setLevelFilter] = useState('ALL');
+  const [groupFilter, setGroupFilter] = useState('ALL');
+  const [treatmentDateFilter, setTreatmentDateFilter] = useState('ALL');
 
   const sessionSlots = useMemo(
     () => slots.filter((s) => !activeSession || s.schoolSessionId === activeSession.id),
     [slots, activeSession]
+  );
+
+  const sessionRequests = useMemo(
+    () => requests.filter((r) => !activeSession || r.schoolSessionId === activeSession.id),
+    [requests, activeSession]
   );
 
   const filteredSlots = sessionSlots.filter((s) => {
@@ -53,14 +62,37 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     return true;
   });
 
+  // Real levels only — never group identifiers. Derived from the data in the
+  // current session (slot definitions and request records).
+  const availableLevels = useMemo(() => {
+    const set = new Set<string>();
+    sessionSlots.forEach((s) => {
+      if (s.level) set.add(s.level);
+    });
+    sessionRequests.forEach((r) => {
+      if (r.level) set.add(r.level);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [sessionSlots, sessionRequests]);
+
+  // Groups belong to the selected level only.
+  const availableGroups = useMemo(() => {
+    const set = new Set<string>();
+    sessionRequests.forEach((r) => {
+      if (levelFilter !== 'ALL' && !matchesLevelFilter(r.level, levelFilter)) return;
+      const group = r.regularGroupId || r.submittedGroup || '';
+      if (group) set.add(group);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [sessionRequests, levelFilter]);
+
   // Confirmed make-up assignments, derived from persisted treatments. The
   // persisted assignment (confirmedSlotId / confirmedLesson + scheduledDate)
   // is the source of truth — never the status label alone. Legacy requests
   // that carry an assignment but an older status (e.g. TREATED) still appear.
   const assignments = useMemo(() => {
     const slotById = new Map(sessionSlots.map((s) => [s.id, s]));
-    return requests
-      .filter((r) => !activeSession || r.schoolSessionId === activeSession.id)
+    return sessionRequests
       .filter((r) => r.status !== 'CANCELLED' && r.sourceStatus !== 'rejected')
       .filter((r) => Boolean(r.scheduledDate) && Boolean(r.confirmedSlotId || r.confirmedLesson))
       .map((r) => {
@@ -83,10 +115,51 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
           makeupGroup: lesson?.groupName || '',
           teacher: slot ? slot.teacherName : lesson?.teacherName || '',
           status: r.status,
+          treatmentDate: requestTreatmentDate(r),
         };
       })
       .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-  }, [requests, sessionSlots, activeSession]);
+  }, [sessionRequests, sessionSlots]);
+
+  const availableTreatmentDates = useMemo(() => {
+    const set = new Set<string>();
+    assignments.forEach((a) => {
+      if (levelFilter !== 'ALL' && !matchesLevelFilter(a.level, levelFilter)) return;
+      if (groupFilter !== 'ALL' && a.group !== groupFilter) return;
+      if (a.treatmentDate) set.add(a.treatmentDate);
+    });
+    return Array.from(set).sort().reverse();
+  }, [assignments, levelFilter, groupFilter]);
+
+  // Never keep a selection that no longer exists for the chosen level/group.
+  React.useEffect(() => {
+    if (groupFilter !== 'ALL' && !availableGroups.includes(groupFilter)) setGroupFilter('ALL');
+  }, [availableGroups, groupFilter]);
+  React.useEffect(() => {
+    if (treatmentDateFilter !== 'ALL' && !availableTreatmentDates.includes(treatmentDateFilter)) {
+      setTreatmentDateFilter('ALL');
+    }
+  }, [availableTreatmentDates, treatmentDateFilter]);
+
+  const filteredAssignments = useMemo(
+    () =>
+      assignments.filter((a) => {
+        if (levelFilter !== 'ALL' && !matchesLevelFilter(a.level, levelFilter)) return false;
+        if (groupFilter !== 'ALL' && a.group !== groupFilter) return false;
+        if (treatmentDateFilter !== 'ALL' && a.treatmentDate !== treatmentDateFilter) return false;
+        return true;
+      }),
+    [assignments, levelFilter, groupFilter, treatmentDateFilter]
+  );
+
+  const hasActiveFilters =
+    levelFilter !== 'ALL' || groupFilter !== 'ALL' || treatmentDateFilter !== 'ALL';
+
+  const resetFilters = () => {
+    setLevelFilter('ALL');
+    setGroupFilter('ALL');
+    setTreatmentDateFilter('ALL');
+  };
 
   return (
     <PageContainer className="space-y-5 max-w-7xl mx-auto">
@@ -97,20 +170,78 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
           <p className="text-xs text-neutral-400">{t.slots.subtitle}</p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <select
-            value={levelFilter}
-            onChange={(e) => setLevelFilter(e.target.value)}
-            aria-label={t.common.level}
-            className="text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 font-medium cursor-pointer max-sm:min-h-[48px]"
-          >
-            <option value="ALL">{t.requests.allLevels}</option>
-            <option value="A1.1">A1.1</option>
-            <option value="A1.2">A1.2</option>
-            <option value="A2.1">A2.1</option>
-            <option value="B1.1">B1.1</option>
-            <option value="B1.2">B1.2</option>
-          </select>
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-end gap-2 w-full sm:w-auto min-w-0">
+          {/* 1. Niveau — real course levels only (never group identifiers) */}
+          <div className="flex flex-col gap-1 min-w-0">
+            <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">
+              {t.common.level}
+            </label>
+            <select
+              value={levelFilter}
+              onChange={(e) => setLevelFilter(e.target.value)}
+              aria-label={t.common.level}
+              className="odak-select sm:w-auto sm:min-w-[150px]"
+            >
+              <option value="ALL">{t.requests.allLevels}</option>
+              {availableLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 2. Groupe — groups belonging to the selected level */}
+          <div className="flex flex-col gap-1 min-w-0">
+            <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">
+              {t.common.group}
+            </label>
+            <select
+              value={groupFilter}
+              onChange={(e) => setGroupFilter(e.target.value)}
+              aria-label={t.common.group}
+              disabled={availableGroups.length === 0}
+              className="odak-select sm:w-auto sm:min-w-[170px] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <option value="ALL">{t.slots.allGroups}</option>
+              {availableGroups.map((grp) => (
+                <option key={grp} value={grp}>
+                  {grp}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 3. Date de traitement — actual decision date from the audit trail */}
+          <div className="flex flex-col gap-1 min-w-0">
+            <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">
+              {t.slots.treatmentDate}
+            </label>
+            <select
+              value={treatmentDateFilter}
+              onChange={(e) => setTreatmentDateFilter(e.target.value)}
+              aria-label={t.slots.treatmentDate}
+              disabled={availableTreatmentDates.length === 0}
+              className="odak-select sm:w-auto sm:min-w-[170px] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <option value="ALL">{t.slots.allTreatmentDates}</option>
+              {availableTreatmentDates.map((date) => (
+                <option key={date} value={date}>
+                  {date}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-3 py-2 rounded-lg border border-white/10 text-xs font-bold text-neutral-300 hover:text-white hover:bg-white/5 transition cursor-pointer min-h-[44px]"
+            >
+              {t.slots.resetFilters}
+            </button>
+          )}
         </div>
       </PageSection>
 
@@ -121,13 +252,26 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
             <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
             {t.slots.assignmentsTitle}
           </h2>
-          <span className="text-[11px] font-bold text-neutral-400 tabular-nums">{assignments.length}</span>
+          <span className="text-[11px] font-bold text-neutral-400 tabular-nums">{filteredAssignments.length}</span>
         </div>
-        {assignments.length === 0 ? (
-          <p className="text-xs text-neutral-500">{t.slots.assignmentsEmpty}</p>
+        {filteredAssignments.length === 0 ? (
+          <div className="space-y-2">
+            <p className="text-xs text-neutral-500">
+              {assignments.length === 0 ? t.slots.assignmentsEmpty : t.slots.assignmentsEmptyFiltered}
+            </p>
+            {hasActiveFilters && assignments.length > 0 && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="text-xs font-bold text-red-300 hover:underline cursor-pointer"
+              >
+                {t.slots.resetFilters}
+              </button>
+            )}
+          </div>
         ) : (
           <ul className="divide-y divide-white/10">
-            {assignments.map((a) => (
+            {filteredAssignments.map((a) => (
               <li key={a.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 text-xs">
                 <div className="min-w-0 flex-1">
                   <span className="font-bold text-white">{a.studentName}</span>
@@ -136,6 +280,12 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
                     {t.slots.assignmentsMissed} {a.missed} ·{' '}
                     <span className="text-neutral-500 font-mono">{a.missedDate}</span>
                   </span>
+                  {a.treatmentDate && (
+                    <span className="block text-[10px] text-neutral-500">
+                      {t.slots.treatmentDate} :{' '}
+                      <span className="font-mono text-neutral-400">{a.treatmentDate}</span>
+                    </span>
+                  )}
                 </div>
                 <div className="shrink-0 text-neutral-300">
                   <span className="font-mono font-bold text-emerald-300">{a.date}</span>

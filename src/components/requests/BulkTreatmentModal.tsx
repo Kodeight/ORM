@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { X, Loader2, CheckCircle, Copy, Download } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle } from '../../services/planningManage';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
+import { ModalShell } from '../layout/ModalShell';
 
 interface BulkTreatmentModalProps {
   requests: MakeUpRequest[];
@@ -236,7 +236,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             });
           }
         }}
-        className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 cursor-pointer"
+        className="odak-select w-full"
       >
         {row.data.candidates.filter((c) => c.eligible).map((c) => (
           <option key={`slot-${c.slotId}`} value={`slot:${c.slotId}`}>
@@ -266,14 +266,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>;
   };
 
-  const modalContent = (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="fixed inset-0 odak-modal-overlay" onClick={onClose} />
-      <div className="odak-modal-scroll relative w-full max-w-4xl max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto overscroll-contain bg-[#0B0B0D] text-neutral-100 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl border-t sm:border border-white/10 shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
+  return (
+    <ModalShell onClose={onClose} ariaLabel={t.bulk.title}>
+      <div className="odak-modal-surface odak-modal-scroll max-w-4xl overflow-y-auto overscroll-contain p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
         <div className="flex items-start justify-between pb-3 border-b border-white/10">
           <div>
             <h2 className="text-base font-bold text-white">
@@ -411,11 +406,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           </div>
         )}
       </div>
-    </div>
+    </ModalShell>
   );
-
-  if (typeof document !== 'undefined') {
-    return createPortal(modalContent, document.body);
-  }
-  return modalContent;
 };

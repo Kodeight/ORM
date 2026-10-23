@@ -448,7 +448,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-bold text-neutral-300 mb-1">{t.settings.accountRole}</label>
-              <select value={newRole} onChange={(e) => setNewRole(e.target.value)} className="w-full text-xs p-2.5 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer">
+              <select value={newRole} onChange={(e) => setNewRole(e.target.value)} className="odak-select w-full">
                 <option value="Coordinateur">Coordinateur</option>
                 <option value="Administrateur">Administrateur</option>
               </select>

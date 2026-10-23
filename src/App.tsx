@@ -70,10 +70,11 @@ export default function App() {
   const [dataReady, setDataReady] = useState(false);
   const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>(() => {
     if (sectionFromPath(window.location.pathname) !== 'requests') return 'ALL';
-    // No explicit ?treatment means the production default: non traitées.
+    // No explicit ?treatment means show every request: the Treatment filter
+    // defaults to "Tous traitements", never untreated-only.
     return new URLSearchParams(window.location.search).has('treatment')
       ? parseRequestsQuery(window.location.search).treatment
-      : 'UNTREATED';
+      : 'ALL';
   });
   const [requestsInitialSearch, setRequestsInitialSearch] = useState<string>(() =>
     sectionFromPath(window.location.pathname) === 'requests'
@@ -86,7 +87,7 @@ export default function App() {
    * page has a working URL (direct open, refresh, Back/Forward, new tab).
    */
   const navigate = (section: NavSection, filter?: string) => {
-    const effectiveFilter = section === 'requests' ? filter ?? 'UNTREATED' : undefined;
+    const effectiveFilter = section === 'requests' ? filter ?? 'ALL' : undefined;
     if (effectiveFilter !== undefined) {
       setRequestsInitialFilter(effectiveFilter);
     }
@@ -112,7 +113,7 @@ export default function App() {
         setRequestsInitialFilter(
           new URLSearchParams(window.location.search).has('treatment')
             ? parsed.treatment
-            : 'UNTREATED'
+            : 'ALL'
         );
         setRequestsInitialSearch(parsed.q);
       }

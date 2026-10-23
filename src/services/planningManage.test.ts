@@ -5,6 +5,7 @@
  */
 import {
   applyLessonUpdateToState,
+  auditTimestampToISODate,
   categorizeRequest,
   collapseExactDuplicateIds,
   countManualEdits,
@@ -27,6 +28,7 @@ import {
   normalizeGroupName,
   partitionBulkStatusResults,
   reconcileImport,
+  requestTreatmentDate,
   repairFabricatedImportFields,
   replacePlanningLessons,
   restoreAutoReleasedRejections,
@@ -1015,6 +1017,54 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Bare letter ambiguous across levels when same letter exists in both',
     matchSubmittedGroupWithLevel('F', 'A2', [...a2Groups, 'B1-F']).state === 'ambiguous'
+  );
+
+  // --- Créneaux: treatment date comes from the actual decision audit trail ---
+  const auditReq = (auditLog: MakeUpRequest['auditLog']) => ({ auditLog });
+  check(
+    'Treatment date prefers the machine-readable atISO field',
+    requestTreatmentDate(
+      auditReq([
+        {
+          id: 'aud-1',
+          timestamp: '10/23/2026, 4:05:00 PM',
+          atISO: '2026-10-23T16:05:00.000Z',
+          action: 'TREATMENT_DECISION',
+          performedBy: 'admin',
+          details: '',
+        },
+      ])
+    ) === '2026-10-23'
+  );
+  check(
+    'Treatment date ignores the missed lesson date',
+    requestTreatmentDate(
+      auditReq([
+        {
+          id: 'aud-2',
+          timestamp: '2026-10-01 09:00:00',
+          action: 'SOURCE_REFRESH',
+          performedBy: 'admin',
+          details: '',
+        },
+      ])
+    ) === null
+  );
+  check(
+    'Treatment date is null without any decision audit entry',
+    requestTreatmentDate(auditReq([])) === null
+  );
+  check(
+    'Legacy locale timestamp (day-first) parses to the decision date',
+    auditTimestampToISODate('23/10/2026 16:05:00') === '2026-10-23'
+  );
+  check(
+    'Legacy ISO display timestamp parses directly',
+    auditTimestampToISODate('2026-10-23T16:05:00.000Z') === '2026-10-23'
+  );
+  check(
+    'Unparseable audit timestamp yields no invented date',
+    auditTimestampToISODate('not a date') === null
   );
 
   return { passed, failed, logs };

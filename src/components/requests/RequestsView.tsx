@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Search,
   ClipboardList,
@@ -28,6 +27,7 @@ import { getTodayInAlgiers } from '../../services/sessionService';
 import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, matchSubmittedGroupWithLevel, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
+import { ModalShell } from '../layout/ModalShell';
 import { AIClient } from '../../services/aiClient';
 import { TreatmentClient } from '../../services/treatmentClient';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
@@ -249,26 +249,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
   const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>(
-    isTreatmentInitial
-      ? (initialFilter as TreatmentCategory)
-      : initialFilter
-        ? 'ALL'
-        : 'UNTREATED'
+    isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'
   );
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
   const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
 
   // Sync filter state when initialFilter changes (e.g., dashboard card navigation).
-  // No filter means the production default: non traitées only. An explicit
-  // ALL must still show every treatment category.
+  // No filter means the default view: every treatment status is shown. An
+  // explicit treatment category (dashboard card) narrows the list on purpose.
   useEffect(() => {
-    if (!initialFilter) {
-      setTreatmentFilter('UNTREATED');
-      setStatusFilter('ALL');
-      return;
-    }
-    if (initialFilter === 'ALL') {
+    if (!initialFilter || initialFilter === 'ALL') {
       setTreatmentFilter('ALL');
       setStatusFilter('ALL');
       return;
@@ -1010,7 +1001,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="odak-select w-full sm:w-auto max-w-full"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -1029,7 +1020,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="odak-select w-full sm:w-auto max-w-full"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1">A1</option>
@@ -1047,7 +1038,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="odak-select w-full sm:w-auto max-w-full"
             >
               <option value="ALL">{t.requests.sourceAll}</option>
               <option value="planned_today">{t.requests.sourceToday}</option>
@@ -1065,7 +1056,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="w-full sm:w-auto text-xs px-2.5 py-2 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+              className="odak-select w-full sm:w-auto max-w-full"
             >
               <option value="ALL">{t.requests.treatmentAll}</option>
               {TREATMENT_CATEGORIES.map((cat) => (
@@ -1123,7 +1114,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 setBulkStatusError(null);
               }}
               disabled={selectedEligible.length === 0}
-              className="text-xs px-2 py-2 rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed min-h-[40px]"
+              className="odak-select max-w-full disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {DIRECT_STATUS_ORDER.map((value) => (
                 <option key={value} value={value}>
@@ -1221,7 +1212,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 id="req-sort"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as RequestSortKey)}
-                className="text-xs px-2 py-1.5 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] max-w-full truncate rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+                className="odak-select max-w-full"
               >
                 <option value="newest">{t.requests.sortNewest}</option>
                 <option value="oldest">{t.requests.sortOldest}</option>
@@ -1403,21 +1394,14 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             the treatment workflow or bulk modal owns the screen: exactly one
             active modal layer, no stacked backdrops or Escape handlers. On
             close, the details restore with the persisted request data. */}
-        {selectedRequest && !treatWorkflow && !bulkOpen && typeof document !== 'undefined' &&
-          createPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden"
-            role="dialog"
-            aria-modal="true"
-            aria-label={selectedRequest.studentName}
+        {selectedRequest && !treatWorkflow && !bulkOpen && (
+          <ModalShell
+            onClose={() => setSelectedRequest(null)}
+            ariaLabel={selectedRequest.studentName}
           >
             <div
-              className="fixed inset-0 odak-modal-overlay"
-              onClick={() => setSelectedRequest(null)}
-            />
-            <div
               ref={detailsRef}
-              className="relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] flex flex-col min-w-0 bg-[#0B0B0D] text-neutral-100 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl border-t sm:border border-white/10 shadow-2xl overflow-hidden"
+              className="odak-modal-surface max-w-lg"
             >
             {/* Drawer Header (fixed; the body scrolls independently below) */}
             <div className="flex items-start justify-between gap-3 p-5 pb-3 border-b border-white/10 shrink-0">
@@ -1773,7 +1757,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     e.target.value as AvailabilityStatus
                   )
                 }
-                className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+                className="odak-select w-full"
               >
                 <option value="NOT_CHECKED">{t.availability.NOT_CHECKED}</option>
                 <option value="CONTACT_ATTEMPTED">{t.availability.CONTACT_ATTEMPTED}</option>
@@ -1838,9 +1822,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               </div>
             )}
           </div>
-        </div>
-          ,
-          document.body
+          </ModalShell>
         )}
       </PageSection>
       {treatWorkflow && (

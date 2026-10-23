@@ -843,9 +843,11 @@ export function validateTreatmentConfirm(
 // ---------------------------------------------------------------------------
 
 function auditEntry(action: string, performedBy: string, details: string) {
+  const now = new Date();
   return {
     id: `aud-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`,
-    timestamp: new Date().toLocaleString(),
+    timestamp: now.toLocaleString(),
+    atISO: now.toISOString(),
     action,
     performedBy,
     details: details.slice(0, 500),

@@ -46,6 +46,7 @@ import {
 import { AIClient } from '../../services/aiClient';
 import { getTodayInAlgiers } from '../../services/sessionService';
 import { PageContainer, PageSection } from '../layout/PageMotion';
+import { ModalShell } from '../layout/ModalShell';
 import { LessonEditModal } from './LessonEditModal';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
@@ -1051,9 +1052,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
       {/* IMPORT MODAL (Apple Sheet / Overlay Design) */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
-          <div className="fixed inset-0 odak-modal-overlay" onClick={() => setIsImportModalOpen(false)} />
-          <div className="odak-modal-scroll relative w-full max-w-2xl max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-white/10 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
+        <ModalShell onClose={() => setIsImportModalOpen(false)} ariaLabel="Importer un emploi du temps">
+          <div className="odak-modal-surface odak-modal-scroll max-w-2xl overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div>
@@ -1358,7 +1358,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </ModalShell>
       )}
 
       {/* Lesson edit modal (server-persisted, OCC-guarded) */}

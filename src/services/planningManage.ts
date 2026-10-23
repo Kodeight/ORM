@@ -816,6 +816,63 @@ export function categorizeRequest(
 }
 
 /**
+ * Convert an audit timestamp to a calendar date (YYYY-MM-DD). Prefers the
+ * machine-readable `atISO` field; falls back to the locale-formatted display
+ * string for legacy entries. Returns null when nothing parseable exists.
+ */
+export function auditTimestampToISODate(raw: string): string | null {
+  const text = (raw || '').trim();
+  if (!text) return null;
+  const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const parsed = new Date(text);
+  if (!Number.isNaN(parsed.getTime())) {
+    const year = parsed.getFullYear();
+    if (year >= 2000 && year <= 2100) {
+      const month = String(parsed.getMonth() + 1).padStart(2, '0');
+      const day = String(parsed.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    }
+  }
+  const m = text.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (!m) return null;
+  let day = Number(m[1]);
+  let month = Number(m[2]);
+  // Locale-formatted legacy values: swap only when the first field cannot be
+  // a day (unambiguously month-first output).
+  if (month > 12 && day <= 12) {
+    const swap = day;
+    day = month;
+    month = swap;
+  }
+  let year = Number(m[3]);
+  if (year < 100) year += 2000;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Audit actions that record an actual administrator treatment decision. */
+const TREATMENT_AUDIT_ACTIONS = new Set([
+  'TREATMENT_DECISION',
+  'TREATMENT_STATUS',
+  'BOOKING_APPROVED',
+]);
+
+/**
+ * The date (YYYY-MM-DD) on which a request was actually treated, derived from
+ * the audit trail written at decision time. Never substitutes the missed
+ * lesson date, the proposed/assigned session date, or the submission
+ * timestamp. Returns null when no treatment decision was ever recorded.
+ */
+export function requestTreatmentDate(
+  req: Pick<MakeUpRequest, 'auditLog'>
+): string | null {
+  const entry = (req.auditLog || []).find((a) => TREATMENT_AUDIT_ACTIONS.has(a.action));
+  if (!entry) return null;
+  return auditTimestampToISODate(entry.atISO || entry.timestamp);
+}
+
+/**
  * Why a NEEDS_REVIEW request needs review — honest cause split so a large
  * review queue can be investigated instead of hidden:
  * - 'ambiguous-source': the sheet color itself is unrecognized.

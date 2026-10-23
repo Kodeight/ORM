@@ -426,7 +426,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   value={teacherFilter}
                   onChange={(e) => setTeacherFilter(e.target.value)}
                   aria-label={d.allTeachers}
-                  className="bg-black/60 text-neutral-200 border border-white/10 rounded-lg px-2.5 py-1.5 max-sm:min-h-[48px] max-sm:px-3.5 max-sm:py-3 max-sm:text-[13px] text-xs font-medium focus:outline-none focus:ring-1 focus:ring-red-500 max-w-[200px] max-sm:max-w-full truncate cursor-pointer"
+                  className="odak-select max-w-[200px] max-sm:max-w-full"
                 >
                   <option value="ALL">
                     {teacherOptions.length > 0 ? d.allTeachersCount.replace('{count}', String(teacherOptions.length)) : d.allTeachers}

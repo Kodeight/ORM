@@ -70,7 +70,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             aria-label="Filter by level"
             value={levelFilter}
             onChange={(e) => setLevelFilter(e.target.value)}
-            className="text-xs p-1.5 rounded-lg bg-black/60 border border-white/10 text-neutral-100 font-medium cursor-pointer"
+            className="odak-select w-auto"
           >
             <option value="ALL">{t.requests.allLevels}</option>
             <option value="A1.1">A1.1</option>

@@ -222,6 +222,10 @@ export interface MakeUpSlot {
 export interface AuditEvent {
   id: string;
   timestamp: string;
+  /** Machine-readable ISO timestamp (YYYY-MM-DDTHH:mm:ss.sssZ) when known.
+   * Added alongside the locale-formatted `timestamp` so date-based filters
+   * (e.g. treatment date) never depend on locale parsing. */
+  atISO?: string;
   action: string;
   performedBy: string;
   details: string;

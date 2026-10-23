@@ -21,6 +21,7 @@ import {
   matchSubmittedGroup,
   reconcileImport,
   requestMergeKey,
+  requestTreatmentDate,
   treatmentRowClass,
 } from '../services/planningManage.ts';
 import { appendSyncHistory, mergeSessionRequests } from './sheetsSync.ts';
@@ -429,10 +430,15 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   );
 
   // §1 — the details modal is portalled to the viewport (never clipped behind
-  // the header) and the primary action follows the request information.
+  // the header) and the primary action follows the request information. The
+  // shared ModalShell owns the portal, Escape handler and scroll lock.
+  const modalShellSrc = fs.readFileSync(path.join(compDir, 'layout/ModalShell.tsx'), 'utf-8');
   check(
     'Details modal renders through a body portal with scroll lock',
-    rvText.includes('createPortal') && rvText.includes('document.body') && rvText.includes('useModalScrollLock')
+    rvText.includes('ModalShell') &&
+      modalShellSrc.includes('createPortal') &&
+      modalShellSrc.includes('document.body') &&
+      modalShellSrc.includes('useModalScrollLock')
   );
   check(
     'Details modal orders the primary action after the request information',
@@ -454,6 +460,46 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     'Créneaux list derives assignments from persisted slot/lesson, not status',
     slotsViewSrc.includes('r.confirmedSlotId || r.confirmedLesson') &&
       !slotsViewSrc.includes("r.status === 'APPROVED' || r.status === 'CONFIRMED'")
+  );
+
+  // §4 — level, group and treatment date are distinct filters. Levels/groups
+  // come from real data (no hardcoded list); the treatment date comes from the
+  // decision audit trail, never from the missed/assigned session date.
+  check(
+    'Créneaux filters are level → group → treatment date (no hardcoded levels)',
+    slotsViewSrc.includes('availableLevels') &&
+      slotsViewSrc.includes('availableGroups') &&
+      slotsViewSrc.includes('availableTreatmentDates') &&
+      slotsViewSrc.includes('requestTreatmentDate') &&
+      !slotsViewSrc.includes('<option value="A1.1">')
+  );
+  check(
+    'Treatment date prefers the audit ISO timestamp over locale text',
+    requestTreatmentDate({
+      auditLog: [
+        {
+          id: 'aud-acc-1',
+          timestamp: '10/23/2026, 4:05:00 PM',
+          atISO: '2026-10-23T16:05:00.000Z',
+          action: 'TREATMENT_DECISION',
+          performedBy: 'admin',
+          details: '',
+        },
+      ],
+    }) === '2026-10-23'
+  );
+  check(
+    'Treatment date never falls back to the missed lesson date',
+    requestTreatmentDate({ auditLog: [] }) === null
+  );
+  check(
+    'Requests default view shows every treatment status (not untreated-only)',
+    !rvText.includes(": 'UNTREATED'") &&
+      rvText.includes("isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'")
+  );
+  check(
+    'Dropdown triggers use the shared odak-select control',
+    rvText.includes('odak-select') && slotsViewSrc.includes('odak-select')
   );
 
   // §3.3/§8 — obsolete Worksheet/Class Data configuration is absent from Imports.

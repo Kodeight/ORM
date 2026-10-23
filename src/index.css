@@ -232,6 +232,7 @@ html[data-theme="light"] .odak-textarea {
 .odak-modal-scroll {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  min-height: 0;
 }
 
 /* Custom scrollbars */
@@ -609,6 +610,36 @@ html[data-theme="light"] .odak-scroll-inner::-webkit-scrollbar-thumb:hover {
   z-index: 50;
   display: flex;
   justify-content: center;
+}
+
+/* Shared modal surface: one visual shell for every dialog. Centered by the
+   ModalShell flex layer, never bottom-aligned; tall content is constrained
+   and scrolls inside the surface. */
+.odak-modal-surface {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-height: calc(
+    100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))
+  );
+  display: flex;
+  flex-direction: column;
+  background-color: #0b0b0d;
+  color: #fafafa;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 1rem;
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.45);
+  overflow: hidden;
+}
+@media (min-width: 640px) {
+  .odak-modal-surface {
+    max-height: 85vh;
+  }
+}
+html[data-theme="light"] .odak-modal-surface {
+  background-color: #ffffff;
+  color: #18181b;
+  border-color: rgb(24 24 27 / 0.12);
 }
 
 /* Mobile phone row: bottom-safe padding so modal footers clear the fixed

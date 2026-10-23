@@ -15,6 +15,7 @@ import {
 import { isManualQueueCase } from '../../services/planningManage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
+import { ModalShell } from '../layout/ModalShell';
 
 interface ExceptionQueueViewProps {
   exceptions: ExceptionItem[];
@@ -152,7 +153,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
             aria-label="Filter exception type"
             value={filterType}
             onChange={(e) => setFilterType(e.target.value)}
-            className="text-xs px-3 py-1.5 rounded-lg border border-white/10 bg-black/60 font-medium text-neutral-100 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
+            className="odak-select w-auto"
           >
             <option value="ALL">{t.exceptions.filterAll}</option>
             <option value="UNRESOLVED">{t.exceptions.filterUnresolved}</option>
@@ -284,9 +285,8 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
 
       {/* Resolution Action Modal */}
       {selectedException && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
-          <div className="fixed inset-0 odak-modal-overlay" onClick={() => setSelectedException(null)} />
-          <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-white/10 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
+        <ModalShell onClose={() => setSelectedException(null)} ariaLabel={t.exceptions.modalTitle.replace('{id}', selectedException.requestId)}>
+          <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-500" />
@@ -317,7 +317,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
                   <select
                     value={selectedStudentForLink}
                     onChange={(e) => setSelectedStudentForLink(e.target.value)}
-                    className="w-full p-2 bg-black/60 border border-white/10 rounded-lg font-medium text-neutral-100 cursor-pointer"
+                    className="odak-select w-full"
                   >
                     {students.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -337,7 +337,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
                   <select
                     value={selectedLessonForDisambiguation}
                     onChange={(e) => setSelectedLessonForDisambiguation(e.target.value)}
-                    className="w-full p-2 bg-black/60 border border-white/10 rounded-lg font-medium text-neutral-100 cursor-pointer"
+                    className="odak-select w-full"
                   >
                     <option value="Leçon 4 : Perfekt & Dativ">Leçon 4 : Perfekt & Dativ</option>
                     <option value="Leçon 5 : Perfekt des verbes réguliers">Leçon 5 : Perfekt des verbes réguliers</option>
@@ -378,7 +378,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </ModalShell>
       )}
     </PageContainer>
   );

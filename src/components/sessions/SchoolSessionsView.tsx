@@ -11,6 +11,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
+import { ModalShell } from '../layout/ModalShell';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getAuthHeaders } from '../../services/apiClient';
@@ -310,9 +311,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
 
       {/* Add Session Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
-          <div className="fixed inset-0 odak-modal-overlay" onClick={() => setIsAddModalOpen(false)} />
-          <div className="odak-modal-scroll relative w-full max-w-md max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-white/10 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
+        <ModalShell onClose={() => setIsAddModalOpen(false)} ariaLabel={t.sessions.modalTitle}>
+          <div className="odak-modal-surface odak-modal-scroll max-w-md overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <h3 className="text-sm font-bold text-white">{t.sessions.modalTitle}</h3>
               <button
@@ -389,14 +389,13 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               )}
             </form>
           </div>
-        </div>
+        </ModalShell>
       )}
 
       {/* Per-Session Google Sheets Configuration Modal */}
       {editingSession && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-0 sm:pb-6 overflow-hidden" role="dialog" aria-modal="true">
-          <div className="fixed inset-0 odak-modal-overlay" onClick={() => setEditingSession(null)} />
-          <div className="odak-modal-scroll relative w-full max-w-lg max-h-[calc(100dvh-3.5rem)] sm:max-h-[82vh] overflow-y-auto bg-[#0B0B0D] border-t sm:border border-white/10 rounded-t-2xl sm:rounded-2xl rounded-b-none sm:rounded-b-2xl shadow-2xl p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
+        <ModalShell onClose={() => setEditingSession(null)} ariaLabel={`Configuration Google Sheets — ${editingSession.name}`}>
+          <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-300" />
@@ -490,7 +489,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </ModalShell>
       )}
     </PageContainer>
   );

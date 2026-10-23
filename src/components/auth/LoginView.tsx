@@ -165,7 +165,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       {/* Refined subtle German ambient accents */}
       <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-neutral-900 via-red-600 to-amber-500/80" />
       <div className="absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
+      {/* Gold ambient glow: desktop-only. On the installed iPhone PWA it
+          bled into the bottom safe area as an unwanted gold band. */}
+      <div className="hidden sm:block absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
 
       <motion.div
         initial="hidden"
