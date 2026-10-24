@@ -27,6 +27,10 @@ import { parseHorodateurToDate } from './horodateurUtils.ts';
 // Filtering (search across levels/groups within explicit scope)
 // ---------------------------------------------------------------------------
 
+/** Canonical course levels of the school model (never group identifiers). */
+export const SUPPORTED_LEVELS = ['A1', 'A2', 'B1', 'B2'] as const;
+export type SupportedLevel = (typeof SUPPORTED_LEVELS)[number];
+
 export interface PlanningFilter {
   schoolSessionId?: string;
   level?: string; // 'ALL' | 'A1' | 'A2' | 'B1' | 'B2'

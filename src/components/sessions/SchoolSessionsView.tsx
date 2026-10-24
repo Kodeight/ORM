@@ -312,7 +312,8 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       {/* Add Session Modal */}
       {isAddModalOpen && (
         <ModalShell onClose={() => setIsAddModalOpen(false)} ariaLabel={t.sessions.modalTitle}>
-          <div className="odak-modal-surface odak-modal-scroll max-w-md overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
+          <div className="odak-modal-surface max-w-md">
+            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <h3 className="text-sm font-bold text-white">{t.sessions.modalTitle}</h3>
               <button
@@ -389,17 +390,19 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               )}
             </form>
           </div>
+          </div>
         </ModalShell>
       )}
 
       {/* Per-Session Google Sheets Configuration Modal */}
       {editingSession && (
         <ModalShell onClose={() => setEditingSession(null)} ariaLabel={`Configuration Google Sheets — ${editingSession.name}`}>
-          <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
+          <div className="odak-modal-surface max-w-lg">
+            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
-              <div className="flex items-center gap-2">
-                <FileSpreadsheet className="w-5 h-5 text-emerald-300" />
-                <h3 className="text-sm font-bold text-white">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-300 shrink-0" />
+                <h3 className="text-sm font-bold text-white break-words min-w-0">
                   Configuration Google Sheets — {editingSession.name}
                 </h3>
               </div>
@@ -488,6 +491,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
                 </button>
               </div>
             </div>
+          </div>
           </div>
         </ModalShell>
       )}

@@ -286,7 +286,8 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
       {/* Resolution Action Modal */}
       {selectedException && (
         <ModalShell onClose={() => setSelectedException(null)} ariaLabel={t.exceptions.modalTitle.replace('{id}', selectedException.requestId)}>
-          <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
+          <div className="odak-modal-surface max-w-lg">
+            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-500" />
@@ -377,6 +378,7 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
           </div>
         </ModalShell>
       )}

@@ -42,6 +42,8 @@ import {
   filterPlanningLessons,
   mergePlanningLessons,
   replacePlanningLessons,
+  SUPPORTED_LEVELS,
+  type SupportedLevel,
 } from '../../services/planningManage';
 import { AIClient } from '../../services/aiClient';
 import { getTodayInAlgiers } from '../../services/sessionService';
@@ -64,9 +66,6 @@ interface TimetableViewProps {
   /** Accepted for compatibility; slot resolution lives on Créneaux. */
   slots?: MakeUpSlot[];
 }
-
-const SUPPORTED_LEVELS = ['A1', 'A2', 'B1', 'B2'] as const;
-type SupportedLevel = (typeof SUPPORTED_LEVELS)[number];
 
 export const TimetableView: React.FC<TimetableViewProps> = ({
   timetable,
@@ -1053,9 +1052,10 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       {/* IMPORT MODAL (Apple Sheet / Overlay Design) */}
       {isImportModalOpen && (
         <ModalShell onClose={() => setIsImportModalOpen(false)} ariaLabel="Importer un emploi du temps">
-          <div className="odak-modal-surface odak-modal-scroll max-w-2xl overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
+          <div className="odak-modal-surface max-w-2xl">
+            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-white/10">
+            <div className="flex items-center justify-between pb-4 border-b border-white/10 sticky top-0 z-10 bg-[#0B0B0D] -mx-5 -mt-5 px-5 pt-5 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6">
               <div>
                 <h3 className="text-base font-bold text-white">Importer un Emploi du Temps Officiel</h3>
                 <p className="text-xs text-neutral-400">
@@ -1357,6 +1357,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 </span>
               </button>
             </div>
+          </div>
           </div>
         </ModalShell>
       )}

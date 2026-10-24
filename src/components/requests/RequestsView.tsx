@@ -1206,13 +1206,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             <span className="font-semibold text-neutral-100">
               {t.requests.displayedCount.replace('{count}', filteredRequests.length.toString())}
             </span>
-            <div className="flex items-center gap-2">
-              <label htmlFor="req-sort" className="text-[11px] font-medium">{t.requests.sortLabel}</label>
+            <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto">
+              <label
+                htmlFor="req-sort"
+                className="text-[11px] font-medium shrink-0 whitespace-nowrap"
+              >
+                {t.requests.sortLabel}
+              </label>
               <select
                 id="req-sort"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as RequestSortKey)}
-                className="odak-select max-w-full"
+                className="odak-select flex-1 min-w-0 max-w-full"
               >
                 <option value="newest">{t.requests.sortNewest}</option>
                 <option value="oldest">{t.requests.sortOldest}</option>
@@ -1225,7 +1230,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               <button
                 onClick={resetLayout}
                 title={t.requests.resetLayout}
-                className="px-2 py-1.5 text-[11px] rounded-lg border border-white/10 text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+                className="shrink-0 whitespace-nowrap px-2 py-1.5 text-[11px] rounded-lg border border-white/10 text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
               >
                 {t.requests.resetLayout}
               </button>
@@ -1405,23 +1410,23 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             >
             {/* Drawer Header (fixed; the body scrolls independently below) */}
             <div className="flex items-start justify-between gap-3 p-5 pb-3 border-b border-white/10 shrink-0">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   {getStatusBadge(selectedRequest.status)}
                 </div>
-                <h3 className="text-base font-bold text-white mt-1">
+                <h3 className="text-base font-bold text-white mt-1 break-words">
                   {selectedRequest.studentName}
                 </h3>
                 {/* Contact methods render only when actually provided — no
                     placeholders, no dashes, no inferred Telegram accounts. */}
                 {selectedRequest.studentPhone && selectedRequest.studentPhone !== '—' && (
-                  <p className="text-xs text-neutral-400">{selectedRequest.studentPhone}</p>
+                  <p className="text-xs text-neutral-400 break-words">{selectedRequest.studentPhone}</p>
                 )}
                 {selectedRequest.studentTelegram && selectedRequest.studentTelegram !== '—' && (
-                  <p className="text-xs text-neutral-400">Telegram : {selectedRequest.studentTelegram}</p>
+                  <p className="text-xs text-neutral-400 break-words">Telegram : {selectedRequest.studentTelegram}</p>
                 )}
                 {selectedRequest.studentEmail && (
-                  <p className="text-xs text-neutral-400 mt-0.5">
+                  <p className="text-xs text-neutral-400 mt-0.5 break-words">
                     {selectedRequest.studentEmail}
                   </p>
                 )}
@@ -1435,7 +1440,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </div>
 
             {/* Scrollable body — request information first, primary action last. */}
-            <div className="odak-noscrollbar odak-modal-scroll overflow-y-auto p-5 space-y-5 flex-1">
+            <div className="odak-noscrollbar odak-modal-scroll odak-modal-body p-5 space-y-5">
 
             {/* Context Card — submitted values only, never derived facts */}
             <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">

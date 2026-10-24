@@ -903,7 +903,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {/* Reset confirmation dialog */}
             {resetOpen && activeSession && (
               <ModalShell onClose={() => setResetOpen(false)} ariaLabel={t.reset.confirmTitle}>
-                <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
+                <div className="odak-modal-surface max-w-lg">
+                  <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
                   <ul className="text-neutral-300 space-y-1 leading-relaxed">
@@ -944,6 +945,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                       {isResetting ? t.sync.running : t.reset.confirmBtn}
                     </button>
                   </div>
+                  </div>
                 </div>
               </ModalShell>
             )}
@@ -951,7 +953,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {/* Delete-ALL confirmation dialog */}
             {deleteOpen && (
               <ModalShell onClose={() => setDeleteOpen(false)} ariaLabel={t.deleteAll.confirmTitle}>
-                <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
+                <div className="odak-modal-surface max-w-lg">
+                  <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
                   <h3 className="text-sm font-bold text-white">{t.deleteAll.confirmTitle}</h3>
                   <p className="text-neutral-300 leading-relaxed">
                     {t.deleteAll.explainer.replace('{count}', String(sessionRequests.length))}
@@ -980,6 +983,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                     >
                       {isDeleting ? t.sync.running : t.deleteAll.confirmBtn}
                     </button>
+                  </div>
                   </div>
                 </div>
               </ModalShell>

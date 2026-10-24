@@ -17,6 +17,7 @@ import { backupHadDecision, isImportedRecord } from './sheetsRoutes.ts';
 import { clearRequestsData } from './dataStore.ts';
 import {
   categorizeRequest,
+  distinctGroups,
   isManualQueueCase,
   matchSubmittedGroup,
   reconcileImport,
@@ -472,6 +473,51 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
       slotsViewSrc.includes('availableTreatmentDates') &&
       slotsViewSrc.includes('requestTreatmentDate') &&
       !slotsViewSrc.includes('<option value="A1.1">')
+  );
+  const groupFilterBlock = slotsViewSrc.slice(
+    slotsViewSrc.indexOf('const availableGroups'),
+    slotsViewSrc.indexOf('const assignments')
+  );
+  check(
+    'Créneaux group options come only from planning JSON lessons',
+    groupFilterBlock.includes('sessionPlanning') &&
+      groupFilterBlock.includes('distinctGroups') &&
+      !groupFilterBlock.includes('sessionRequests') &&
+      slotsViewSrc.includes('planningLessons?: TimetableSlot[]')
+  );
+  const planningPool = [
+    lesson({ id: 'pl-a1-1', groupName: 'A1-A', level: 'A1.1' }),
+    lesson({ id: 'pl-a1-2', groupName: 'A1-A', level: 'A1.2' }),
+    lesson({ id: 'pl-a2-1', groupName: 'A2-1', level: 'A2.1' }),
+    lesson({ id: 'pl-a2-2', groupName: 'A2-1', level: 'A2.2' }),
+  ];
+  const a1PlanningGroups = distinctGroups(
+    planningPool.filter((s) => (s.level || '').toUpperCase().startsWith('A1'))
+  );
+  check(
+    'Planning groups dedupe exact repeats and exclude other levels',
+    a1PlanningGroups.length === 1 && a1PlanningGroups[0] === 'A1-A'
+  );
+
+  // §2 — the rounded surface clips, the inner body scrolls, so the scrollbar
+  // can never protrude past the modal border radius.
+  const cssSrc = fs.readFileSync(path.join(process.cwd(), 'src/index.css'), 'utf-8');
+  const bulkSurfaceSrc = fs.readFileSync(path.join(compDir, 'requests/BulkTreatmentModal.tsx'), 'utf-8');
+  check(
+    'Modal shell uses an outer rounded surface with an inner scroll body',
+    cssSrc.includes('.odak-modal-body') &&
+      /\.odak-modal-body\s*\{[^}]*overflow-y:\s*auto/.test(cssSrc) &&
+      /\.odak-modal-surface\s*\{[^}]*overflow:\s*hidden/.test(cssSrc) &&
+      bulkSurfaceSrc.includes('odak-modal-surface') &&
+      bulkSurfaceSrc.includes('odak-modal-body')
+  );
+
+  // §3 — Requests toolbar: non-wrapping label, flexible trigger, fixed button.
+  check(
+    'Requests toolbar keeps label, sort trigger and reset button on one row',
+    rvText.includes('shrink-0 whitespace-nowrap') &&
+      rvText.includes('odak-select flex-1 min-w-0') &&
+      rvText.includes('min-w-0 w-full sm:w-auto')
   );
   check(
     'Treatment date prefers the audit ISO timestamp over locale text',

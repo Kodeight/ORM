@@ -98,7 +98,8 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
 
   return (
     <ModalShell onClose={onClose} ariaLabel="Modifier la séance">
-      <div className="odak-modal-surface odak-modal-scroll max-w-lg overflow-y-auto p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
+      <div className="odak-modal-surface max-w-lg">
+        <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
         <div className="flex items-center justify-between pb-3 border-b border-white/10">
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-white">Modifier la séance</h3>
@@ -226,6 +227,7 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
             </button>
           </div>
         </form>
+        </div>
       </div>
     </ModalShell>
   );

@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
-import { MakeUpRequest, MakeUpSlot, SchoolSession } from '../../types';
+import { MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../../types';
 import type { ResolvedTeacher } from '../../services/planningManage';
-import { displayLessonTitle, matchesLevelFilter, requestTreatmentDate } from '../../services/planningManage';
+import {
+  displayLessonTitle,
+  distinctGroups,
+  matchesLevelFilter,
+  requestTreatmentDate,
+  SUPPORTED_LEVELS,
+} from '../../services/planningManage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
@@ -10,6 +16,12 @@ interface MakeUpSlotsViewProps {
   slots: MakeUpSlot[];
   teachers: ResolvedTeacher[];
   activeSession: SchoolSession | undefined;
+  /**
+   * Real planning lessons (JSON import) for the active session. Authoritative
+   * source of the Niveau/Groupe filter options: never request text, never
+   * hardcoded group names.
+   */
+  planningLessons?: TimetableSlot[];
   /**
    * Preserved for the still-supported backend/create path, but no longer
    * exposed here: the "Ouvrir un créneau" entry point was removed. Confirmed
@@ -37,6 +49,7 @@ interface MakeUpSlotsViewProps {
 export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   slots,
   activeSession,
+  planningLessons = [],
   onToggleSlotActive,
   requests = [],
 }) => {
@@ -57,34 +70,37 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     [requests, activeSession]
   );
 
+  // Planning JSON lessons are the ONLY authoritative source for the level and
+  // group filter options. Request text (possibly misspelled) is never used.
+  const sessionPlanning = useMemo(
+    () => planningLessons.filter((s) => !activeSession || s.schoolSessionId === activeSession.id),
+    [planningLessons, activeSession]
+  );
+
   const filteredSlots = sessionSlots.filter((s) => {
-    if (levelFilter !== 'ALL' && s.level !== levelFilter) return false;
+    if (levelFilter !== 'ALL' && !(s.level || '').toUpperCase().startsWith(levelFilter)) return false;
     return true;
   });
 
-  // Real levels only — never group identifiers. Derived from the data in the
-  // current session (slot definitions and request records).
+  // Real course levels only — present in the planning data for this session.
   const availableLevels = useMemo(() => {
-    const set = new Set<string>();
-    sessionSlots.forEach((s) => {
-      if (s.level) set.add(s.level);
+    const present = new Set<string>();
+    sessionPlanning.forEach((s) => {
+      const lvl = (s.level || '').trim().toUpperCase();
+      const base = SUPPORTED_LEVELS.find((supported) => lvl.startsWith(supported));
+      if (base) present.add(base);
     });
-    sessionRequests.forEach((r) => {
-      if (r.level) set.add(r.level);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  }, [sessionSlots, sessionRequests]);
+    return SUPPORTED_LEVELS.filter((lvl) => present.has(lvl));
+  }, [sessionPlanning]);
 
-  // Groups belong to the selected level only.
+  // Groups come from planning lessons (exact names, exact dedupe) and belong
+  // to the selected level only.
   const availableGroups = useMemo(() => {
-    const set = new Set<string>();
-    sessionRequests.forEach((r) => {
-      if (levelFilter !== 'ALL' && !matchesLevelFilter(r.level, levelFilter)) return;
-      const group = r.regularGroupId || r.submittedGroup || '';
-      if (group) set.add(group);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  }, [sessionRequests, levelFilter]);
+    const inScope = sessionPlanning.filter(
+      (s) => levelFilter === 'ALL' || (s.level || '').toUpperCase().startsWith(levelFilter)
+    );
+    return distinctGroups(inScope);
+  }, [sessionPlanning, levelFilter]);
 
   // Confirmed make-up assignments, derived from persisted treatments. The
   // persisted assignment (confirmedSlotId / confirmedLesson + scheduledDate)
@@ -102,6 +118,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
           id: r.id,
           studentName: r.studentName,
           group: r.regularGroupId || r.submittedGroup || '',
+          filterGroup: lesson?.groupName || r.regularGroupId || r.submittedGroup || '',
           level: r.level,
           missed: displayLessonTitle(r.missedLessonTitle, r.missedDate) || r.missedLessonTitle,
           missedDate: r.missedDate,
@@ -125,7 +142,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     const set = new Set<string>();
     assignments.forEach((a) => {
       if (levelFilter !== 'ALL' && !matchesLevelFilter(a.level, levelFilter)) return;
-      if (groupFilter !== 'ALL' && a.group !== groupFilter) return;
+      if (groupFilter !== 'ALL' && a.filterGroup !== groupFilter) return;
       if (a.treatmentDate) set.add(a.treatmentDate);
     });
     return Array.from(set).sort().reverse();
@@ -145,7 +162,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     () =>
       assignments.filter((a) => {
         if (levelFilter !== 'ALL' && !matchesLevelFilter(a.level, levelFilter)) return false;
-        if (groupFilter !== 'ALL' && a.group !== groupFilter) return false;
+        if (groupFilter !== 'ALL' && a.filterGroup !== groupFilter) return false;
         if (treatmentDateFilter !== 'ALL' && a.treatmentDate !== treatmentDateFilter) return false;
         return true;
       }),
@@ -180,7 +197,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
               aria-label={t.common.level}
-              className="odak-select sm:w-auto sm:min-w-[150px]"
+              className="odak-select w-full sm:w-auto sm:min-w-[150px] sm:max-w-[200px]"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               {availableLevels.map((lvl) => (
@@ -201,7 +218,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
               onChange={(e) => setGroupFilter(e.target.value)}
               aria-label={t.common.group}
               disabled={availableGroups.length === 0}
-              className="odak-select sm:w-auto sm:min-w-[170px] disabled:opacity-50 disabled:cursor-not-allowed"
+              className="odak-select w-full sm:w-auto sm:min-w-[170px] sm:max-w-[220px] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <option value="ALL">{t.slots.allGroups}</option>
               {availableGroups.map((grp) => (
@@ -222,7 +239,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
               onChange={(e) => setTreatmentDateFilter(e.target.value)}
               aria-label={t.slots.treatmentDate}
               disabled={availableTreatmentDates.length === 0}
-              className="odak-select sm:w-auto sm:min-w-[170px] disabled:opacity-50 disabled:cursor-not-allowed"
+              className="odak-select w-full sm:w-auto sm:min-w-[170px] sm:max-w-[220px] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <option value="ALL">{t.slots.allTreatmentDates}</option>
               {availableTreatmentDates.map((date) => (

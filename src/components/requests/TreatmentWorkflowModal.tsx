@@ -185,8 +185,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
 
   return (
     <ModalShell onClose={onClose} ariaLabel={t.treatment.title}>
-      <div className="odak-modal-surface odak-modal-scroll max-w-2xl overflow-y-auto overscroll-contain p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
-        <div className="flex items-start justify-between pb-3 border-b border-white/10">
+      <div className="odak-modal-surface max-w-2xl">
+        <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
+        <div className="flex items-start justify-between pb-3 border-b border-white/10 sticky top-0 z-10 bg-[#0B0B0D] -mx-5 -mt-5 px-5 pt-5 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6">
           <div>
             <h2 className="text-base font-bold text-white">{t.treatment.title}</h2>
             <p className="text-xs text-neutral-400">
@@ -491,6 +492,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
     </ModalShell>
   );

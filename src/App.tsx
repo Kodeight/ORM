@@ -1144,6 +1144,7 @@ export default function App() {
                 slots={slots}
                 teachers={resolvedTeachers}
                 activeSession={activeSession}
+                planningLessons={timetable}
                 onAddSlot={handleAddSlot}
                 onToggleSlotActive={handleToggleSlotActive}
                 requests={requests}

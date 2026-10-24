@@ -227,6 +227,18 @@ html[data-theme="light"] .odak-textarea {
   border-color: #d4d4d8;
 }
 
+/* Shared modal scroll containment: the rounded shell clips, the inner body
+   scrolls. The scrollbar therefore stays inside the modal's border radius and
+   never protrudes past the corners. */
+.odak-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border-radius: inherit;
+}
+
 /* Modal scroll containment: wheel/touch scrolling stays inside the modal
    body and never chains to the page behind it. */
 .odak-modal-scroll {
