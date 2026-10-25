@@ -556,8 +556,8 @@ export function runPlanningManageTests(): PlanningManageSummary {
     })()
   );
   check(
-    'Trailing numeric suffix is ignored for matching only',
-    matchSubmittedGroup('A1-A 1', groups).state === 'normalized'
+    'Numeric group identifiers stay significant (A1-A 1 is not A1-A)',
+    matchSubmittedGroup('A1-A 1', groups).state === 'unmatched'
   );
   check(
     'Unknown group stays unmatched (never invented)',
@@ -568,8 +568,64 @@ export function runPlanningManageTests(): PlanningManageSummary {
     matchSubmittedGroup('', groups).state === 'missing'
   );
   check(
-    'Multiple normalized hits stay ambiguous',
-    matchSubmittedGroup('A', ['A-1', 'A.1']).state === 'ambiguous'
+    'Short input never substring-matches distinct numbered groups',
+    matchSubmittedGroup('A', ['A-1', 'A.1']).state === 'unmatched'
+  );
+
+  // --- Group-prefix / separator / identifier recognition (regression) ---
+  check(
+    'GROUPE prefix is ignored when comparing group names',
+    matchSubmittedGroup('GROUPE A1 D', ['A1 D']).state === 'normalized' &&
+      matchSubmittedGroup('GROUPE_A1_D', ['A1 D']).state === 'normalized' &&
+      matchSubmittedGroup('GROUP-A1-D', ['A1_D']).state === 'normalized'
+  );
+  check(
+    'Space/underscore/hyphen/dot variants of the same identifier match',
+    matchSubmittedGroup('A1 SEPT26', ['A1_SEPT26']).state === 'normalized' &&
+      matchSubmittedGroup('A2_4', ['A2-4']).state === 'normalized' &&
+      matchSubmittedGroup('A2.4', ['A2 4']).state === 'normalized'
+  );
+  check(
+    'Mixed capitalization resolves (A2b / a2B / A2B)',
+    matchSubmittedGroup('A2b', ['A2B']).state === 'normalized' &&
+      matchSubmittedGroup('a2B', ['A2B']).state === 'normalized'
+  );
+  check(
+    'Different numeric identifiers remain distinct',
+    matchSubmittedGroup('A2-5', ['A2-4']).state === 'unmatched' &&
+      matchSubmittedGroup('A2 4', ['A2-5']).state === 'unmatched' &&
+      matchSubmittedGroup('A2 26', ['A2']).state === 'unmatched' &&
+      matchSubmittedGroup('A2-26', ['A2-26']).state === 'exact'
+  );
+  check(
+    'Explicit session labels still collapse to the group core',
+    matchSubmittedGroup('A1 SEP 26', ['A1-SEPT26']).state === 'normalized' &&
+      matchSubmittedGroup('A1 2026', ['A1-SEPT26']).state === 'normalized'
+  );
+  check(
+    'Unknown groups remain unverified',
+    matchSubmittedGroup('A9-Z', ['A1-A', 'A2-B']).state === 'unmatched'
+  );
+  check(
+    'Ambiguous normalized identifiers are never auto-accepted',
+    matchSubmittedGroup('A2_4', ['A2-4', 'A2.4']).state === 'ambiguous'
+  );
+  check(
+    'Empty or malformed names are handled safely',
+    matchSubmittedGroup('', ['A1-A']).state === 'missing' &&
+      matchSubmittedGroup('   ', ['A1-A']).state === 'missing' &&
+      matchSubmittedGroup('GROUPE', ['A1-A']).state === 'missing'
+  );
+  check(
+    'Confusable I/1 spellings resolve against real planning groups',
+    matchSubmittedGroup('BIY-sep2026', ['B1Y-SEPT26']).state === 'normalized' &&
+      matchSubmittedGroup('BIY-sep2026', ['B1Y-SEPT26']).candidates[0] === 'B1Y-SEPT26' &&
+      matchSubmittedGroup('AIE sept26', ['A1E-SEPT26']).candidates[0] === 'A1E-SEPT26' &&
+      matchSubmittedGroup('BIF_SEPT26', ['B1F-SEPT26']).candidates[0] === 'B1F-SEPT26'
+  );
+  check(
+    'Ambiguous confusable spellings stay flagged',
+    matchSubmittedGroup('BIY', ['B1Y-SEPT26', 'B1Y-SEPT27']).state === 'ambiguous'
   );
 
   // §10 — group-name normalization across all levels (case / separators /
@@ -971,7 +1027,7 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Pipe with session suffix B1|-SEPT26 resolves',
     matchSubmittedGroupWithLevel('B1|-SEPT26', 'B1', b1Groups).state === 'normalized' &&
-      matchSubmittedGroupWithLevel('B1|-SEPT26', 'B1', b1Groups).candidates[0] === 'B1C-SEPT26'
+      matchSubmittedGroupWithLevel('B1|-SEPT26', 'B1', b1Groups).candidates[0] === 'B1-I'
   );
   check(
     'Bare letter without level stays unresolved (no level context)',
@@ -982,12 +1038,13 @@ export function runPlanningManageTests(): PlanningManageSummary {
     matchSubmittedGroupWithLevel('F', '', a2Groups).state !== 'normalized'
   );
   check(
-    'Ambiguous bare letter stays ambiguous for review',
-    matchSubmittedGroupWithLevel('A', 'A1', ['A1-A', 'A1-B']).state === 'ambiguous'
+    'Bare letter with level resolves to the lettered group',
+    matchSubmittedGroupWithLevel('A', 'A1', ['A1-A', 'A1-B']).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('A', 'A1', ['A1-A', 'A1-B']).candidates[0] === 'A1-A'
   );
   check(
     'Direct match still works with level context',
-    matchSubmittedGroupWithLevel('A2-3', 'A2', a2Groups).state === 'normalized' &&
+    matchSubmittedGroupWithLevel('A2-3', 'A2', a2Groups).state === 'exact' &&
       matchSubmittedGroupWithLevel('A2-3', 'A2', a2Groups).candidates[0] === 'A2-3'
   );
   check(
@@ -998,7 +1055,7 @@ export function runPlanningManageTests(): PlanningManageSummary {
   );
   check(
     'Session-suffixed variant with level resolves',
-    matchSubmittedGroupWithLevel('A2A-SEPT26', 'A2', mixedLevels).state === 'normalized' &&
+    matchSubmittedGroupWithLevel('A2A-SEPT26', 'A2', mixedLevels).state === 'exact' &&
       matchSubmittedGroupWithLevel('A2A-SEPT26', 'A2', mixedLevels).candidates[0] === 'A2A-SEPT26'
   );
   check(
@@ -1015,8 +1072,9 @@ export function runPlanningManageTests(): PlanningManageSummary {
       matchSubmittedGroupWithLevel('F', 'A2', mixedLevels).candidates[0] === 'A2-F'
   );
   check(
-    'Bare letter ambiguous across levels when same letter exists in both',
-    matchSubmittedGroupWithLevel('F', 'A2', [...a2Groups, 'B1-F']).state === 'ambiguous'
+    'Bare letter uses the known level even when the letter exists elsewhere',
+    matchSubmittedGroupWithLevel('F', 'A2', [...a2Groups, 'B1-F']).state === 'normalized' &&
+      matchSubmittedGroupWithLevel('F', 'A2', [...a2Groups, 'B1-F']).candidates[0] === 'A2-F'
   );
 
   // --- Créneaux: treatment date comes from the actual decision audit trail ---

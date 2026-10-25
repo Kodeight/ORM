@@ -1438,10 +1438,12 @@ export function sortRequests(
 
 /**
  * Normalizes harmless formatting differences for COMPARISON ONLY:
- * trim, uppercase, accent-strip, collapse whitespace, unify separators
- * (space/dash/underscore/dot → single space), drop a trailing numeric
- * suffix written as `-1`, `.1` or ` 1`. The original string is never
- * rewritten — callers keep displaying the exact submitted value.
+ * trim, uppercase, accent-strip, drop a leading `GROUPE`/`GROUP` naming
+ * prefix, collapse whitespace and unify separators (space/dash/underscore/
+ * dot/slash → single space). Numeric group identifiers are significant and
+ * are never dropped here (`A2_4` must stay distinct from `A2`). The original
+ * string is never rewritten — callers keep displaying the exact submitted
+ * value.
  */
 export function normalizeGroupName(value: string): string {
   return (value || '')
@@ -1449,26 +1451,45 @@ export function normalizeGroupName(value: string): string {
     .toUpperCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^(?:GROUPE?|GROUP)(?:[._\-\s]+|$)/, '')
     .replace(/[._\-/]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .replace(/\s+\d+$/, '')
     .trim();
 }
 
 /**
  * Strips session labels for COMPARISON ONLY (never rewrites the original):
- * trailing session tokens (`SEP`, `SEPT`, month names, `26`, `2026`) and
- * glued suffixes (`SEPT26`, `2026`) are dropped. Bare short digit runs that
- * could be part of a real code (e.g. the `2` in `A2`) are never touched.
- * Returns '' when nothing meaningful remains.
+ * trailing session tokens (month names, `20xx` years, and a two-digit year
+ * only when it follows a month token, as in `SEP 26`) and glued suffixes
+ * (`SEPT26`, `2026`) are dropped. A standalone two-digit token after a group
+ * code is treated as a group identifier (`A2 26`), never as a year, so numeric
+ * identifiers are not accidentally erased. Returns '' when nothing remains.
  */
 export function stripSessionLabel(normalized: string): string {
+  const month = '(?:SEPT?|SEPTEMBRE|JANV?|FEV|FEVRIER|MARS?|AVR|MAI|JUIN?|JUIL?|AOUT?|OCT|NOV|DEC)';
+  const monthToken = new RegExp(`^${month}$`);
   const tokens = (normalized || '').split(' ').filter(Boolean);
-  while (tokens.length > 0 && /^(SEPT?|SEPTEMBRE|JANV?|FEV|FEVRIER|MARS?|AVR|MAI|JUIN?|JUIL?|AOUT?|OCT|NOV|D[ée]C|20\d{2}|\d{2})$/.test(tokens[tokens.length - 1])) {
-    tokens.pop();
+  while (tokens.length > 0) {
+    const last = tokens[tokens.length - 1];
+    if (monthToken.test(last) || /^20\d{2}$/.test(last)) {
+      tokens.pop();
+      continue;
+    }
+    if (
+      /^\d{2}$/.test(last) &&
+      tokens.length > 1 &&
+      monthToken.test(tokens[tokens.length - 2])
+    ) {
+      tokens.pop();
+      continue;
+    }
+    break;
   }
   if (tokens.length === 0) return '';
-  tokens[tokens.length - 1] = tokens[tokens.length - 1].replace(/(SEPT?(EMBRE)?\d*|20\d{2})$/, '');
+  tokens[tokens.length - 1] = tokens[tokens.length - 1].replace(
+    new RegExp(`(${month}\\d*|20\\d{2})$`),
+    ''
+  );
   return tokens.join(' ').trim();
 }
 
@@ -1481,18 +1502,29 @@ export interface GroupMatch {
 }
 
 /**
+ * Folds visually-confusable characters for COMPARISON ONLY. Students often
+ * type `I` for the digit `1` in level codes (`BIY` for `B1Y`, `AIE` for
+ * `A1E`). Applied as a last, unique-hit-only pass so unrelated groups never
+ * become valid; duplicate folded hits stay ambiguous.
+ */
+function foldConfusables(value: string): string {
+  return (value || '').replace(/I/g, '1').replace(/O/g, '0');
+}
+
+/**
  * Matches a student-submitted group name against real Planning groups.
  * Deterministic only — no AI, no invention. Returns the planning group(s)
  * that exist; human confirmation happens through the treatment workflow.
  *
  * Passes, in order of confidence:
  *   1. Exact string match
- *   2. Normalized match (accent/case/separator/trailing-digit stripping)
+ *   2. Normalized match (case/accent/GROUPE-prefix/separator normalization)
  *   2.5 Session-label stripped match (`A1G`, `A1 G`, `A1G - SEP 26` resolve
  *      against a planning group like `A1G-SEPT26`; unique hit only)
- *   3. Prefix-stripped match — a planning group like "Allemand 2BCPGE" is
- *      checked by dropping the first token (subject prefix) so "2BCPGE"
- *      can match it. Only applied when no hits were found above.
+ *   3. Subject-prefix-stripped match — a planning group like "Allemand
+ *      2BCPGE" is checked by dropping the first word so "2BCPGE" can match.
+ *      Only a real word prefix (≥3 letters) is stripped, never a level code.
+ *   4. Confusable-folded match (`BIY`/`B1Y`, `AIE`/`A1E`); unique hit only.
  */
 export function matchSubmittedGroup(
   submitted: string,
@@ -1534,16 +1566,32 @@ export function matchSubmittedGroup(
     }
   }
 
-  // Pass 3 – prefix-stripped: strip the first word from each pool group name
-  // and re-compare against the submitted (normalized). This handles planning
-  // group names like "Allemand 2BCPGE" when the student wrote just "2BCPGE".
+  // Pass 3 – subject-prefix-stripped: strip the first word from each pool
+  // group name and re-compare against the submitted (normalized). Only a
+  // word-shaped prefix is stripped; `A2 F` must never become `F`, because
+  // that would let a bare letter match a level-prefixed group without level
+  // context.
   const prefixHits = pool.filter((g) => {
     const norm = normalizeGroupName(g);
-    const withoutFirstWord = norm.replace(/^\S+\s+/, ''); // drop first token
-    return withoutFirstWord.length > 0 && withoutFirstWord === normSubmitted;
+    const match = /^([A-Z]{3,})\s+(.+)$/.exec(norm);
+    return !!match && match[2] === normSubmitted;
   });
   if (prefixHits.length === 1) return { state: 'normalized', candidates: prefixHits };
   if (prefixHits.length > 1) return { state: 'ambiguous', candidates: prefixHits };
+
+  // Pass 4 – confusable characters (`I`↔`1`, `O`↔`0`). Only attempted when
+  // folding actually changes the input, and only a unique hit resolves.
+  const foldBase = coreSubmitted || normSubmitted;
+  const foldSubmitted = foldConfusables(foldBase);
+  if (foldSubmitted && foldSubmitted !== foldBase) {
+    const foldHits = pool.filter((g) => {
+      const norm = normalizeGroupName(g);
+      const core = stripSessionLabel(norm) || norm;
+      return foldConfusables(core) === foldSubmitted;
+    });
+    if (foldHits.length === 1) return { state: 'normalized', candidates: foldHits };
+    if (foldHits.length > 1) return { state: 'ambiguous', candidates: foldHits };
+  }
 
   return { state: 'unmatched', candidates: [] };
 }
@@ -1577,36 +1625,39 @@ export function matchSubmittedGroupWithLevel(
   // Need level context for letter-only or short-identifier input.
   if (!level || !level.trim()) return direct;
 
-  const levelNorm = level.trim();
+  const levelNorm = normalizeGroupName(level);
   const inputNorm = normalizeGroupName(raw);
-  if (!inputNorm) return direct;
+  if (!levelNorm || !inputNorm) return direct;
 
   // Determine if input is a bare letter or short identifier (1-2 chars)
   // that likely omits the level prefix.
   const isBareLetter = /^[A-ZÀ-ÖØ-Ýà-öø-ÿ]$/.test(inputNorm);
-  const isShortId = /^[A-ZÀ-ÖØ-Ýà-öø-ÿ]{1,2}$/.test(inputNorm) && inputNorm.length <= 2;
+  const isShortId = /^[A-Z0-9À-ÖØ-Ýà-öø-ÿ]{1,2}$/.test(inputNorm);
   const hasPipe = raw.includes('|');
 
   const levelVariants: string[] = [];
 
-  // Build candidate level-prefixed forms.
-  if (isBareLetter || isShortId || hasPipe) {
+  // Build candidate level-prefixed forms. An input that is already the level
+  // code (e.g. `A2` with level `A2`) must not be prefixed onto itself.
+  if ((isBareLetter || isShortId) && inputNorm !== levelNorm) {
     // Plain concatenation: A2 + F → A2F
     levelVariants.push(`${levelNorm}${inputNorm}`);
     // With hyphen: A2 + F → A2-F
     levelVariants.push(`${levelNorm}-${inputNorm}`);
     // With space: A2 + F → A2 F
     levelVariants.push(`${levelNorm} ${inputNorm}`);
+  }
 
-    // Pipe interpretation: `B1|` → try `B1I` (| read as I), `B1L` (| read as L)
-    if (hasPipe) {
-      const pipeBase = raw.replace(/\|/g, '').trim();
-      const pipeBaseNorm = normalizeGroupName(pipeBase);
-      if (pipeBaseNorm) {
-        levelVariants.push(`${levelNorm}${pipeBaseNorm}`);   // B1I
-        levelVariants.push(`${levelNorm}-${pipeBaseNorm}`); // B1-I
-        levelVariants.push(`${levelNorm} ${pipeBaseNorm}`); // B1 I
-      }
+  // Pipe interpretation: `B1|` → `B1I`/`B1L`; `|` with level → `B1I`/`B1L`.
+  // Both the already-prefixed and the bare forms are tried.
+  if (hasPipe) {
+    for (const replacement of ['I', 'L']) {
+      const pipeNorm = normalizeGroupName(raw.replace(/\|/g, replacement));
+      if (!pipeNorm) continue;
+      levelVariants.push(pipeNorm);
+      levelVariants.push(`${levelNorm}${pipeNorm}`);
+      levelVariants.push(`${levelNorm}-${pipeNorm}`);
+      levelVariants.push(`${levelNorm} ${pipeNorm}`);
     }
   }
 

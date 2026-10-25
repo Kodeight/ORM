@@ -573,6 +573,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     return distinctGroups(scoped);
   };
 
+  // A pending status change must be re-armed whenever its target or the
+  // selection changes: confirmation never applies a stale choice. Editing the
+  // date inside the pending row keeps the row open.
+  useEffect(() => {
+    setBulkStatusConfirming(false);
+  }, [bulkStatus, selectedEligible.length]);
+
+  const bulkStatusDateValid =
+    bulkStatus !== 'PLANNED_OTHER' || /^\d{4}-\d{2}-\d{2}$/.test(bulkStatusDate);
+
   // Column order + widths (desktop table), persisted locally. Mobile cards
   // use a fixed sensible order. No availability column: slot assignment
   // lives in the treatment workflow and the request details.
@@ -1098,51 +1108,43 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             {t.bulk.selectedCount.replace('{count}', selectedEligible.length.toString())}
           </span>
 
-          {/* Bulk STATUS change — distinct from "Traiter en masse" (which
-              schedules makeup sessions). Selector sits immediately before the
-              bulk-treatment button; the action is explicit, never on change. */}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <label htmlFor="bulk-status" className="text-[11px] font-medium text-neutral-400">
+          {/* Bulk-processing toolbar: the status target and the independent
+              "Traiter en masse" scheduling workflow sit together, clearly
+              apart from the final confirmation row below. */}
+          <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <label htmlFor="bulk-status" className="shrink-0 whitespace-nowrap text-[11px] font-medium text-neutral-400">
               {t.bulk.bulkStatusLabel}
             </label>
-            <select
-              id="bulk-status"
-              value={bulkStatus}
-              onChange={(e) => {
-                setBulkStatus(e.target.value as DirectStatus);
-                setBulkStatusMsg(null);
-                setBulkStatusError(null);
-              }}
-              disabled={selectedEligible.length === 0}
-              className="odak-select max-w-full disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              {DIRECT_STATUS_ORDER.map((value) => (
-                <option key={value} value={value}>
-                  {bulkStatusLabels[value]}
-                </option>
-              ))}
-            </select>
-            {bulkStatus === 'PLANNED_OTHER' && (
-              <input
-                type="date"
-                aria-label={t.bulk.bulkStatusOtherDateLabel}
-                value={bulkStatusDate}
-                onChange={(e) => setBulkStatusDate(e.target.value)}
+            <div className="w-full min-w-0 sm:w-[170px]">
+              <select
+                id="bulk-status"
+                value={bulkStatus}
+                onChange={(e) => {
+                  setBulkStatus(e.target.value as DirectStatus);
+                  setBulkStatusMsg(null);
+                  setBulkStatusError(null);
+                }}
                 disabled={selectedEligible.length === 0}
-                className="text-xs px-2 py-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500 min-h-[40px] disabled:opacity-40"
-              />
-            )}
+                className="odak-select max-w-full disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {DIRECT_STATUS_ORDER.map((value) => (
+                  <option key={value} value={value}>
+                    {bulkStatusLabels[value]}
+                  </option>
+                ))}
+              </select>
+            </div>
             <button
               onClick={() => setBulkStatusConfirming(true)}
               disabled={selectedEligible.length === 0 || bulkStatusBusy}
-              className="px-4 py-2 rounded-lg border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-red-200 text-xs font-bold transition cursor-pointer min-h-[40px]"
+              className="flex-1 sm:flex-none px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-neutral-200 text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap"
             >
-              {bulkStatusBusy ? t.treatment.statusSaving : `${t.bulk.bulkStatusApply} (${selectedEligible.length})`}
+              {t.bulk.bulkStatusApply}
             </button>
             <button
               onClick={() => setBulkOpen(true)}
               disabled={selectedEligible.length === 0}
-              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
+              className="flex-1 sm:flex-none px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap"
             >
               {t.bulk.action} ({selectedEligible.length})
             </button>
@@ -1161,36 +1163,48 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </p>
           )}
 
+          {/* Compact confirmation row: pending target, count and (only when
+              required) the session date, with the final red action beside the
+              date. No oversized panel pushing the table down. */}
           {bulkStatusConfirming && (
-            <div className="w-full rounded-lg border border-white/10 bg-black/40 p-3 space-y-2">
-              <p className="text-xs font-bold text-neutral-100">{t.bulk.bulkStatusConfirmTitle}</p>
-              <p className="text-xs text-neutral-300">
-                {t.bulk.bulkStatusConfirmBody
-                  .replace('{status}', bulkStatusLabels[bulkStatus])
-                  .replace('{count}', selectedEligible.length.toString())}
+            <div className="w-full flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+              <p className="min-w-0 text-[11px] text-neutral-300">
+                <span className="font-bold text-neutral-100">{bulkStatusLabels[bulkStatus]}</span>
+                {' · '}
+                {t.bulk.selectedCount.replace('{count}', selectedEligible.length.toString())}
+                {bulkStatus === 'REJECTED' && (
+                  <span className="text-amber-200 font-semibold"> · {t.bulk.bulkStatusRejectWarning}</span>
+                )}
               </p>
-              {bulkStatus === 'REJECTED' && (
-                <p className="text-[11px] font-semibold text-amber-200">{t.bulk.bulkStatusRejectWarning}</p>
-              )}
               {bulkStatus === 'PLANNED_OTHER' && (
-                <p className="text-[11px] text-neutral-400">
-                  {t.bulk.bulkStatusOtherDateLabel} : <span className="font-mono text-neutral-100">{bulkStatusDate}</span>
-                </p>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="bulk-status-date" className="text-[11px] text-neutral-400 whitespace-nowrap">
+                    {t.bulk.bulkStatusOtherDateLabel}
+                  </label>
+                  <input
+                    id="bulk-status-date"
+                    type="date"
+                    value={bulkStatusDate}
+                    onChange={(e) => setBulkStatusDate(e.target.value)}
+                    disabled={bulkStatusBusy}
+                    className="text-xs px-2 py-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500 min-h-[40px] disabled:opacity-40"
+                  />
+                </div>
               )}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={() => void applyBulkStatus()}
-                  disabled={bulkStatusBusy}
-                  className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
-                >
-                  {bulkStatusBusy ? t.treatment.statusSaving : t.bulk.bulkStatusConfirm}
-                </button>
+              <div className="flex items-center gap-2">
                 <button
                   onClick={() => setBulkStatusConfirming(false)}
                   disabled={bulkStatusBusy}
                   className="px-3 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold transition cursor-pointer min-h-[40px]"
                 >
                   {t.bulk.bulkStatusCancel}
+                </button>
+                <button
+                  onClick={() => void applyBulkStatus()}
+                  disabled={bulkStatusBusy || !bulkStatusDateValid}
+                  className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px]"
+                >
+                  {bulkStatusBusy ? t.treatment.statusSaving : t.bulk.bulkStatusConfirmTitle}
                 </button>
               </div>
             </div>

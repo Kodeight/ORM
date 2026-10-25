@@ -252,7 +252,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     placeholder="••••••••••••"
                     required
                     minLength={8}
-                    className="odak-input pl-3 pr-10 font-mono text-[11px]"
+                    className="odak-input odak-input-toggle font-mono text-[11px]"
                   />
                   <button
                     type="button"
@@ -331,7 +331,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="Nom d'utilisateur ou e-mail"
                     required
-                    className="odak-input pl-9 pr-10 font-mono text-[11px]"
+                    className="odak-input odak-input-icon odak-input-toggle font-mono text-[11px]"
                   />
                 </div>
               </div>
@@ -350,7 +350,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••••••"
                     required
-                    className="odak-input pl-9 pr-10 font-mono text-[11px]"
+                    className="odak-input odak-input-icon odak-input-toggle font-mono text-[11px]"
                   />
                   <button
                     type="button"

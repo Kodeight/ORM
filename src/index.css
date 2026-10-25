@@ -173,6 +173,15 @@ html[data-theme="light"] .odak-bottom-safe {
   outline: none;
   box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.5);
 }
+/* Icon-bearing inputs. `.odak-input` sets its own padding shorthand, so the
+   Tailwind pl/pr utilities cannot override it; these classes own the insets
+   that keep the leading icon and the visibility toggle clear of text. */
+.odak-input-icon {
+  padding-left: 2.5rem;
+}
+.odak-input-toggle {
+  padding-right: 2.75rem;
+}
 html[data-theme="light"] .odak-input {
   background-color: #ffffff;
   color: #18181b;
@@ -206,6 +215,43 @@ html[data-theme="light"] .odak-select {
 }
 html[data-theme="light"] .odak-select {
   background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3e%3cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M19 9l-7 7-7-7'/%3e%3c/svg%3e");
+}
+
+/* Portaled option list for the custom dark select (native option menus cannot
+   be themed on desktop). */
+.odak-select-menu {
+  background-color: #0b0b0d;
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #fafafa;
+}
+.odak-select:disabled {
+  cursor: not-allowed;
+}
+.odak-select-option {
+  color: #e5e5e5;
+}
+.odak-select-option[data-active="true"] {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+.odak-select-option[data-selected="true"] {
+  color: #a7f3d0;
+  font-weight: 600;
+}
+html[data-theme="light"] .odak-select-menu {
+  background-color: #ffffff;
+  border-color: #d4d4d8;
+  color: #18181b;
+}
+html[data-theme="light"] .odak-select-option {
+  color: #3f3f46;
+}
+html[data-theme="light"] .odak-select-option[data-active="true"] {
+  background-color: rgba(0, 0, 0, 0.06);
+  color: #18181b;
+}
+html[data-theme="light"] .odak-select-option[data-selected="true"] {
+  color: #047857;
 }
 
 .odak-textarea {

@@ -6,6 +6,7 @@ import { TreatmentClient, RecommendResponse } from '../../services/treatmentClie
 import { displayLessonTitle } from '../../services/planningManage';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { ModalShell } from '../layout/ModalShell';
+import { DarkSelect, type DarkSelectOption } from '../layout/DarkSelect';
 
 interface BulkTreatmentModalProps {
   requests: MakeUpRequest[];
@@ -221,36 +222,46 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   const proposedSelect = (row: RowState) => {
     if (row.phase === 'failed') return <span className="text-amber-300 text-[11px]">⚠ {row.error}</span>;
     if (!row.data) return null;
+
+    const options: DarkSelectOption[] = [];
+    row.data.candidates
+      .filter((c) => c.eligible)
+      .forEach((c) => {
+        options.push({
+          value: `slot:${c.slotId}`,
+          label: `${c.date} ${c.startTime} · ${c.teacherName}${(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}`,
+        });
+      });
+    (row.data.planningCandidates || [])
+      .filter((c) => c.eligible)
+      .forEach((c) => {
+        options.push({
+          value: `lesson:${c.lessonId}`,
+          label: `${c.date} ${c.startTime} · ${c.groupName} · ${c.teacherName}${(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}`,
+        });
+      });
+    options.push(
+      { value: '__none', label: t.bulk.leaveUntreated },
+      { value: '__reject', label: t.treatment.reject }
+    );
+
     return (
-      <select
+      <DarkSelect
         value={row.reject ? '__reject' : row.selected ? rowKey(row.selected) : '__none'}
-        onChange={(e) => {
-          const v = e.target.value;
-          if (v === '__reject') setRow(row.request.id, { reject: true, selected: null });
-          else if (v === '__none') setRow(row.request.id, { reject: false, selected: null });
+        options={options}
+        ariaLabel={`${t.bulk.colProposed} — ${row.request.studentName}`}
+        onChange={(value) => {
+          if (value === '__reject') setRow(row.request.id, { reject: true, selected: null });
+          else if (value === '__none') setRow(row.request.id, { reject: false, selected: null });
           else {
-            const [kind, ...rest] = v.split(':');
+            const [kind, ...rest] = value.split(':');
             setRow(row.request.id, {
               reject: false,
               selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
             });
           }
         }}
-        className="odak-select w-full"
-      >
-        {row.data.candidates.filter((c) => c.eligible).map((c) => (
-          <option key={`slot-${c.slotId}`} value={`slot:${c.slotId}`}>
-            {c.date} {c.startTime} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
-          </option>
-        ))}
-        {(row.data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
-          <option key={`lesson-${c.lessonId}`} value={`lesson:${c.lessonId}`}>
-            {c.date} {c.startTime} · {c.groupName} · {c.teacherName}{(c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}
-          </option>
-        ))}
-        <option value="__none">{t.bulk.leaveUntreated}</option>
-        <option value="__reject">{t.treatment.reject}</option>
-      </select>
+      />
     );
   };
 
@@ -295,11 +306,11 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               <table className="w-full text-left text-xs min-w-[720px]">
                 <thead className="bg-white/5 text-neutral-400 uppercase text-[10px] tracking-wider">
                   <tr>
-                    <th className="px-3 py-2">{t.bulk.colStudent}</th>
-                    <th className="px-3 py-2">{t.bulk.colGroup}</th>
-                    <th className="px-3 py-2">{t.bulk.colMissed}</th>
-                    <th className="px-3 py-2">{t.bulk.colProposed}</th>
-                    <th className="px-3 py-2">{t.bulk.colStatus}</th>
+                    <th className="px-3 pt-3 pb-2">{t.bulk.colStudent}</th>
+                    <th className="px-3 pt-3 pb-2">{t.bulk.colGroup}</th>
+                    <th className="px-3 pt-3 pb-2">{t.bulk.colMissed}</th>
+                    <th className="px-3 pt-3 pb-2">{t.bulk.colProposed}</th>
+                    <th className="px-3 pt-3 pb-2">{t.bulk.colStatus}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
