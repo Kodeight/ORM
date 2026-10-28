@@ -503,7 +503,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           {/* Level Filter Tabs & View Controls */}
           <div className="mt-4 pt-4 border-t border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
             {/* Level Filter Tabs — scrollable on mobile, wrapped on desktop */}
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 w-full md:w-auto">
               <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0" role="tablist" aria-label="Niveaux">
                 <button
                   onClick={() => setSelectedLevel('ALL')}
@@ -539,11 +539,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center justify-between gap-2 shrink-0 w-full md:w-auto md:justify-end">
               {/* Filters toggle with active count */}
               <button
                 onClick={() => setShowFilters((v) => !v)}
                 aria-expanded={showFilters}
+                aria-label="Filtres"
                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer shrink-0 ${
                   showFilters || activeFilterCount > 0
                     ? 'bg-white/10 text-white border-white/10'
@@ -662,12 +663,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
         )}
 
         {/* Collapsible filter panel (group, teacher, dates, changed).
-            Stacks vertically on mobile so controls never collide; row layout
-            on wider viewports. */}
+            Mobile: full-width stacked controls with the date range side by
+            side. Desktop: the same controls in a single wrapping row. */}
         {showFilters && (
-          <div className="mt-3 p-3 bg-white/5 rounded-xl border border-white/10 flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2">
+          <div className="mt-3 p-3 bg-white/5 rounded-xl border border-white/10 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
             {availableGroups.length > 0 && (
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+              <div className="flex flex-col gap-1.5 w-full min-w-0 sm:w-auto sm:flex-row sm:items-center">
                 <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
                   Groupe
                 </label>
@@ -675,7 +676,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   value={selectedGroup}
                   onChange={(e) => setSelectedGroup(e.target.value)}
                   aria-label="Filtrer par groupe"
-                  className="odak-select min-w-0 flex-1 sm:flex-none max-w-[200px]"
+                  className="odak-select w-full min-w-0 sm:w-[200px]"
                 >
                   <option value="ALL">Tous les groupes ({availableGroups.length})</option>
                   {availableGroups.map((grp) => (
@@ -688,7 +689,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             )}
 
             {availableTeachers.length > 0 && (
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+              <div className="flex flex-col gap-1.5 w-full min-w-0 sm:w-auto sm:flex-row sm:items-center">
                 <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
                   Enseignant
                 </label>
@@ -696,7 +697,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   value={selectedTeacher}
                   onChange={(e) => setSelectedTeacher(e.target.value)}
                   aria-label="Filtrer par enseignant"
-                  className="odak-select min-w-0 flex-1 sm:flex-none max-w-[200px]"
+                  className="odak-select w-full min-w-0 sm:w-[200px]"
                 >
                   <option value="ALL">Tous les enseignants</option>
                   {availableTeachers.map((name) => (
@@ -708,34 +709,36 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+            <div className="flex flex-col gap-1.5 w-full min-w-0 sm:w-auto sm:flex-row sm:items-center">
               <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
                 Dates
               </label>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                aria-label="Date de début"
-                title="Date de début"
-                className="odak-input min-w-0 flex-1 sm:flex-none max-w-[150px] [color-scheme:dark]"
-              />
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                aria-label="Date de fin"
-                title="Date de fin"
-                className="odak-input min-w-0 flex-1 sm:flex-none max-w-[150px] [color-scheme:dark]"
-              />
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 w-full min-w-0 sm:flex sm:w-auto sm:gap-1.5">
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  aria-label="Date de début"
+                  title="Date de début"
+                  className="odak-input w-full min-w-0 sm:w-[150px] [color-scheme:dark]"
+                />
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  aria-label="Date de fin"
+                  title="Date de fin"
+                  className="odak-input w-full min-w-0 sm:w-[150px] [color-scheme:dark]"
+                />
+              </div>
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-2 w-full min-w-0 sm:w-auto">
               <button
                 onClick={() => setChangedOnly((v) => !v)}
                 aria-pressed={changedOnly}
                 title="Afficher uniquement les leçons modifiées/replanifiées"
-                className={`px-3 py-2 text-xs font-bold rounded-lg border transition cursor-pointer shrink-0 ${
+                className={`flex-1 sm:flex-none px-3 py-2 min-h-[44px] text-xs font-bold rounded-lg border transition cursor-pointer ${
                   changedOnly
                     ? 'bg-amber-500 text-white border-amber-500'
                     : 'text-neutral-300 border-white/10 hover:border-white/30'
@@ -747,7 +750,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               {hasActiveFilters && (
                 <button
                   onClick={clearAllFilters}
-                  className="px-3 py-2 text-xs font-bold rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer shrink-0"
+                  className="flex-1 sm:flex-none px-3 py-2 min-h-[44px] text-xs font-bold rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
                 >
                   Tout effacer
                 </button>
