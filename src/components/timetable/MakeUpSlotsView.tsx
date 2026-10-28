@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { Clock } from 'lucide-react';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../../types';
 import type { ResolvedTeacher } from '../../services/planningManage';
 import {
@@ -28,7 +27,6 @@ interface MakeUpSlotsViewProps {
    * student assignments are now derived from persisted requests below.
    */
   onAddSlot?: (newSlot: MakeUpSlot) => void;
-  onToggleSlotActive: (slotId: string) => void;
   /** All requests — source of the derived confirmed make-up assignments. */
   requests?: MakeUpRequest[];
 }
@@ -43,14 +41,13 @@ interface MakeUpSlotsViewProps {
  * undo, status changes and re-imports reflect automatically, and retries
  * never duplicate (idempotent by request id). No new slot is created here.
  *
- * Mobile uses the same card conventions as the Requests page; desktop keeps
- * the existing table.
+ * The confirmed assignments are the page's single list: readable cards on
+ * both mobile and desktop.
  */
 export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   slots,
   activeSession,
   planningLessons = [],
-  onToggleSlotActive,
   requests = [],
 }) => {
   const { t } = useLanguage();
@@ -76,11 +73,6 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     () => planningLessons.filter((s) => !activeSession || s.schoolSessionId === activeSession.id),
     [planningLessons, activeSession]
   );
-
-  const filteredSlots = sessionSlots.filter((s) => {
-    if (levelFilter !== 'ALL' && !(s.level || '').toUpperCase().startsWith(levelFilter)) return false;
-    return true;
-  });
 
   // Real course levels only — present in the planning data for this session.
   const availableLevels = useMemo(() => {
@@ -177,19 +169,6 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     setGroupFilter('ALL');
     setTreatmentDateFilter('ALL');
   };
-
-  // Only claim "no slot configured" when the session really has no schedule
-  // source at all: dedicated slots, planning lessons and confirmed assignments
-  // all mean the page is configured.
-  const hasConfiguredSchedule =
-    sessionSlots.length > 0 || sessionPlanning.length > 0 || assignments.length > 0;
-  const slotsEmptyMessage =
-    sessionSlots.length > 0
-      ? t.slots.emptySlotsFiltered
-      : hasConfiguredSchedule
-        ? t.slots.emptySlotsPlanning
-        : t.slots.emptySlots;
-  const showSlotsReset = sessionSlots.length > 0 && levelFilter !== 'ALL';
 
   return (
     <PageContainer className="space-y-5 max-w-7xl mx-auto">
@@ -360,165 +339,6 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
         )}
       </PageSection>
 
-      {/* Slots — desktop table */}
-      <PageSection className="bg-[#0B0B0D] rounded-xl border border-white/10 overflow-hidden shadow-2xs">
-        <div className="overflow-x-auto hidden md:block">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-white/5 border-b border-white/10 text-neutral-400 font-semibold uppercase text-[10px] tracking-wider">
-              <tr>
-                <th className="px-4 py-3">{t.slots.colSlotDate}</th>
-                <th className="px-4 py-3">{t.slots.colCourse}</th>
-                <th className="px-4 py-3">{t.slots.colTeacher}</th>
-                <th className="px-4 py-3">{t.slots.colCapacity}</th>
-                <th className="px-4 py-3">{t.slots.colStatus}</th>
-                <th className="px-4 py-3 text-right">{t.slots.colAction}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/10">
-              {filteredSlots.map((slot) => {
-                const remaining = slot.maxCapacity - slot.bookedCount;
-                return (
-                  <tr key={slot.id} className="hover:bg-white/5 transition">
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="font-bold text-white">
-                        {slot.dayOfWeek} {slot.date}
-                      </div>
-                      <div className="flex items-center gap-1 text-[11px] text-neutral-400 mt-0.5">
-                        <Clock className="w-3 h-3 text-red-600" />
-                        <span>{slot.startTime} - {slot.endTime}</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-white px-1.5 py-0.2 rounded bg-white/10 text-[10px]">
-                          {slot.level}
-                        </span>
-                        <span className="font-medium text-neutral-100">{slot.lessonTitle}</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap text-neutral-300">
-                      <div className="font-medium">{slot.teacherName}</div>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="flex items-center gap-2">
-                        <span className={`font-bold tabular-nums ${remaining === 0 ? 'text-red-600' : 'text-emerald-300'}`}>
-                          {slot.bookedCount} / {slot.maxCapacity} {t.common.student.toLowerCase()}s
-                        </span>
-                        {remaining === 0 && (
-                          <span className="text-[9px] font-bold px-1.5 py-0.2 bg-red-500/15 text-red-300 rounded">
-                            {t.common.full}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {slot.isActive ? (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-200">
-                          {t.common.active}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 text-neutral-300">
-                          {t.common.inactive}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <button
-                        onClick={() => onToggleSlotActive(slot.id)}
-                        className="text-xs px-2.5 py-1 rounded border border-white/10 hover:bg-white/5 text-neutral-300 font-medium transition cursor-pointer"
-                      >
-                        {slot.isActive ? t.slots.deactivateBtn : t.slots.activateBtn}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-
-              {filteredSlots.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-10 text-center text-neutral-400 text-xs">
-                    <div className="space-y-2">
-                      <p>{slotsEmptyMessage}</p>
-                      {showSlotsReset && (
-                        <button
-                          type="button"
-                          onClick={resetFilters}
-                          className="text-xs font-bold text-red-300 hover:underline cursor-pointer"
-                        >
-                          {t.slots.resetFilters}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Slots — mobile cards (same conventions as the Requests page) */}
-        <div className="md:hidden divide-y divide-white/10">
-          {filteredSlots.map((slot) => {
-            const remaining = slot.maxCapacity - slot.bookedCount;
-            return (
-              <div key={slot.id} className="p-4 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-white text-sm">
-                      {slot.dayOfWeek} {slot.date}
-                    </div>
-                    <div className="flex items-center gap-1 text-[11px] text-neutral-400 mt-0.5">
-                      <Clock className="w-3 h-3 text-red-600" />
-                      <span>{slot.startTime} - {slot.endTime}</span>
-                    </div>
-                  </div>
-                  {slot.isActive ? (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-200 shrink-0">
-                      {t.common.active}
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 text-neutral-300 shrink-0">
-                      {t.common.inactive}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-bold text-white px-1.5 py-0.2 rounded bg-white/10 text-[10px]">
-                    {slot.level}
-                  </span>
-                  <span className="font-medium text-neutral-100 text-xs">{slot.lessonTitle}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-400">
-                  <span className="truncate">{slot.teacherName}</span>
-                  <span className={`font-bold tabular-nums shrink-0 ${remaining === 0 ? 'text-red-600' : 'text-emerald-300'}`}>
-                    {slot.bookedCount} / {slot.maxCapacity} {t.common.student.toLowerCase()}s
-                  </span>
-                </div>
-                <button
-                  onClick={() => onToggleSlotActive(slot.id)}
-                  className="w-full py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-200 text-xs font-semibold transition cursor-pointer min-h-[44px]"
-                >
-                  {slot.isActive ? t.slots.deactivateBtn : t.slots.activateBtn}
-                </button>
-              </div>
-            );
-          })}
-          {filteredSlots.length === 0 && (
-            <div className="py-10 text-center text-neutral-400 text-xs space-y-2">
-              <p>{slotsEmptyMessage}</p>
-              {showSlotsReset && (
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="text-xs font-bold text-red-300 hover:underline cursor-pointer"
-                >
-                  {t.slots.resetFilters}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </PageSection>
     </PageContainer>
   );
 };

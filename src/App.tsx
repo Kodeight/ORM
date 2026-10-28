@@ -872,15 +872,6 @@ export default function App() {
     showToast(`Nouveau créneau ouvert pour le ${newSlot.date}.`);
   };
 
-  const handleToggleSlotActive = (slotId: string) => {
-    const nextSlots = slots.map((s) => {
-      if (s.id === slotId) return { ...s, isActive: !s.isActive };
-      return s;
-    });
-    setSlots(nextSlots);
-    syncToServer({ slots: nextSlots });
-  };
-
   const handleUpdateTeacherZoom = (teacherId: string, zoomLink: string) => {
     const nextTeachers = teachers.map((t) => {
       if (t.id === teacherId) return { ...t, defaultZoomLink: zoomLink };
@@ -1146,7 +1137,6 @@ export default function App() {
                 activeSession={activeSession}
                 planningLessons={timetable}
                 onAddSlot={handleAddSlot}
-                onToggleSlotActive={handleToggleSlotActive}
                 requests={requests}
               />
             )}
