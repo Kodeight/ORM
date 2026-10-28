@@ -287,23 +287,25 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
       {selectedException && (
         <ModalShell onClose={() => setSelectedException(null)} ariaLabel={t.exceptions.modalTitle.replace('{id}', selectedException.requestId)}>
           <div className="odak-modal-surface max-w-lg">
-            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5 text-amber-500" />
-                <h3 className="text-sm font-bold text-white">
-                  {t.exceptions.modalTitle.replace('{id}', selectedException.requestId)}
-                </h3>
+            <form onSubmit={handleApplyResolution} className="flex min-h-0 flex-1 flex-col text-xs">
+              <div className="odak-modal-header">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-5 h-5 text-amber-500" />
+                  <h3 className="text-sm font-bold text-white">
+                    {t.exceptions.modalTitle.replace('{id}', selectedException.requestId)}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedException(null)}
+                  className="text-neutral-400 hover:text-white cursor-pointer"
+                  aria-label={t.common.close}
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button
-                onClick={() => setSelectedException(null)}
-                className="text-neutral-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            <form onSubmit={handleApplyResolution} className="mt-4 space-y-4 text-xs">
+              <div className="odak-modal-content space-y-4">
               <div className="p-3 bg-white/5 rounded-lg border border-white/10">
                 <p className="font-bold text-neutral-100">{selectedException.explanation}</p>
                 <p className="text-neutral-400 text-[11px] mt-1">{selectedException.suggestedAction}</p>
@@ -362,23 +364,26 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
                 />
               </div>
 
-              <div className="pt-2 flex justify-end gap-2 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={() => setSelectedException(null)}
-                  className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer"
-                >
-                  {t.common.cancel}
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 shadow-sm cursor-pointer"
-                >
-                  {t.exceptions.submitArbitration}
-                </button>
+              </div>
+
+              <div className="odak-modal-footer">
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedException(null)}
+                    className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer"
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 shadow-sm cursor-pointer"
+                  >
+                    {t.exceptions.submitArbitration}
+                  </button>
+                </div>
               </div>
             </form>
-          </div>
           </div>
         </ModalShell>
       )}

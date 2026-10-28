@@ -4,7 +4,6 @@ import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle } from '../../services/planningManage';
-import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { ModalShell } from '../layout/ModalShell';
 
 interface TreatmentWorkflowModalProps {
@@ -38,20 +37,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   const [suggesting, setSuggesting] = useState(false);
   const [aiMsg, setAiMsg] = useState<string | null>(null);
 
-  // Single active modal: Escape closes, background stays locked (the
-  // details modal suspends itself while this workflow is open). Shared lock
-  // freezes the page behind and restores scroll position on close.
-  useModalScrollLock(true);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
-
+  // Load the recommendation once; ModalShell owns Escape, focus and the
+  // shared background scroll lock (the details modal suspends itself while
+  // this workflow is open).
   useEffect(() => {
     let alive = true;
     setLoading(true);
@@ -186,9 +174,8 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   return (
     <ModalShell onClose={onClose} ariaLabel={t.treatment.title}>
       <div className="odak-modal-surface max-w-2xl">
-        <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
-        <div className="flex items-start justify-between pb-3 border-b border-white/10 sticky top-0 z-10 bg-[#0B0B0D] -mx-5 -mt-5 px-5 pt-5 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6">
-          <div>
+        <div className="odak-modal-header">
+          <div className="min-w-0">
             <h2 className="text-base font-bold text-white">{t.treatment.title}</h2>
             <p className="text-xs text-neutral-400">
               {request.studentName} · {request.level} · {displayLessonTitle(request.missedLessonTitle, request.missedDate) || request.missedDate}
@@ -198,6 +185,8 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        <div className="odak-modal-content space-y-4">
 
         {/* Original submission — verbatim, never rewritten */}
         <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
@@ -444,27 +433,6 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             {confirmError && (
               <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">{confirmError}</p>
             )}
-
-            {/* Primary action row: static on desktop, sticky above the
-                iPhone safe area on mobile so the thumb never has to chase it.
-                Same buttons (no duplicates); content scrolls underneath. */}
-            <div className="flex flex-col sm:flex-row gap-2 max-sm:sticky max-sm:bottom-0 max-sm:-mx-5 max-sm:px-5 max-sm:pt-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:bg-[#0B0B0D]/95 max-sm:backdrop-blur-md max-sm:border-t max-sm:border-white/10 max-sm:z-10">
-              <button
-                onClick={() => handleConfirm('scheduled')}
-                disabled={confirming || (!data.candidates.some((c) => c.eligible) && !(data.planningCandidates || []).some((c) => c.eligible))}
-                className="flex-1 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-                {t.treatment.confirm}
-              </button>
-              <button
-                onClick={() => handleConfirm('rejected')}
-                disabled={confirming}
-                className="flex-1 py-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-neutral-100 font-bold text-xs transition cursor-pointer"
-              >
-                {t.treatment.reject}
-              </button>
-            </div>
           </>
         )}
 
@@ -493,6 +461,28 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
           </div>
         )}
         </div>
+
+        {!loading && data && !done && (
+          <div className="odak-modal-footer">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                onClick={() => handleConfirm('scheduled')}
+                disabled={confirming || (!data.candidates.some((c) => c.eligible) && !(data.planningCandidates || []).some((c) => c.eligible))}
+                className="flex-1 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                {t.treatment.confirm}
+              </button>
+              <button
+                onClick={() => handleConfirm('rejected')}
+                disabled={confirming}
+                className="flex-1 py-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-neutral-100 font-bold text-xs transition cursor-pointer"
+              >
+                {t.treatment.reject}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </ModalShell>
   );

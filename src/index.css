@@ -273,6 +273,51 @@ html[data-theme="light"] .odak-textarea {
   border-color: #d4d4d8;
 }
 
+/* Shared modal anatomy: compact fixed header, independently scrolling
+   content, and a footer anchored to the modal (never the viewport). The
+   surface is already a flex column, so header/footer stay put while only the
+   middle pane scrolls. */
+.odak-modal-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: #0b0b0d;
+}
+.odak-modal-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 1rem 1.25rem;
+}
+.odak-modal-footer {
+  flex: 0 0 auto;
+  padding: 0.75rem 1.25rem max(0.75rem, env(safe-area-inset-bottom));
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: #0b0b0d;
+}
+@media (min-width: 640px) {
+  .odak-modal-header {
+    padding: 1rem 1.5rem;
+  }
+  .odak-modal-content {
+    padding: 1.25rem 1.5rem;
+  }
+  .odak-modal-footer {
+    padding: 1rem 1.5rem;
+  }
+}
+html[data-theme="light"] .odak-modal-header,
+html[data-theme="light"] .odak-modal-footer {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.1);
+}
+
 /* Shared modal scroll containment: the rounded shell clips, the inner body
    scrolls. The scrollbar therefore stays inside the modal's border radius and
    never protrudes past the corners. */

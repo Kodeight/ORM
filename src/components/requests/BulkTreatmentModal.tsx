@@ -4,7 +4,6 @@ import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle } from '../../services/planningManage';
-import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { ModalShell } from '../layout/ModalShell';
 import { DarkSelect, type DarkSelectOption } from '../layout/DarkSelect';
 
@@ -58,20 +57,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   const [finished, setFinished] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Single active modal: Escape closes, background stays locked (the
-  // details modal suspends itself while bulk treatment is open). Shared lock
-  // freezes the page behind and restores scroll position on close.
-  useModalScrollLock(true);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
-
+  // Analyze each selected request independently. ModalShell owns Escape,
+  // focus and the shared scroll lock (the details modal suspends itself while
+  // bulk treatment is open).
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -280,9 +268,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   return (
     <ModalShell onClose={onClose} ariaLabel={t.bulk.title}>
       <div className="odak-modal-surface max-w-4xl">
-        <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
-        <div className="flex items-start justify-between pb-3 border-b border-white/10 sticky top-0 z-10 bg-[#0B0B0D] -mx-5 -mt-5 px-5 pt-5 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6">
-          <div>
+        <div className="odak-modal-header">
+          <div className="min-w-0">
             <h2 className="text-base font-bold text-white">
               {t.bulk.title} ({requests.length})
             </h2>
@@ -292,6 +279,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        <div className="odak-modal-content space-y-4">
 
         {analyzing && (
           <div className="flex items-center justify-center gap-2 py-6 text-sm text-neutral-300">
@@ -306,11 +295,11 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               <table className="w-full text-left text-xs min-w-[720px]">
                 <thead className="bg-white/5 text-neutral-400 uppercase text-[10px] tracking-wider">
                   <tr>
-                    <th className="px-3 pt-3 pb-2">{t.bulk.colStudent}</th>
-                    <th className="px-3 pt-3 pb-2">{t.bulk.colGroup}</th>
-                    <th className="px-3 pt-3 pb-2">{t.bulk.colMissed}</th>
-                    <th className="px-3 pt-3 pb-2">{t.bulk.colProposed}</th>
-                    <th className="px-3 pt-3 pb-2">{t.bulk.colStatus}</th>
+                    <th className="px-3 py-2">{t.bulk.colStudent}</th>
+                    <th className="px-3 py-2">{t.bulk.colGroup}</th>
+                    <th className="px-3 py-2">{t.bulk.colMissed}</th>
+                    <th className="px-3 py-2">{t.bulk.colProposed}</th>
+                    <th className="px-3 py-2">{t.bulk.colStatus}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
@@ -366,15 +355,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             {bulkError && (
               <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">{bulkError}</p>
             )}
-
-            <button
-              onClick={handleConfirm}
-              disabled={confirming}
-              className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
-            >
-              {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-              {t.bulk.confirm}
-            </button>
           </>
         )}
 
@@ -412,12 +392,29 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                 </div>
               </div>
             )}
-            <button onClick={onClose} className="w-full py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
-              {t.common.close}
-            </button>
           </div>
         )}
+
         </div>
+
+        {!analyzing && (
+          <div className="odak-modal-footer">
+            {finished ? (
+              <button onClick={onClose} className="w-full py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
+                {t.common.close}
+              </button>
+            ) : (
+              <button
+                onClick={handleConfirm}
+                disabled={confirming}
+                className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                {t.bulk.confirm}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </ModalShell>
   );

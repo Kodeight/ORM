@@ -904,47 +904,51 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {resetOpen && activeSession && (
               <ModalShell onClose={() => setResetOpen(false)} ariaLabel={t.reset.confirmTitle}>
                 <div className="odak-modal-surface max-w-lg">
-                  <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
-                  <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
-                  <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
-                  <ul className="text-neutral-300 space-y-1 leading-relaxed">
-                    <li>{t.reset.willRemove.replace('{count}', String(importedForSession.length))}</li>
-                    <li>{t.reset.willRestore.replace('{count}', String(treatedForSession.length))}</li>
-                    <li>{t.reset.willKeep.replace('{count}', String(manualForSession.length))}</li>
-                    <li>{t.reset.neverTouched}</li>
-                  </ul>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={downloadResetBackup}
-                      className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
-                    >
-                      {t.reset.downloadBackup}
-                    </button>
+                  <div className="odak-modal-header">
+                    <h3 className="text-sm font-bold text-white">{t.reset.confirmTitle}</h3>
                   </div>
-                  <label className="flex items-start gap-2 text-neutral-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={resetAck}
-                      onChange={(e) => setResetAck(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 accent-red-600 cursor-pointer"
-                    />
-                    <span>{t.reset.ack}</span>
-                  </label>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setResetOpen(false)}
-                      className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
-                    >
-                      {t.common.cancel}
-                    </button>
-                    <button
-                      onClick={handleResetImport}
-                      disabled={!resetAck || isResetting}
-                      className="flex-1 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-bold cursor-pointer"
-                    >
-                      {isResetting ? t.sync.running : t.reset.confirmBtn}
-                    </button>
+                  <div className="odak-modal-content space-y-3 text-xs">
+                    <p className="text-neutral-300 leading-relaxed">{t.reset.explainer}</p>
+                    <ul className="text-neutral-300 space-y-1 leading-relaxed">
+                      <li>{t.reset.willRemove.replace('{count}', String(importedForSession.length))}</li>
+                      <li>{t.reset.willRestore.replace('{count}', String(treatedForSession.length))}</li>
+                      <li>{t.reset.willKeep.replace('{count}', String(manualForSession.length))}</li>
+                      <li>{t.reset.neverTouched}</li>
+                    </ul>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={downloadResetBackup}
+                        className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
+                      >
+                        {t.reset.downloadBackup}
+                      </button>
+                    </div>
+                    <label className="flex items-start gap-2 text-neutral-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={resetAck}
+                        onChange={(e) => setResetAck(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-red-600 cursor-pointer"
+                      />
+                      <span>{t.reset.ack}</span>
+                    </label>
                   </div>
+                  <div className="odak-modal-footer">
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => setResetOpen(false)}
+                        className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
+                      >
+                        {t.common.cancel}
+                      </button>
+                      <button
+                        onClick={handleResetImport}
+                        disabled={!resetAck || isResetting}
+                        className="flex-1 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-bold cursor-pointer"
+                      >
+                        {isResetting ? t.sync.running : t.reset.confirmBtn}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </ModalShell>
@@ -954,36 +958,40 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {deleteOpen && (
               <ModalShell onClose={() => setDeleteOpen(false)} ariaLabel={t.deleteAll.confirmTitle}>
                 <div className="odak-modal-surface max-w-lg">
-                  <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-3 text-xs">
-                  <h3 className="text-sm font-bold text-white">{t.deleteAll.confirmTitle}</h3>
-                  <p className="text-neutral-300 leading-relaxed">
-                    {t.deleteAll.explainer.replace('{count}', String(sessionRequests.length))}
-                  </p>
-                  <p className="text-neutral-400 leading-relaxed">{t.deleteAll.noDemo}</p>
-                  <label className="flex items-start gap-2 text-neutral-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={deleteAck}
-                      onChange={(e) => setDeleteAck(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 accent-red-600 cursor-pointer"
-                    />
-                    <span>{t.deleteAll.ack}</span>
-                  </label>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setDeleteOpen(false)}
-                      className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
-                    >
-                      {t.common.cancel}
-                    </button>
-                    <button
-                      onClick={handleDeleteAllRequests}
-                      disabled={!deleteAck || isDeleting}
-                      className="flex-1 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-bold cursor-pointer"
-                    >
-                      {isDeleting ? t.sync.running : t.deleteAll.confirmBtn}
-                    </button>
+                  <div className="odak-modal-header">
+                    <h3 className="text-sm font-bold text-white">{t.deleteAll.confirmTitle}</h3>
                   </div>
+                  <div className="odak-modal-content space-y-3 text-xs">
+                    <p className="text-neutral-300 leading-relaxed">
+                      {t.deleteAll.explainer.replace('{count}', String(sessionRequests.length))}
+                    </p>
+                    <p className="text-neutral-400 leading-relaxed">{t.deleteAll.noDemo}</p>
+                    <label className="flex items-start gap-2 text-neutral-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={deleteAck}
+                        onChange={(e) => setDeleteAck(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-red-600 cursor-pointer"
+                      />
+                      <span>{t.deleteAll.ack}</span>
+                    </label>
+                  </div>
+                  <div className="odak-modal-footer">
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => setDeleteOpen(false)}
+                        className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-100 font-bold cursor-pointer"
+                      >
+                        {t.common.cancel}
+                      </button>
+                      <button
+                        onClick={handleDeleteAllRequests}
+                        disabled={!deleteAck || isDeleting}
+                        className="flex-1 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-bold cursor-pointer"
+                      >
+                        {isDeleting ? t.sync.running : t.deleteAll.confirmBtn}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </ModalShell>

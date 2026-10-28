@@ -355,8 +355,10 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   for (const modal of ['requests/TreatmentWorkflowModal.tsx', 'requests/BulkTreatmentModal.tsx']) {
     const modalSrc = fs.readFileSync(path.join(compDir, modal), 'utf-8');
     check(
-      `${modal} handles Escape and locks scroll`,
-      modalSrc.includes("e.key === 'Escape'") && modalSrc.includes('useModalScrollLock')
+      `${modal} delegates Escape and scroll lock to the shared ModalShell`,
+      modalSrc.includes('<ModalShell') &&
+        !modalSrc.includes('useModalScrollLock') &&
+        !modalSrc.includes("e.key === 'Escape'")
     );
   }
   // Conditional contacts: no unconditional Telegram label, no N/A fillers.
@@ -449,9 +451,8 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   // region (not an overlay), respecting the mobile safe area.
   check(
     'Details modal keeps the primary action in a sticky safe-area footer',
-    rvText.includes('shrink-0 border-t border-white/10 bg-[#0B0B0D]') &&
-      rvText.includes('env(safe-area-inset-bottom)') &&
-      rvText.indexOf('{t.treatment.action}') > rvText.indexOf('odak-modal-scroll')
+    rvText.includes('odak-modal-footer') &&
+      rvText.indexOf('{t.treatment.action}') > rvText.indexOf('odak-modal-content')
   );
 
   // §1 — the Créneaux list reads persisted assignments (slot/lesson snapshot),
@@ -505,11 +506,11 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   const bulkSurfaceSrc = fs.readFileSync(path.join(compDir, 'requests/BulkTreatmentModal.tsx'), 'utf-8');
   check(
     'Modal shell uses an outer rounded surface with an inner scroll body',
-    cssSrc.includes('.odak-modal-body') &&
-      /\.odak-modal-body\s*\{[^}]*overflow-y:\s*auto/.test(cssSrc) &&
+    cssSrc.includes('.odak-modal-content') &&
+      /\.odak-modal-content\s*\{[^}]*overflow-y:\s*auto/.test(cssSrc) &&
       /\.odak-modal-surface\s*\{[^}]*overflow:\s*hidden/.test(cssSrc) &&
       bulkSurfaceSrc.includes('odak-modal-surface') &&
-      bulkSurfaceSrc.includes('odak-modal-body')
+      bulkSurfaceSrc.includes('odak-modal-content')
   );
 
   // §3 — Requests toolbar: non-wrapping label, flexible trigger, fixed button.
@@ -625,11 +626,9 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   // Mobile treatment action: sticky footer on mobile only, same buttons.
   const treatModal = fs.readFileSync(path.join(compDir, 'requests/TreatmentWorkflowModal.tsx'), 'utf-8');
   check(
-    'Treatment action sticks above the safe area on mobile (desktop static)',
-    treatModal.includes('max-sm:sticky max-sm:bottom-0') &&
-      treatModal.includes('env(safe-area-inset-bottom)') &&
-      !/(?<!max-)sm:sticky/.test(treatModal) &&
-      !treatModal.includes('lg:sticky')
+    'Treatment action lives in the shared safe-area footer',
+    treatModal.includes('odak-modal-footer') &&
+      /\.odak-modal-footer\s*\{[^}]*env\(safe-area-inset-bottom\)/.test(cssSrc)
   );
 
   // Mobile nav: Plannings replaces exceptions (mobile only).

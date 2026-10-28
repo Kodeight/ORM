@@ -1053,10 +1053,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       {isImportModalOpen && (
         <ModalShell onClose={() => setIsImportModalOpen(false)} ariaLabel="Importer un emploi du temps">
           <div className="odak-modal-surface max-w-2xl">
-            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-white/10 sticky top-0 z-10 bg-[#0B0B0D] -mx-5 -mt-5 px-5 pt-5 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6">
-              <div>
+            <div className="odak-modal-header">
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-white">Importer un Emploi du Temps Officiel</h3>
                 <p className="text-xs text-neutral-400">
                   Prise en charge déterministe des fichiers JSON et CSV pour les niveaux A1, A2, B1 et B2.
@@ -1071,8 +1069,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
             </div>
 
-            {/* Modal Form */}
-            <div className="mt-5 space-y-4">
+            <div className="odak-modal-content space-y-4 text-white">
               {/* Level & Session Selection */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1328,36 +1325,36 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               )}
             </div>
 
-            {/* Modal Actions */}
-            <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setIsImportModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-neutral-400 hover:text-white rounded-xl"
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                disabled={!validationResult || !validationResult.valid}
-                onClick={handleConfirmImport}
-                className={`px-5 py-2 text-xs font-semibold rounded-xl text-white transition flex items-center gap-2 ${
-                  validationResult && validationResult.valid
-                    ? 'bg-red-600 hover:bg-red-500 shadow-sm cursor-pointer'
-                    : 'bg-white/10 cursor-not-allowed text-neutral-400'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>
-                  {!hasExistingPlanning
-                    ? t.common.save
-                    : effectiveMode === 'REPLACE'
-                      ? t.timetable.importReplaceBtn
-                      : t.timetable.importMergeBtn}
-                </span>
-              </button>
+            <div className="odak-modal-footer">
+              <div className="flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsImportModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-neutral-400 hover:text-white rounded-xl"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={!validationResult || !validationResult.valid}
+                  onClick={handleConfirmImport}
+                  className={`px-5 py-2 text-xs font-semibold rounded-xl text-white transition flex items-center gap-2 ${
+                    validationResult && validationResult.valid
+                      ? 'bg-red-600 hover:bg-red-500 shadow-sm cursor-pointer'
+                      : 'bg-white/10 cursor-not-allowed text-neutral-400'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {!hasExistingPlanning
+                      ? t.common.save
+                      : effectiveMode === 'REPLACE'
+                        ? t.timetable.importReplaceBtn
+                        : t.timetable.importMergeBtn}
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
           </div>
         </ModalShell>
       )}

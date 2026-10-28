@@ -1423,7 +1423,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               className="odak-modal-surface max-w-lg"
             >
             {/* Drawer Header (fixed; the body scrolls independently below) */}
-            <div className="flex items-start justify-between gap-3 p-5 pb-3 border-b border-white/10 shrink-0">
+            <div className="odak-modal-header">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   {getStatusBadge(selectedRequest.status)}
@@ -1454,7 +1454,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </div>
 
             {/* Scrollable body — request information first, primary action last. */}
-            <div className="odak-noscrollbar odak-modal-scroll odak-modal-body p-5 space-y-5">
+            <div className="odak-noscrollbar odak-modal-scroll odak-modal-content space-y-5">
 
             {/* Context Card — submitted values only, never derived facts */}
             <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
@@ -1831,7 +1831,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 a flex sibling (never an overlay), so it cannot cover the last
                 fields, and it respects the mobile safe area. */}
             {(isEligible(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED') && (
-              <div className="shrink-0 border-t border-white/10 bg-[#0B0B0D] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+              <div className="odak-modal-footer">
                 <button
                   onClick={() => setTreatWorkflow(selectedRequest)}
                   className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-sm transition cursor-pointer min-h-[44px]"

@@ -99,25 +99,26 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
   return (
     <ModalShell onClose={onClose} ariaLabel="Modifier la séance">
       <div className="odak-modal-surface max-w-lg">
-        <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 text-white">
-        <div className="flex items-center justify-between pb-3 border-b border-white/10">
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-white">Modifier la séance</h3>
-            <p className="text-[11px] text-neutral-400 truncate">
-              {lesson.groupName} · {lesson.level}
-            </p>
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col text-white">
+          <div className="odak-modal-header">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-white">Modifier la séance</h3>
+              <p className="text-[11px] text-neutral-400 truncate">
+                {lesson.groupName} · {lesson.level}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving}
+              className="text-neutral-400 hover:text-white p-1 rounded-lg disabled:opacity-50"
+              aria-label="Fermer"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            onClick={onClose}
-            disabled={isSaving}
-            className="text-neutral-400 hover:text-white p-1 rounded-lg disabled:opacity-50"
-            aria-label="Fermer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-xs">
+          <div className="odak-modal-content space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
               <label className="block font-semibold text-neutral-300 mb-1">Date *</label>
@@ -194,40 +195,43 @@ export const LessonEditModal: React.FC<LessonEditModalProps> = ({
             </p>
           )}
 
-          <div className="pt-2 border-t border-white/10 flex items-center justify-end gap-2 sticky bottom-0 bg-[#0B0B0D] pb-1">
-            {staleConflict && onReloadRequest && (
+          </div>
+
+          <div className="odak-modal-footer">
+            <div className="flex items-center justify-end gap-2">
+              {staleConflict && onReloadRequest && (
+                <button
+                  type="button"
+                  onClick={onReloadRequest}
+                  className="flex items-center gap-1.5 px-3.5 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Recharger</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onReloadRequest}
-                className="flex items-center gap-1.5 px-3.5 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs cursor-pointer"
+                onClick={onClose}
+                disabled={isSaving}
+                className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Recharger</span>
+                Annuler
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSaving}
-              className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer disabled:opacity-50"
-            >
-              Annuler
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="flex items-center gap-1.5 px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50 shadow-xs"
-            >
-              {isSaving ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              )}
-              <span>{isSaving ? 'Enregistrement…' : 'Enregistrer'}</span>
-            </button>
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="flex items-center gap-1.5 px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50 shadow-xs"
+              >
+                {isSaving ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                <span>{isSaving ? 'Enregistrement…' : 'Enregistrer'}</span>
+              </button>
+            </div>
           </div>
         </form>
-        </div>
       </div>
     </ModalShell>
   );

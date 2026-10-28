@@ -313,83 +313,87 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       {isAddModalOpen && (
         <ModalShell onClose={() => setIsAddModalOpen(false)} ariaLabel={t.sessions.modalTitle}>
           <div className="odak-modal-surface max-w-md">
-            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6">
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
-              <h3 className="text-sm font-bold text-white">{t.sessions.modalTitle}</h3>
-              <button
-                onClick={() => setIsAddModalOpen(false)}
-                className="text-neutral-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleCreate} className="mt-4 space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.fullNameLabel}</label>
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Ex: Session Janvier 2027"
-                  className="odak-input"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.shortCodeLabel}</label>
-                <input
-                  type="text"
-                  required
-                  value={shortCode}
-                  onChange={(e) => setShortCode(e.target.value)}
-                  placeholder="JAN-27"
-                  className="odak-input uppercase"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.startDate}</label>
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="odak-input [color-scheme:dark]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.endDate}</label>
-                  <input
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="odak-input [color-scheme:dark]"
-                  />
-                </div>
-              </div>
-              <div className="pt-2 flex justify-end gap-2">
+            <form onSubmit={handleCreate} className="flex min-h-0 flex-1 flex-col text-xs">
+              <div className="odak-modal-header">
+                <h3 className="text-sm font-bold text-white">{t.sessions.modalTitle}</h3>
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  disabled={isCreating}
-                  className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer disabled:opacity-50"
+                  className="text-neutral-400 hover:text-white cursor-pointer"
+                  aria-label={t.common.close}
                 >
-                  {t.common.cancel}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isCreating}
-                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
-                >
-                  {isCreating ? 'Enregistrement…' : t.common.save}
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-              {createError && (
-                <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-2">
-                  {createError}
-                </p>
-              )}
+              <div className="odak-modal-content space-y-3">
+                <div>
+                  <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.fullNameLabel}</label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Ex: Session Janvier 2027"
+                    className="odak-input"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.shortCodeLabel}</label>
+                  <input
+                    type="text"
+                    required
+                    value={shortCode}
+                    onChange={(e) => setShortCode(e.target.value)}
+                    placeholder="JAN-27"
+                    className="odak-input uppercase"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.startDate}</label>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="odak-input [color-scheme:dark]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-neutral-300 mb-1">{t.sessions.endDate}</label>
+                    <input
+                      type="date"
+                      value={endDate}
+                      onChange={(e) => setEndDate(e.target.value)}
+                      className="odak-input [color-scheme:dark]"
+                    />
+                  </div>
+                </div>
+                {createError && (
+                  <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-2">
+                    {createError}
+                  </p>
+                )}
+              </div>
+              <div className="odak-modal-footer">
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsAddModalOpen(false)}
+                    disabled={isCreating}
+                    className="px-4 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer disabled:opacity-50"
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCreating}
+                    className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                  >
+                    {isCreating ? 'Enregistrement…' : t.common.save}
+                  </button>
+                </div>
+              </div>
             </form>
-          </div>
           </div>
         </ModalShell>
       )}
@@ -398,8 +402,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
       {editingSession && (
         <ModalShell onClose={() => setEditingSession(null)} ariaLabel={`Configuration Google Sheets — ${editingSession.name}`}>
           <div className="odak-modal-surface max-w-lg">
-            <div className="odak-modal-body p-5 pb-[max(1.75rem,calc(env(safe-area-inset-bottom)+1rem))] sm:p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+            <div className="odak-modal-header">
               <div className="flex items-center gap-2 min-w-0">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-300 shrink-0" />
                 <h3 className="text-sm font-bold text-white break-words min-w-0">
@@ -409,12 +412,13 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               <button
                 onClick={() => setEditingSession(null)}
                 className="text-neutral-400 hover:text-white cursor-pointer"
+                aria-label={t.common.close}
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="odak-modal-content space-y-3 text-xs">
               <p className="text-neutral-400 leading-relaxed">
                 Chaque session scolaire se connecte à son propre Google Spreadsheet. L'onglet des réponses au formulaire est détecté et lu automatiquement. Les identifiants du compte de service (Google Service Account) restent partagés en arrière-plan.
               </p>
@@ -458,40 +462,41 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
               )}
             </div>
 
-            <div className="pt-3 border-t border-white/10 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => handleTestAndSaveSheets(false)}
-                disabled={isTestingConnection || !spreadsheetIdInput.trim()}
-                className="flex items-center gap-1.5 px-3.5 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs disabled:opacity-50 cursor-pointer"
-              >
-                {isTestingConnection ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-400" />
-                ) : (
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
-                )}
-                <span>Tester la connexion</span>
-              </button>
-
-              <div className="flex gap-2">
+            <div className="odak-modal-footer">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditingSession(null)}
-                  className="px-3.5 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer text-xs"
-                >
-                  {t.common.cancel}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTestAndSaveSheets(true)}
+                  onClick={() => handleTestAndSaveSheets(false)}
                   disabled={isTestingConnection || !spreadsheetIdInput.trim()}
-                  className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer text-xs disabled:opacity-50 shadow-xs"
+                  className="flex items-center gap-1.5 px-3.5 py-2 border border-white/10 rounded-lg text-neutral-100 hover:bg-white/5 font-bold text-xs disabled:opacity-50 cursor-pointer"
                 >
-                  Enregistrer & Connecter
+                  {isTestingConnection ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-400" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+                  )}
+                  <span>Tester la connexion</span>
                 </button>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSession(null)}
+                    className="px-3.5 py-2 border border-white/10 rounded-lg text-neutral-400 hover:bg-white/5 cursor-pointer text-xs"
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTestAndSaveSheets(true)}
+                    disabled={isTestingConnection || !spreadsheetIdInput.trim()}
+                    className="px-4 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 cursor-pointer text-xs disabled:opacity-50 shadow-xs"
+                  >
+                    Enregistrer & Connecter
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
           </div>
         </ModalShell>
       )}

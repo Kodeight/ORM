@@ -178,6 +178,19 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     setTreatmentDateFilter('ALL');
   };
 
+  // Only claim "no slot configured" when the session really has no schedule
+  // source at all: dedicated slots, planning lessons and confirmed assignments
+  // all mean the page is configured.
+  const hasConfiguredSchedule =
+    sessionSlots.length > 0 || sessionPlanning.length > 0 || assignments.length > 0;
+  const slotsEmptyMessage =
+    sessionSlots.length > 0
+      ? t.slots.emptySlotsFiltered
+      : hasConfiguredSchedule
+        ? t.slots.emptySlotsPlanning
+        : t.slots.emptySlots;
+  const showSlotsReset = sessionSlots.length > 0 && levelFilter !== 'ALL';
+
   return (
     <PageContainer className="space-y-5 max-w-7xl mx-auto">
       {/* Header Bar */}
@@ -289,41 +302,58 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
         ) : (
           <ul className="divide-y divide-white/10">
             {filteredAssignments.map((a) => (
-              <li key={a.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 text-xs">
-                <div className="min-w-0 flex-1">
-                  <span className="font-bold text-white">{a.studentName}</span>
-                  <span className="text-neutral-400"> · {a.group} ({a.level})</span>
-                  <span className="block text-neutral-300 truncate" title={a.missed}>
-                    {t.slots.assignmentsMissed} {a.missed} ·{' '}
-                    <span className="text-neutral-500 font-mono">{a.missedDate}</span>
-                  </span>
-                  {a.treatmentDate && (
-                    <span className="block text-[10px] text-neutral-500">
-                      {t.slots.treatmentDate} :{' '}
-                      <span className="font-mono text-neutral-400">{a.treatmentDate}</span>
+              <li key={a.id} className="py-3 sm:py-2.5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3 text-xs">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-white text-sm sm:text-xs">{a.studentName}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-bold text-neutral-200">
+                        {a.group || '—'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/5 text-[10px] font-bold text-neutral-400">
+                        {a.level}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 leading-relaxed">
+                      <span className="text-neutral-500">{t.slots.assignmentsMissed} </span>
+                      <span className="text-neutral-300">{a.missed}</span>
+                      <span className="font-mono text-neutral-500"> · {a.missedDate}</span>
+                    </p>
+                    {a.treatmentDate && (
+                      <p className="text-[10px] text-neutral-500">
+                        {t.slots.treatmentDate} :{' '}
+                        <span className="font-mono text-neutral-400">{a.treatmentDate}</span>
+                      </p>
+                    )}
+                    <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2.5 space-y-1 sm:border-0 sm:bg-transparent sm:p-0">
+                      <p className="text-[11px] leading-relaxed">
+                        <span className="text-neutral-500">{t.slots.assignmentsLesson} </span>
+                        <span className="font-medium text-neutral-100">{a.lesson || '—'}</span>
+                      </p>
+                      {a.makeupGroup && (
+                        <p className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="text-neutral-500">{t.slots.assignmentsGroup}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 font-bold text-[10px]">
+                            {a.makeupGroup}
+                          </span>
+                        </p>
+                      )}
+                      {a.teacher && (
+                        <p className="text-[11px]">
+                          <span className="text-neutral-500">{t.slots.colTeacher} : </span>
+                          <span className="text-neutral-300">{a.teacher}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 sm:flex-col sm:items-end sm:gap-1 shrink-0">
+                    <span className="font-mono font-bold text-emerald-300">{a.date}</span>
+                    {a.time && <span className="text-[11px] text-neutral-400">{a.time}</span>}
+                    <span className="text-[10px] font-bold text-emerald-300">
+                      {t.statuses[a.status as keyof typeof t.statuses] || a.status}
                     </span>
-                  )}
+                  </div>
                 </div>
-                <div className="shrink-0 text-neutral-300">
-                  <span className="font-mono font-bold text-emerald-300">{a.date}</span>
-                  {a.time && <span className="text-neutral-400"> · {a.time}</span>}
-                </div>
-                <div
-                  className="shrink-0 text-neutral-400 min-w-0 sm:max-w-[260px] truncate"
-                  title={`${a.lesson}${a.makeupGroup ? ` · ${a.makeupGroup}` : ''}${a.teacher ? ` · ${a.teacher}` : ''}`}
-                >
-                  <span className="text-neutral-500">{t.slots.assignmentsLesson} </span>
-                  {a.lesson || '—'}
-                  {a.makeupGroup && (
-                    <span className="text-neutral-500">
-                      {' '}· {t.slots.assignmentsGroup} <span className="text-neutral-300">{a.makeupGroup}</span>
-                    </span>
-                  )}
-                  {a.teacher && <span> · {a.teacher}</span>}
-                </div>
-                <span className="shrink-0 text-[10px] font-bold text-emerald-300">
-                  {t.statuses[a.status as keyof typeof t.statuses] || a.status}
-                </span>
               </li>
             ))}
           </ul>
@@ -407,7 +437,18 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
               {filteredSlots.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-neutral-400 text-xs">
-                    {t.slots.emptySlots}
+                    <div className="space-y-2">
+                      <p>{slotsEmptyMessage}</p>
+                      {showSlotsReset && (
+                        <button
+                          type="button"
+                          onClick={resetFilters}
+                          className="text-xs font-bold text-red-300 hover:underline cursor-pointer"
+                        >
+                          {t.slots.resetFilters}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               )}
@@ -463,7 +504,18 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
             );
           })}
           {filteredSlots.length === 0 && (
-            <p className="py-10 text-center text-neutral-400 text-xs">{t.slots.emptySlots}</p>
+            <div className="py-10 text-center text-neutral-400 text-xs space-y-2">
+              <p>{slotsEmptyMessage}</p>
+              {showSlotsReset && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="text-xs font-bold text-red-300 hover:underline cursor-pointer"
+                >
+                  {t.slots.resetFilters}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </PageSection>
