@@ -7,8 +7,6 @@ import {
   ShieldCheck,
   FileSpreadsheet,
   Inbox,
-  ClipboardList,
-  RefreshCw,
   RotateCcw,
   CalendarDays,
   Filter,
@@ -28,8 +26,6 @@ import { ExceptionItem, MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot 
 import { NavSection } from '../layout/Sidebar';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { calculateSessionStatus, getSessionStatusLabel, getTodayInAlgiers } from '../../services/sessionService';
-import { computeIntelligenceCounts } from '../../services/aiAnalysisUtils';
-import { AIClient } from '../../services/aiClient';
 import {
   SUPPORTED_DASHBOARD_LEVELS,
   buildRequestSeries,
@@ -218,32 +214,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
   const seriesTotal = series.reduce((n, b) => n + b.count, 0);
   const maxBucket = Math.max(1, ...series.map((b) => b.count));
-
-  // Request intelligence counts — strictly from persisted records.
-  const intel = useMemo(
-    () => computeIntelligenceCounts(filteredRequests),
-    [filteredRequests]
-  );
-
-  // AI workload summary (server-computed data)
-  const [aiSummary, setAiSummary] = useState<{ text: string; bullets: string[]; aiGenerated: boolean } | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-
-  const handleGenerateSummary = async () => {
-    if (!activeSession || aiLoading) return;
-    setAiLoading(true);
-    setAiError(null);
-    try {
-      const res = await AIClient.summarize(activeSession.id);
-      setAiSummary({ text: res.summary, bullets: res.bullets, aiGenerated: res.aiGenerated });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '';
-      setAiError(message === 'UNAUTHORIZED' ? d.aiExpired : d.aiUnavailable);
-    } finally {
-      setAiLoading(false);
-    }
-  };
 
   // Priority queue: genuinely actionable requests only — new/untreated rows
   // (uncolored source) plus review flags. Correctly scheduled requests and
@@ -513,8 +483,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* 4. TWO-COLUMN OPERATIONS */}
       <PageSection className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left column: queue, quick access, workload summary */}
-        <div className="lg:col-span-7 space-y-4">
+        {/* Left column: queue + quick access/rules, stretched to the right column height on desktop */}
+        <div className="lg:col-span-7 space-y-4 flex flex-col">
           {/* Priority Action Queue */}
           <div className="odak-glass rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
@@ -601,11 +571,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* Quick operational actions & Scheduling rules */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1">
             {/* Quick Actions Panel */}
-            <div className="odak-glass rounded-2xl p-4 space-y-3">
+            <div className="odak-glass rounded-2xl p-4 h-full flex flex-col">
               <h3 className="text-xs font-bold text-neutral-200 uppercase tracking-wider">{d.quickTitle}</h3>
-              <div className="space-y-2">
+              <div className="flex flex-1 flex-col justify-evenly gap-2 pt-3">
                 <button
                   onClick={() => onNavigate('imports')}
                   className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 active:scale-[0.99] border border-white/10 text-xs text-neutral-100 font-medium flex items-center justify-between transition cursor-pointer"
@@ -640,12 +610,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {/* Invariants Summary */}
-            <div className="odak-glass rounded-2xl p-4 space-y-2.5">
+            <div className="odak-glass rounded-2xl p-4 h-full flex flex-col">
               <div className="flex items-center gap-1.5 font-bold text-xs text-neutral-200">
                 <ShieldCheck className="w-4 h-4 text-emerald-300" />
                 <span>{d.rulesTitle}</span>
               </div>
-              <ul className="text-[11px] text-neutral-400 space-y-1.5 leading-relaxed">
+              <ul className="flex flex-1 flex-col justify-evenly gap-1.5 pt-2 text-[11px] text-neutral-400 leading-relaxed">
                 <li className="flex items-start gap-1.5">
                   <span className="text-red-400 font-bold">•</span>
                   <span>{d.ruleSession.replace('{code}', activeSession?.shortCode || 'SEPT-26')}</span>
@@ -661,82 +631,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </ul>
             </div>
           </div>
-
-          {/* Workload summary — compact, directly below quick access */}
-          <div className="odak-glass rounded-2xl p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <h2 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
-                  <ClipboardList className="w-4 h-4 text-red-400" />
-                  {d.aiTitle}
-                </h2>
-                <p className="text-xs text-neutral-400 mt-0.5">
-                  {d.aiSub}
-                </p>
-              </div>
-              <button
-                onClick={handleGenerateSummary}
-                disabled={aiLoading || !activeSession}
-                className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 active:scale-95 disabled:opacity-50 text-white font-semibold text-xs transition cursor-pointer shrink-0"
-              >
-                {aiLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ClipboardList className="w-3.5 h-3.5" />}
-                <span>{aiLoading ? d.aiGenerating : d.aiGenerate}</span>
-              </button>
-            </div>
-
-            {!isLoading && (
-              <div className="grid grid-cols-3 gap-2.5 text-center">
-                {[
-                  // Same source-truthful category as the main card above
-                  // (not the status-based intel count) so both agree exactly.
-                  { label: d.aiTileReview, value: catCounts.NEEDS_REVIEW, onClick: () => onNavigate('requests', 'NEEDS_REVIEW') },
-                  // Incomplete = missing scheduling-required fields (student,
-                  // level, missed date) or AI-flagged gaps. Imported rows carry
-                  // all three, so zero here is a genuine zero, not a failure.
-                  { label: d.aiTileIncomplete, value: intel.missingInfoCount, onClick: () => onNavigate('requests') },
-                  // Validated = coordinator-approved persisted assignments
-                  // (SLOT_APPROVED → proposedSlotId/confirmedSlotId). Zero
-                  // means the approval workflow hasn't been used, not an error.
-                  { label: d.aiTileValidated, value: intel.withProposalsCount, onClick: () => onNavigate('requests', 'APPROVED') },
-                ].map((item) => (
-                  <button
-                    key={item.label}
-                    onClick={item.onClick}
-                    className="p-3 rounded-xl bg-black/40 border border-white/10 hover:border-white/20 active:scale-[0.98] transition cursor-pointer"
-                  >
-                    <CountUp value={item.value} className="text-xl font-bold text-white tabular-nums" />
-                    <span className="text-xs text-neutral-400 block mt-0.5 font-medium">{item.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {aiError && (
-              <p className="text-xs text-red-200 bg-red-950/50 border border-red-800/80 rounded-lg px-3 py-2">
-                {aiError}
-              </p>
-            )}
-
-            {aiSummary && (
-              <div className="rounded-xl border border-white/10 bg-black/40 p-3.5 space-y-2 text-xs">
-                <p className="font-semibold text-neutral-100">
-                  {aiSummary.aiGenerated ? d.aiSummaryAi : d.aiSummaryLocal} :
-                </p>
-                <p className="text-neutral-300 leading-relaxed">{aiSummary.text}</p>
-                {aiSummary.bullets && aiSummary.bullets.length > 0 && (
-                  <ul className="list-disc list-inside text-neutral-300 space-y-1 pt-1">
-                    {aiSummary.bullets.map((b, i) => (
-                      <li key={i}>{b}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </div>
         </div>
 
         {/* Right column: level distribution + compact activity chart */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="lg:col-span-5 space-y-4 flex flex-col">
           {/* Level Distribution Card */}
           <div className="odak-glass rounded-2xl p-5 space-y-3.5">
             <div className="flex items-center justify-between">
@@ -776,7 +674,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* Compact activity chart */}
-          <div className="odak-glass rounded-2xl p-5 space-y-3">
+          <div className="odak-glass rounded-2xl p-5 space-y-3 flex-1 flex flex-col min-h-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 tracking-tight">
@@ -810,7 +708,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {seriesTotal === 0 ? (
-              <div className="h-44 border border-dashed border-white/15 rounded-xl flex flex-col items-center justify-center p-4 text-center">
+              <div className="flex-1 min-h-[11rem] border border-dashed border-white/15 rounded-xl flex flex-col items-center justify-center p-4 text-center">
                 <TrendingUp className="w-6 h-6 text-neutral-600 mb-2" />
                 <p className="text-xs font-semibold text-neutral-300">{d.chartEmpty.replace('{days}', String(chartDays))}</p>
                 <p className="text-[11px] text-neutral-500 max-w-xs mt-1">
@@ -818,7 +716,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="h-44 w-full pt-2">
+              <div className="flex-1 min-h-[11rem] w-full pt-2">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={series} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                     <defs>
