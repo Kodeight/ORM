@@ -70,17 +70,17 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       css.includes('html[data-theme="light"] .odak-session-menu')
   );
 
-  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) + 20px bottom padding.
+  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) with symmetrical top/bottom spacing (pb-0).
   check(
-    'Bottom nav is h-14 with fixed positioning and 20px bottom padding',
+    'Bottom nav is h-14 with fixed positioning and matching top/bottom padding',
     mobileNav.includes('h-14') &&
       mobileNav.includes('fixed') &&
-      mobileNav.includes('pb-[20px]')
+      mobileNav.includes('pb-0')
   );
   check(
-    'Main content clears nav + bottom padding + breathing room on mobile',
-    app.includes('pb-[calc(3.5rem+20px+1rem)]') &&
-      app.includes('pb-[calc(3.5rem+20px)]') &&
+    'Main content clears nav + breathing room on mobile',
+    app.includes('pb-[calc(3.5rem+1rem)]') &&
+      app.includes('pb-[3.5rem]') &&
       app.includes('lg:pb-8')
   );
 
