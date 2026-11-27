@@ -70,17 +70,17 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       css.includes('html[data-theme="light"] .odak-session-menu')
   );
 
-  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) + env(safe-area-inset-bottom).
+  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) + 40% of env(safe-area-inset-bottom) (60% reduction).
   check(
-    'Bottom nav is h-14 with fixed positioning and bottom safe-area spacing',
+    'Bottom nav is h-14 with fixed positioning and reduced bottom safe-area spacing',
     mobileNav.includes('h-14') &&
       mobileNav.includes('fixed') &&
-      mobileNav.includes('pb-[env(safe-area-inset-bottom)]')
+      mobileNav.includes('pb-[calc(env(safe-area-inset-bottom)*0.4)]')
   );
   check(
     'Main content clears nav + bottom safe-area + breathing room on mobile',
-    app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)]') &&
-      app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom))]') &&
+    app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom)*0.4+1rem)]') &&
+      app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom)*0.4)]') &&
       app.includes('lg:pb-8')
   );
 
