@@ -269,6 +269,22 @@ export async function runSheetsRoutesTests(): Promise<SheetsRoutesTestSummary> {
     'validation'
   );
 
+  // 13. Whitespace-only schoolSessionId is treated as omitted (no SESSION_NOT_FOUND).
+  {
+    const out = await runSheetsImport(
+      {
+        spreadsheetId: '1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c',
+        worksheetName: 'Réponses au formulaire 1',
+        schoolSessionId: '   ',
+      },
+      {
+        fetchRows: async () => OK_ROWS,
+        findSession: async () => null,
+      }
+    );
+    check('Whitespace schoolSessionId does not fail import', out.rows.length === 2);
+  }
+
   return { passed, failed, logs };
 }
 

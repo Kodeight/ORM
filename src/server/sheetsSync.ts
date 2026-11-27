@@ -91,6 +91,121 @@ export function resolveSyncTarget(
   return { ok: true, session: { ...session, spreadsheetId } };
 }
 
+export type ManualSyncTargetsResolution =
+  | { ok: true; sessions: SyncSessionConfig[] }
+  | { ok: false; status: number; error: string; message: string };
+
+export interface ManualSyncResolveInput {
+  schoolSessionId?: unknown;
+  spreadsheetId?: unknown;
+  activeSessionId?: unknown;
+}
+
+/**
+ * Resolves manual sync target(s) without letting a missing Session ID block a
+ * valid spreadsheet link.
+ * - Explicit non-empty `schoolSessionId`: resolves that exact session (and accepts
+ *   an explicit `spreadsheetId` if the session has none saved yet).
+ * - Omitted/empty `schoolSessionId` with `spreadsheetId`: validates the spreadsheet
+ *   directly and binds it to the matching/active session or a safe fallback scope.
+ * - Neither `schoolSessionId` nor `spreadsheetId`: syncs the configured active
+ *   session or all configured sessions.
+ */
+export function resolveManualSyncTargets(
+  sessions: SyncSessionConfig[],
+  input: ManualSyncResolveInput
+): ManualSyncTargetsResolution {
+  const trimmedSessionId =
+    typeof input.schoolSessionId === 'string' ? input.schoolSessionId.trim() : '';
+  const bodySheetId =
+    typeof input.spreadsheetId === 'string' ? extractSpreadsheetId(input.spreadsheetId) : '';
+
+  if (trimmedSessionId) {
+    const session = sessions.find((s) => s.id === trimmedSessionId);
+    if (!session) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'SESSION_NOT_FOUND',
+        message: "La session sélectionnée n'existe plus.",
+      };
+    }
+    const savedSheetId = extractSpreadsheetId(session.spreadsheetId);
+    const chosenId = savedSheetId || bodySheetId;
+    if (!chosenId) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'SESSION_NOT_CONFIGURED',
+        message:
+          "Aucun tableur Google n'est enregistré pour cette session. Enregistrez son URL dans Importer avant de synchroniser.",
+      };
+    }
+    if (isPlaceholderSpreadsheetId(chosenId)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'SHEETS_PLACEHOLDER_ID',
+        message:
+          "Le tableur enregistré est un exemple ou un espace réservé. Enregistrez l'URL du vrai tableur de la session.",
+      };
+    }
+    return { ok: true, sessions: [{ ...session, spreadsheetId: chosenId }] };
+  }
+
+  if (typeof input.spreadsheetId === 'string' && input.spreadsheetId.trim()) {
+    if (!bodySheetId) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'MISSING_SPREADSHEET_ID',
+        message: 'ID du tableur Google requis.',
+      };
+    }
+    if (isPlaceholderSpreadsheetId(bodySheetId)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'SHEETS_PLACEHOLDER_ID',
+        message:
+          "Le tableur fourni est un exemple ou un espace réservé. Renseignez l'URL du vrai tableur.",
+      };
+    }
+    const activeId =
+      typeof input.activeSessionId === 'string' ? input.activeSessionId.trim() : '';
+    const matched =
+      sessions.find((s) => extractSpreadsheetId(s.spreadsheetId) === bodySheetId) ||
+      (activeId ? sessions.find((s) => s.id === activeId) : undefined) ||
+      sessions[0];
+    const target: SyncSessionConfig = matched
+      ? { ...matched, spreadsheetId: bodySheetId }
+      : { id: activeId || 'sess-default', shortCode: 'SESS', spreadsheetId: bodySheetId };
+    return { ok: true, sessions: [target] };
+  }
+
+  const configured = sessions
+    .map((s) => ({ ...s, spreadsheetId: extractSpreadsheetId(s.spreadsheetId) }))
+    .filter((s) => Boolean(s.spreadsheetId) && !isPlaceholderSpreadsheetId(s.spreadsheetId));
+
+  if (configured.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'SESSION_NOT_CONFIGURED',
+      message:
+        "Aucun tableur Google n'est enregistré. Renseignez un lien Google Sheet dans Importer avant de synchroniser.",
+    };
+  }
+
+  const activeId =
+    typeof input.activeSessionId === 'string' ? input.activeSessionId.trim() : '';
+  const activeConfigured = activeId ? configured.find((s) => s.id === activeId) : undefined;
+  return {
+    ok: true,
+    sessions: activeConfigured ? [activeConfigured] : configured,
+  };
+}
+
 export interface RejectedSample {
   row: number;
   errors: string[];

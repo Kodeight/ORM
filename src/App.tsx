@@ -188,27 +188,24 @@ export default function App() {
   const syncInFlightRef = useRef(false);
   const handleManualRefresh = async () => {
     if (syncInFlightRef.current) return;
-    // Sync exactly the session selected in the header. Never fall back to
-    // schoolSessions[0] or to a client-supplied spreadsheet ID.
-    const syncSession = schoolSessions.find((s) => s.id === activeSessionId);
+    const syncSession =
+      schoolSessions.find((s) => s.id === activeSessionId) ||
+      schoolSessions.find((s) => (s.spreadsheetId || '').trim()) ||
+      schoolSessions[0];
     const syncErrorMessages: Record<string, string> = language === 'fr'
       ? {
           MISSING_SESSION_ID: 'Sélectionnez la session à synchroniser.',
           SESSION_NOT_FOUND: "La session sélectionnée n'existe plus.",
-          SESSION_NOT_CONFIGURED: `Aucun tableur Google n'est enregistré pour ${syncSession?.shortCode || 'cette session'}. Enregistrez son URL dans Importer.`,
-          SHEETS_PLACEHOLDER_ID: `Le tableur enregistré pour ${syncSession?.shortCode || 'cette session'} est un exemple. Remplacez-le par le vrai tableur dans Importer.`,
+          SESSION_NOT_CONFIGURED: `Aucun tableur Google n'est enregistré${syncSession?.shortCode ? ` pour ${syncSession.shortCode}` : ''}. Enregistrez son URL dans Importer.`,
+          SHEETS_PLACEHOLDER_ID: `Le tableur enregistré${syncSession?.shortCode ? ` pour ${syncSession.shortCode}` : ''} est un exemple. Remplacez-le par le vrai tableur dans Importer.`,
         }
       : {
           MISSING_SESSION_ID: 'Select the session to synchronize.',
           SESSION_NOT_FOUND: 'The selected session no longer exists.',
-          SESSION_NOT_CONFIGURED: `No Google spreadsheet is saved for ${syncSession?.shortCode || 'this session'}. Save its URL in Import.`,
-          SHEETS_PLACEHOLDER_ID: `The spreadsheet saved for ${syncSession?.shortCode || 'this session'} is an example. Replace it with the real sheet in Import.`,
+          SESSION_NOT_CONFIGURED: `No Google spreadsheet is saved${syncSession?.shortCode ? ` for ${syncSession.shortCode}` : ''}. Save its URL in Import.`,
+          SHEETS_PLACEHOLDER_ID: `The spreadsheet saved${syncSession?.shortCode ? ` for ${syncSession.shortCode}` : ''} is an example. Replace it with the real sheet in Import.`,
         };
-    if (!syncSession) {
-      showToast(syncErrorMessages.MISSING_SESSION_ID, 'error');
-      return;
-    }
-    if (!(syncSession.spreadsheetId || '').trim()) {
+    if (!syncSession || !(syncSession.spreadsheetId || '').trim()) {
       showToast(syncErrorMessages.SESSION_NOT_CONFIGURED, 'error');
       return;
     }
@@ -1024,7 +1021,7 @@ export default function App() {
             Shared bottom rule (mobile): 56px nav (h-14) + bottom safe-area
             + 16px breathing room, so the last action scrolls fully above
             the fixed navigation. Desktop keeps its own spacing. */}
-        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-14 lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+1rem)] lg:pb-8'}`}>
+        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)] lg:pb-8'}`}>
           <AnimatePresence>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views
@@ -1068,6 +1065,8 @@ export default function App() {
                 schedulingConfig={schedulingConfig}
                 initialFilter={requestsInitialFilter}
                 initialSearchQuery={requestsInitialSearch}
+                initialSelectedRequest={selectedRequestForDetail}
+                onClearInitialSelectedRequest={() => setSelectedRequestForDetail(null)}
                 onUpdateRequest={handleUpdateRequest}
                 onBulkUpdate={handleBulkRequests}
                 onApplyServerTreatment={applyServerTreatment}

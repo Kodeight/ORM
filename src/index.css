@@ -254,6 +254,147 @@ html[data-theme="light"] .odak-select-option[data-selected="true"] {
   color: #047857;
 }
 
+/* Desktop top-navbar session selector (Apple-inspired frosted popover).
+   Light-mode rules live here so Header.tsx stays free of theme toggles. */
+.odak-session-trigger {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #fafafa;
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+}
+.odak-session-trigger:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.odak-session-trigger[aria-expanded="true"] {
+  background-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+.odak-session-trigger-label {
+  color: #a3a3a3;
+}
+.odak-session-menu {
+  background-color: rgba(18, 18, 22, 0.94);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #fafafa;
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  animation: odak-session-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top right;
+}
+@keyframes odak-session-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .odak-session-menu {
+    animation: none;
+  }
+}
+.odak-session-menu-header {
+  color: #a3a3a3;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+.odak-session-option {
+  color: #e5e5e5;
+}
+.odak-session-option[data-active="true"] {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+.odak-session-option[data-selected="true"] {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+.odak-session-option[data-selected="true"][data-active="true"] {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+.odak-session-option-name {
+  color: #a3a3a3;
+}
+.odak-session-check {
+  color: #34d399;
+}
+.odak-session-status-badge {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #d4d4d8;
+}
+.odak-session-status-badge[data-status="ACTIVE"] {
+  background-color: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+.odak-session-status-badge[data-status="UPCOMING"] {
+  background-color: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+html[data-theme="light"] .odak-session-trigger {
+  background-color: rgba(255, 255, 255, 0.88);
+  border-color: rgba(24, 24, 27, 0.12);
+  color: #18181b;
+}
+html[data-theme="light"] .odak-session-trigger:hover {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.22);
+}
+html[data-theme="light"] .odak-session-trigger[aria-expanded="true"] {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.28);
+}
+html[data-theme="light"] .odak-session-trigger-label {
+  color: #52525b;
+}
+html[data-theme="light"] .odak-session-menu {
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: rgba(24, 24, 27, 0.12);
+  color: #18181b;
+  box-shadow: 0 20px 44px -12px rgba(24, 24, 27, 0.18), 0 0 0 1px rgba(24, 24, 27, 0.04) inset;
+}
+html[data-theme="light"] .odak-session-menu-header {
+  color: #71717a;
+  border-color: rgba(24, 24, 27, 0.08);
+}
+html[data-theme="light"] .odak-session-option {
+  color: #27272a;
+}
+html[data-theme="light"] .odak-session-option[data-active="true"] {
+  background-color: rgba(24, 24, 27, 0.05);
+  color: #09090b;
+}
+html[data-theme="light"] .odak-session-option[data-selected="true"] {
+  background-color: rgba(24, 24, 27, 0.06);
+  color: #09090b;
+}
+html[data-theme="light"] .odak-session-option[data-selected="true"][data-active="true"] {
+  background-color: rgba(24, 24, 27, 0.09);
+}
+html[data-theme="light"] .odak-session-option-name {
+  color: #71717a;
+}
+html[data-theme="light"] .odak-session-check {
+  color: #059669;
+}
+html[data-theme="light"] .odak-session-status-badge {
+  background-color: rgba(24, 24, 27, 0.06);
+  color: #52525b;
+}
+html[data-theme="light"] .odak-session-status-badge[data-status="ACTIVE"] {
+  background-color: rgba(4, 120, 87, 0.12);
+  color: #047857;
+}
+html[data-theme="light"] .odak-session-status-badge[data-status="UPCOMING"] {
+  background-color: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
 .odak-textarea {
   width: 100%;
   font-size: 0.75rem;

@@ -3,7 +3,7 @@
  * Unit tests for automatic-sync helpers. Live Google/DB sync is verified
  * via the sync status UI + server logs, never unit-tested with secrets.
  */
-import { isSyncErrorTransient, resolveSyncTarget } from './sheetsSync.ts';
+import { isSyncErrorTransient, resolveManualSyncTargets, resolveSyncTarget } from './sheetsSync.ts';
 
 export interface SheetsSyncTestSummary {
   passed: number;
@@ -69,6 +69,45 @@ export function runSheetsSyncTests(): SheetsSyncTestSummary {
   check(
     'Manual sync resolves exactly the selected saved session',
     urlSaved.ok && urlSaved.session.id === 'sess-url' && urlSaved.session.spreadsheetId === '1AbCdEfGhIjKlMnOpQrStUvWxYz12345'
+  );
+
+  // Flexible manual sync resolution (missing Session ID never blocks a valid link)
+  const noSessionWithUrl = resolveManualSyncTargets([], {
+    spreadsheetId: 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz12345/edit',
+  });
+  check(
+    'Flexible sync resolves valid spreadsheet URL without any Session ID',
+    noSessionWithUrl.ok &&
+      noSessionWithUrl.sessions.length === 1 &&
+      noSessionWithUrl.sessions[0].spreadsheetId === '1AbCdEfGhIjKlMnOpQrStUvWxYz12345'
+  );
+  const noSessionWithPlaceholder = resolveManualSyncTargets(sessions, {
+    schoolSessionId: '',
+    spreadsheetId: 'example-spreadsheet-id',
+  });
+  check(
+    'Flexible sync without Session ID still rejects placeholder spreadsheets',
+    !noSessionWithPlaceholder.ok && noSessionWithPlaceholder.error === 'SHEETS_PLACEHOLDER_ID'
+  );
+  const noSessionNoUrlUsesConfigured = resolveManualSyncTargets(sessions, {
+    schoolSessionId: undefined,
+    activeSessionId: 'sess-a',
+  });
+  check(
+    'Flexible sync without Session ID or body URL uses configured session',
+    noSessionNoUrlUsesConfigured.ok &&
+      noSessionNoUrlUsesConfigured.sessions.length === 1 &&
+      noSessionNoUrlUsesConfigured.sessions[0].id === 'sess-a'
+  );
+  const unconfiguredSessionWithExplicitSheet = resolveManualSyncTargets(sessions, {
+    schoolSessionId: 'sess-empty',
+    spreadsheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz12345',
+  });
+  check(
+    'Session without saved sheet can sync with explicitly provided spreadsheet',
+    unconfiguredSessionWithExplicitSheet.ok &&
+      unconfiguredSessionWithExplicitSheet.sessions[0].id === 'sess-empty' &&
+      unconfiguredSessionWithExplicitSheet.sessions[0].spreadsheetId === '1AbCdEfGhIjKlMnOpQrStUvWxYz12345'
   );
 
   return { passed, failed, logs };

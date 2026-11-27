@@ -22,7 +22,7 @@ import {
   testSheetsConnection,
 } from './googleSheets.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
-import { resolveSyncTarget, stampSyncStatus, syncSessionFromSheet } from './sheetsSync.ts';
+import { resolveManualSyncTargets, stampSyncStatus, syncSessionFromSheet } from './sheetsSync.ts';
 import { canManageUsers } from './auth.ts';
 import { sheetsReadLimit, sheetsWriteLimit } from './rateLimit.ts';
 
@@ -196,22 +196,25 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
   router.get('/import-session', requireAuth, sheetsReadLimit(), handleImportSession);
 
   /**
-   * POST /api/sheets/sync { schoolSessionId }
-   * Manual sync of exactly the selected session's saved spreadsheet. The
-   * server resolves the saved config itself and never trusts a spreadsheet
-   * ID from the client. Missing/unknown/unconfigured sessions fail closed
-   * instead of falling back to syncing every session.
+   * POST /api/sheets/sync { schoolSessionId?, spreadsheetId? }
+   * Manual sync of the selected session's saved spreadsheet, or — when
+   * schoolSessionId is omitted — the provided spreadsheet link or configured
+   * sessions. Missing Session IDs never block a valid spreadsheet sync.
    */
   router.post('/sync', requireAuth, sheetsWriteLimit(), async (req, res) => {
     try {
       const data = await getAppDataAsync('sheets-sync:resolve');
-      const resolved = resolveSyncTarget(
+      const resolved = resolveManualSyncTargets(
         (data.schoolSessions || []).map((s) => ({
           id: s.id,
           shortCode: s.shortCode,
           spreadsheetId: (s as { spreadsheetId?: string }).spreadsheetId,
         })),
-        req.body?.schoolSessionId
+        {
+          schoolSessionId: req.body?.schoolSessionId,
+          spreadsheetId: req.body?.spreadsheetId,
+          activeSessionId: data.activeSessionId,
+        }
       );
       if (!resolved.ok) {
         res.status(resolved.status).json({
@@ -221,13 +224,16 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         });
         return;
       }
-      const result = await syncSessionFromSheet(resolved.session);
-      const completedAt = await stampSyncStatus([result]);
-      res.json({ success: true, completedAt, sessions: [result] });
+      const results = [];
+      for (const target of resolved.sessions) {
+        results.push(await syncSessionFromSheet(target));
+      }
+      const completedAt = await stampSyncStatus(results);
+      res.json({ success: true, completedAt, sessions: results });
     } catch {
       res.status(500).json({
         error: 'SYNC_FAILED',
-        message: 'Échec de la synchronisation de la session sélectionnée.',
+        message: 'Échec de la synchronisation Google Sheets.',
         completedAt: new Date().toISOString(),
         sessions: [],
       });
@@ -468,8 +474,10 @@ export async function runSheetsImport(
   let sessionRecord: { id: string; spreadsheetId?: string; worksheetName?: string } | null = null;
   let sessionNote = '';
 
-  if (typeof schoolSessionId === 'string' && schoolSessionId && deps.findSession) {
-    sessionRecord = await deps.findSession(schoolSessionId).catch(() => null);
+  const trimmedSessionId = typeof schoolSessionId === 'string' ? schoolSessionId.trim() : '';
+
+  if (trimmedSessionId && deps.findSession) {
+    sessionRecord = await deps.findSession(trimmedSessionId).catch(() => null);
     if (!sessionRecord) {
       throw failImport('SESSION_NOT_FOUND', 'Session scolaire introuvable pour cet import.', 404, requestId, 'validation');
     }
@@ -550,7 +558,7 @@ export async function runSheetsImport(
     const result = await deps.fetchRows(sheetId, sheetName);
     // Resolved-IDs diagnostic (identifiers only, never rows or secrets).
     console.log(
-      `[sheets:${requestId}] fetch sheet="${sheetId}" tab="${sheetName}" session="${typeof schoolSessionId === 'string' ? schoolSessionId : 'none'}"${sessionNote}`
+      `[sheets:${requestId}] fetch sheet="${sheetId}" tab="${sheetName}" session="${trimmedSessionId || 'none'}"${sessionNote}`
     );
     return {
       rows: result.rows,

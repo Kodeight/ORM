@@ -93,6 +93,17 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     if (!html.includes('Render Test')) throw new Error('populated view missing student name');
   });
 
+  check('RequestsView renders directly opened request detail when initialSelectedRequest is provided', () => {
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [req({ studentName: 'Direct Open Student' })],
+        initialSelectedRequest: req({ studentName: 'Direct Open Student' }),
+      })
+    );
+    if (!html.includes('Direct Open Student')) throw new Error('initialSelectedRequest missing student name');
+  });
+
   check('TreatmentWorkflowModal initial render does not crash', () => {
     render(React.createElement(TreatmentWorkflowModal, { request: req(), onClose: () => {}, onTreated: () => {} }));
   });

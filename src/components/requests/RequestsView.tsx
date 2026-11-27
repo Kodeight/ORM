@@ -210,6 +210,9 @@ interface RequestsViewProps {
   initialFilter?: string;
   /** Shareable search text from the URL (?q=), applied on navigation. */
   initialSearchQuery?: string;
+  /** Request opened directly (e.g. from Dashboard queue) without intermediate step. */
+  initialSelectedRequest?: MakeUpRequest | null;
+  onClearInitialSelectedRequest?: () => void;
   /** Non-auth data-load failure: shown honestly, never replaced by fake zeros. */
   loadError?: string | null;
 }
@@ -227,6 +230,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   onNavigateToImports,
   initialFilter,
   initialSearchQuery = '',
+  initialSelectedRequest = null,
+  onClearInitialSelectedRequest,
   loadError = null,
 }) => {
   const { t } = useLanguage();
@@ -251,9 +256,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>(
     isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'
   );
-  const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(null);
+  const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(initialSelectedRequest);
   const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (initialSelectedRequest) {
+      setSelectedRequest(initialSelectedRequest);
+      onClearInitialSelectedRequest?.();
+    }
+  }, [initialSelectedRequest, onClearInitialSelectedRequest]);
 
   // Sync filter state when initialFilter changes (e.g., dashboard card navigation).
   // No filter means the default view: every treatment status is shown. An
@@ -1011,7 +1023,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="odak-select w-full sm:w-auto max-w-full"
+              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -1030,7 +1042,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="odak-select w-full sm:w-auto max-w-full"
+              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1">A1</option>
@@ -1048,7 +1060,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="odak-select w-full sm:w-auto max-w-full"
+              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.sourceAll}</option>
               <option value="planned_today">{t.requests.sourceToday}</option>
@@ -1066,7 +1078,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="odak-select w-full sm:w-auto max-w-full"
+              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.treatmentAll}</option>
               {TREATMENT_CATEGORIES.map((cat) => (
@@ -1125,7 +1137,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   setBulkStatusError(null);
                 }}
                 disabled={selectedEligible.length === 0}
-                className="odak-select max-w-full disabled:opacity-40 disabled:cursor-not-allowed"
+                className="odak-select max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px] disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {DIRECT_STATUS_ORDER.map((value) => (
                   <option key={value} value={value}>
@@ -1231,7 +1243,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 id="req-sort"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as RequestSortKey)}
-                className="odak-select flex-1 min-w-0 max-w-full"
+                className="odak-select flex-1 min-w-0 max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
               >
                 <option value="newest">{t.requests.sortNewest}</option>
                 <option value="oldest">{t.requests.sortOldest}</option>

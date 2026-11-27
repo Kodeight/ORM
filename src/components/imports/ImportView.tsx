@@ -262,7 +262,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
   // Remember the last link entered for this session only. Never borrow a
   // different session's URL, which would make the displayed config disagree
   // with the session the header actually syncs.
-  const sheetStorageKey = activeSession ? `odak.sheetUrl.${activeSession.id}` : '';
+  const sheetStorageKey = activeSession ? `odak.sheetUrl.${activeSession.id}` : 'odak.sheetUrl.__default__';
 
   const handleSheetUrlChange = (value: string) => {
     setSheetUrl(value);
@@ -285,9 +285,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     );
     let remembered = '';
     try {
-      remembered = activeSession
-        ? localStorage.getItem(`odak.sheetUrl.${activeSession.id}`) || ''
-        : '';
+      remembered = localStorage.getItem(sheetStorageKey) || '';
     } catch {
       remembered = '';
     }
@@ -344,7 +342,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           spreadsheetId: targetSpreadsheetId,
-          schoolSessionId: activeSession?.id,
+          ...(activeSession?.id ? { schoolSessionId: activeSession.id } : {}),
         }),
       });
 
@@ -401,7 +399,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
         data.source && Array.isArray(data.source.headers) ? data.source.headers : undefined;
       const report = mapSheetRowsToPreview(
         apiRows,
-        activeSession ? activeSession.shortCode : 'SEPT-26',
+        activeSession?.shortCode || 'SESS',
         serverHeaders ?? headerValues
       );
       const { rows: previewRows } = report;
@@ -476,15 +474,21 @@ export const ImportView: React.FC<ImportViewProps> = ({
     setAutoSyncResult(null);
     setRejectedInfo(null);
     try {
+      const syncPayload: Record<string, string> = {};
+      if (activeSession?.id) syncPayload.schoolSessionId = activeSession.id;
+      if (effectiveSpreadsheetId) syncPayload.spreadsheetId = effectiveSpreadsheetId;
+
       const res = await fetch('/api/sheets/sync', {
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
+        body: JSON.stringify(syncPayload),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         setAutoSyncResult(
-          `Synchronisation impossible (${data?.error || `HTTP_${res.status}`}).`
+          data?.message ||
+            `Synchronisation impossible (${data?.error || `HTTP_${res.status}`}).`
         );
         return;
       }
@@ -596,7 +600,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
     // Shared builder (also used by automatic server sync): identical records.
     const ctx = {
-      sessionId: activeSession ? activeSession.id : 'sess-sept-2026',
+      sessionId: activeSession ? activeSession.id : 'sess-default',
       sessionShortCode: activeSession?.shortCode || 'SESS',
       performedBy: 'Pipeline ODAK',
       tabLabel: resolvedTab,
@@ -606,8 +610,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
     // Remember the entered sheet for this session only, in the server DB,
     // so reopening this session reuses the same spreadsheet and never falls
     // back to another session's link or a demo/example sheet.
-    if (activeSession && onUpdateSessionSheets && targetSpreadsheetId) {
-      onUpdateSessionSheets(activeSession.id, targetSpreadsheetId, '', 'CONNECTED');
+    if (activeSession && onUpdateSessionSheets && effectiveSpreadsheetId) {
+      onUpdateSessionSheets(activeSession.id, effectiveSpreadsheetId, '', 'CONNECTED');
     }
 
     onImportRequests(newRequests);
@@ -749,7 +753,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-semibold text-neutral-300 mb-1">
-                  URL ou ID du Google Sheet ({activeSession?.shortCode || 'SEPT-26'})
+                  URL ou ID du Google Sheet{activeSession?.shortCode ? ` (${activeSession.shortCode})` : ''}
                 </label>
                 <input
                   type="text"
@@ -1156,7 +1160,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <span className="text-xs text-neutral-400">
                   {t.imports.footerValid
                     .replace('{count}', String(importReport.rows.filter((r) => r.isValid).length))
-                    .replace('{session}', activeSession?.name || '')}
+                    .replace('{session}', activeSession?.name || t.common.session)}
                 </span>
                 <button
                   onClick={handleCommitImport}

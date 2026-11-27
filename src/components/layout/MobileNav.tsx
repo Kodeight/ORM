@@ -46,7 +46,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   const navContent = (
     <nav
       aria-label="Mobile Navigation"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#08080A] border-t border-neutral-800"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#08080A] border-t border-neutral-800 pb-[env(safe-area-inset-bottom)]"
     >
       <div className="grid grid-cols-5 h-14 items-center">
         {mainBottomTabs.map((tab) => {

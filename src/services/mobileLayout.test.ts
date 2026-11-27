@@ -61,14 +61,27 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   check('Desktop selector row hidden on phones', header.includes('hidden sm:'));
   check('Session selector is full-width on phones', header.includes('fullWidth'));
 
-  // 3. Shared bottom rule = nav height (h-14 = 3.5rem).
+  // 2b. Desktop uses bespoke popover dropdown; mobile retains compact SessionPill.
   check(
-    'Bottom nav is h-14 with fixed positioning',
-    mobileNav.includes('h-14') && mobileNav.includes('fixed')
+    'Desktop uses DesktopSessionDropdown in desktop header slot while keeping mobile SessionPill',
+    header.includes('DesktopSessionDropdown') &&
+      header.includes('odak-session-trigger') &&
+      css.includes('.odak-session-menu') &&
+      css.includes('html[data-theme="light"] .odak-session-menu')
+  );
+
+  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) + env(safe-area-inset-bottom).
+  check(
+    'Bottom nav is h-14 with fixed positioning and bottom safe-area spacing',
+    mobileNav.includes('h-14') &&
+      mobileNav.includes('fixed') &&
+      mobileNav.includes('pb-[env(safe-area-inset-bottom)]')
   );
   check(
-    'Main content clears nav + breathing room on mobile',
-    app.includes('pb-[calc(3.5rem+1rem)]') && app.includes('lg:pb-8')
+    'Main content clears nav + bottom safe-area + breathing room on mobile',
+    app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom)+1rem)]') &&
+      app.includes('pb-[calc(3.5rem+env(safe-area-inset-bottom))]') &&
+      app.includes('lg:pb-8')
   );
 
   // 4. Dynamic viewport heights with fallback.
