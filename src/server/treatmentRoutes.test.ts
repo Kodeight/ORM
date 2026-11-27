@@ -12,6 +12,7 @@ import {
   baseLevel,
   buildPlanningCandidates,
   buildPlanningContext,
+  computeRecommendationForRequest,
   computeStatusTransition,
   extractMentionedDates,
   isGenericLessonTitle,
@@ -27,6 +28,8 @@ import {
   validatePlanningConfirm,
   validateTreatmentConfirm,
 } from './treatmentRoutes.ts';
+import type { AppDataPayload } from './dataStore.ts';
+import { DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
 import type { MakeUpRequest } from '../types/index.ts';
 import { translations } from '../i18n/translations.ts';
 
@@ -563,6 +566,135 @@ export function runTreatmentTests(): TreatmentTestSummary {
     [...Object.values(fr), ...Object.values(en), ...Object.values(frBulk), ...Object.values(enBulk), ...Object.values(frSync), ...Object.values(enSync)].every(
       (v) => typeof v === 'string' && (v as string).trim().length > 0
     )
+  );
+
+  // -- computeRecommendationForRequest (shared /recommend & /recommend-bulk) ----
+  const snap: AppDataPayload = {
+    activeSessionId: 'sess-dec',
+    schoolSessions: [
+      { id: 'sess-dec', name: 'Décembre 2026', shortCode: 'DEC26', startDate: '2026-12-01', endDate: '2099-12-31', status: 'ACTIVE' as any, totalStudents: 0, totalRequests: 0 },
+    ],
+    teachers: [],
+    students: [],
+    timetable: [
+      {
+        id: 'tt-dec-1',
+        schoolSessionId: 'sess-dec',
+        groupId: 'grp-a1a',
+        groupName: 'A1A-DEC26',
+        level: 'A1.1',
+        teacherId: 't-1',
+        teacherName: 'Frau Amina',
+        dayOfWeek: 2,
+        dayName: 'Mardi',
+        startTime: '18:00',
+        endTime: '20:00',
+        date: '2099-12-02',
+        lessonTitle: 'Lektion 4',
+        lessonNumber: 4,
+        category: 'Lesson',
+      } as any,
+      {
+        id: 'tt-dec-2',
+        schoolSessionId: 'sess-dec',
+        groupId: 'grp-a1b',
+        groupName: 'A1B',
+        level: 'A1.1',
+        teacherId: 't-2',
+        teacherName: 'Frau Sara',
+        dayOfWeek: 4,
+        dayName: 'Jeudi',
+        startTime: '18:00',
+        endTime: '20:00',
+        date: '2099-12-10',
+        lessonTitle: 'Lektion 4',
+        lessonNumber: 4,
+        category: 'Lesson',
+      } as any,
+    ],
+    slots: [
+      {
+        id: 'slot-ok',
+        schoolSessionId: 'sess-dec',
+        lessonId: 'tt-dec-1',
+        lessonTitle: 'Lektion 4',
+        level: 'A1.1',
+        teacherId: 't-2',
+        teacherName: 'Frau Sara',
+        date: '2099-12-11',
+        dayOfWeek: 'Vendredi',
+        startTime: '18:00',
+        endTime: '20:00',
+        maxCapacity: 5,
+        bookedCount: 0,
+        isActive: true,
+      },
+      {
+        id: 'slot-full',
+        schoolSessionId: 'sess-dec',
+        lessonId: 'tt-dec-1',
+        lessonTitle: 'Lektion 4',
+        level: 'A1.1',
+        teacherId: 't-2',
+        teacherName: 'Frau Sara',
+        date: '2099-12-12',
+        dayOfWeek: 'Samedi',
+        startTime: '18:00',
+        endTime: '20:00',
+        maxCapacity: 2,
+        bookedCount: 2,
+        isActive: true,
+      },
+    ],
+    requests: [
+      baseRequest({
+        id: 'REQ-COMP-1',
+        schoolSessionId: 'sess-dec',
+        level: 'A1.1',
+        regularGroupId: 'A1A/DEC26',
+        submittedGroup: 'A1A/DEC26',
+        missedDate: '2099-12-02',
+        missedLessonTitle: 'Lektion 4',
+        missedLessonNumber: 4,
+      }),
+      baseRequest({
+        id: 'REQ-COMP-DONE',
+        schoolSessionId: 'sess-dec',
+        level: 'A1.1',
+        status: 'CANCELLED',
+        sourceStatus: 'rejected',
+      }),
+    ],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+
+  const singleOutcome = computeRecommendationForRequest(snap, 'REQ-COMP-1');
+  check(
+    'computeRecommendationForRequest resolves A1A/DEC26 against Planning',
+    singleOutcome.ok === true &&
+      singleOutcome.payload.groupMatch.state === 'normalized' &&
+      singleOutcome.payload.groupMatch.candidates[0] === 'A1A-DEC26' &&
+      singleOutcome.payload.candidates.some((c: any) => !c.eligible)
+  );
+  const bulkOutcome = computeRecommendationForRequest(snap, 'REQ-COMP-1', { eligibleOnly: true });
+  check(
+    'computeRecommendationForRequest eligibleOnly keeps payload compact while retaining diagnostics',
+    bulkOutcome.ok === true &&
+      bulkOutcome.payload.candidates.every((c: any) => c.eligible) &&
+      bulkOutcome.payload.planningCandidates.every((c: any) => c.eligible) &&
+      bulkOutcome.payload.diagnostics.slotPool === 2
+  );
+  const missingOutcome = computeRecommendationForRequest(snap, 'REQ-NOPE');
+  check(
+    'computeRecommendationForRequest reports 404 on unknown request',
+    missingOutcome.ok === false && missingOutcome.status === 404
+  );
+  const doneOutcome = computeRecommendationForRequest(snap, 'REQ-COMP-DONE');
+  check(
+    'computeRecommendationForRequest returns idempotent outcome for already-treated request',
+    doneOutcome.ok === true && doneOutcome.payload.alreadyTreated === true
   );
 
   return { passed, failed, logs };

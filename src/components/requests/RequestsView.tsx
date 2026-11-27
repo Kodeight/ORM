@@ -24,7 +24,7 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { categorizeRequest, displayLessonTitle, displaySourceNumber, distinctGroups, isAwaitingTreatment, matchesLevelFilter, matchSubmittedGroup, matchSubmittedGroupWithLevel, partitionBulkStatusResults, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displayLessonTitle, displaySourceNumber, isAwaitingTreatment, matchesLevelFilter, partitionBulkStatusResults, resolveGroupAgainstPlanning, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { ModalShell } from '../layout/ModalShell';
@@ -384,8 +384,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         setGroupEditError(t.requests.groupNotFound);
         return;
       }
-      const groups = groupsForRequest(selectedRequest);
-      const match = matchSubmittedGroupWithLevel(corrected, selectedRequest.level, groups);
+      const scoped = timetable.filter(
+        (s) => s.schoolSessionId === selectedRequest.schoolSessionId && s.groupName
+      );
+      const session = activeSession?.id === selectedRequest.schoolSessionId ? activeSession : undefined;
+      const match = resolveGroupAgainstPlanning(
+        { submittedGroup: corrected, regularGroupId: corrected, level: selectedRequest.level },
+        scoped,
+        session
+      );
       if (match.state === 'missing' || match.state === 'unmatched') {
         setGroupEditError(t.requests.groupNotFound);
         return;
@@ -575,14 +582,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   };
 
-  // All Planning groups in the request's session, ordered by start date,
-  // with no level or naming-pattern limitations: group names differ every
-  // session and must never be filtered by assumed conventions.
-  const groupsForRequest = (req: MakeUpRequest): string[] => {
+  // Authoritative Planning-aware group resolution for a request's session.
+  const resolveRequestGroup = (req: MakeUpRequest) => {
     const scoped = timetable.filter(
       (s) => s.schoolSessionId === req.schoolSessionId && s.groupName
     );
-    return distinctGroups(scoped);
+    const session = activeSession?.id === req.schoolSessionId ? activeSession : undefined;
+    return resolveGroupAgainstPlanning(req, scoped, session);
   };
 
   // A pending status change must be re-armed whenever its target or the
@@ -894,7 +900,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   };
 
   const renderGroupCell = (req: MakeUpRequest) => {
-    const match = matchSubmittedGroup(req.regularGroupId, groupsForRequest(req));
+    const match = resolveRequestGroup(req);
     return (
       <div className="min-w-0">
         <div className="text-xs text-neutral-100 truncate" title={req.regularGroupId || t.requests.groupMissing}>
@@ -1353,7 +1359,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           <div className="md:hidden divide-y divide-white/10">
             {sortedRequests.map((req, rowIdx) => {
               const isSelected = selectedRequest?.id === req.id;
-              const match = matchSubmittedGroup(req.regularGroupId, groupsForRequest(req));
+              const match = resolveRequestGroup(req);
               return (
                 <div
                   key={req.id}
@@ -1509,10 +1515,10 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       <span className="font-semibold text-neutral-100">
                         {selectedRequest.submittedGroup || selectedRequest.regularGroupId || t.requests.groupMissing}
                       </span>
-                      {selectedRequest.submittedGroup && (
+                      {(selectedRequest.submittedGroup || selectedRequest.regularGroupId) && (
                         <button
                           onClick={() => {
-                            setGroupEditValue(selectedRequest.submittedGroup);
+                            setGroupEditValue(selectedRequest.submittedGroup || selectedRequest.regularGroupId || '');
                             setGroupEditError(null);
                             setGroupEditSuccess(null);
                             setGroupEditMode(true);
@@ -1540,8 +1546,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 </div>
               </div>
               {(() => {
-                const matchInput = selectedRequest.submittedGroup || selectedRequest.regularGroupId;
-                const m = matchSubmittedGroupWithLevel(matchInput, selectedRequest.level, groupsForRequest(selectedRequest));
+                const m = resolveRequestGroup(selectedRequest);
                 if (m.state === 'exact' || m.state === 'normalized') {
                   return (
                     <div className="flex justify-between gap-3">
@@ -1586,8 +1591,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               )}
               {(selectedRequest.groupMatchSuggestion === undefined ||
                 selectedRequest.groupMatchSuggestion === null) &&
-                (matchSubmittedGroup(selectedRequest.regularGroupId, groupsForRequest(selectedRequest)).state === 'ambiguous' ||
-                  matchSubmittedGroup(selectedRequest.regularGroupId, groupsForRequest(selectedRequest)).state === 'unmatched') && (
+                (resolveRequestGroup(selectedRequest).state === 'ambiguous' ||
+                  resolveRequestGroup(selectedRequest).state === 'unmatched') && (
                 <div className="pt-0.5">
                   <button
                     onClick={handleSuggestGroup}
@@ -1875,7 +1880,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             if (onBulkUpdate) onBulkUpdate(updated);
             else updated.forEach(onUpdateRequest);
             setSelectedIds(new Set());
-            setBulkOpen(false);
           }}
         />
       )}

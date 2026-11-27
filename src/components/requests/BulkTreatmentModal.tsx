@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { X, Loader2, CheckCircle, Copy, Download } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X, Loader2, CheckCircle, Copy, Download, RotateCcw } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
@@ -27,25 +27,12 @@ interface RowState {
 
 const rowKey = (s: RowState['selected']) => (s ? `${s.kind}:${s.id}` : '');
 
-/** Bounded-concurrency mapper (protects Gemini quota, avoids stampedes). */
-async function mapBounded<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const workers = new Array(Math.min(limit, items.length)).fill(null).map(async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  });
-  await Promise.all(workers);
-  return out;
-}
-
 /**
- * Real bulk-treatment workflow (Phase 5): each selected request is analyzed
- * independently with the same rules as individual treatment, reviewed in one
- * table, confirmed with per-request commits (partial failures preserved),
- * and exported as a contact list. Nothing is fabricated.
+ * Real bulk-treatment workflow: each selected request is analyzed
+ * independently via a batched backend snapshot with the same rules as
+ * individual treatment, reviewed in one table/card list, confirmed with
+ * per-request commits (partial failures preserved), and exported as a
+ * contact list. Nothing is fabricated.
  */
 export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests, onClose, onComplete }) => {
   const { t } = useLanguage();
@@ -56,27 +43,48 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
   const [copied, setCopied] = useState(false);
+  const confirmingRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  // Analyze each selected request independently. ModalShell owns Escape,
-  // focus and the shared scroll lock (the details modal suspends itself while
-  // bulk treatment is open).
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      const analyzed = await mapBounded(requests, 3, async (r) => {
-        try {
-          const data = await TreatmentClient.recommend(r.id);
-          return { r, data };
-        } catch (err: any) {
-          return { r, error: err.serverMessage || err.message };
-        }
-      });
-      if (!alive) return;
-      setRows(
-        analyzed.map(({ r, data, error }: any) => {
-          if (!data) return { request: r, phase: 'failed' as const, selected: null, reject: false, error };
-          const firstSlot = data.candidates.find((c: any) => c.eligible);
-          const firstLesson = (data.planningCandidates || []).find((c: any) => c.eligible);
+  const friendlyError = (code?: string, serverMessage?: string, fallback?: string): string => {
+    if (code === 'NETWORK_ERROR') return t.bulk.networkError;
+    if (code === 'REQUEST_TIMEOUT') return t.bulk.requestTimeout;
+    if (code === 'UNAUTHORIZED') return t.requests.matchExpired;
+    return serverMessage || fallback || t.treatment.loadFailed;
+  };
+
+  const analyzeIds = async (targetIds: string[]) => {
+    if (targetIds.length === 0) return;
+    const idSet = new Set(targetIds);
+    try {
+      const items = await TreatmentClient.recommendBulk(targetIds);
+      if (!mountedRef.current) return;
+      const byId = new Map(items.map((it) => [it.requestId, it]));
+      setRows((prev) =>
+        prev.map((row) => {
+          if (!idSet.has(row.request.id)) return row;
+          const item = byId.get(row.request.id);
+          if (!item) {
+            return {
+              ...row,
+              phase: 'failed',
+              selected: null,
+              reject: false,
+              error: t.treatment.loadFailed,
+            };
+          }
+          if (!item.ok || !item.data) {
+            return {
+              ...row,
+              phase: 'failed',
+              selected: null,
+              reject: false,
+              error: friendlyError(item.error, item.message, t.treatment.loadFailed),
+            };
+          }
+          const data = item.data;
+          const firstSlot = data.candidates.find((c) => c.eligible);
+          const firstLesson = (data.planningCandidates || []).find((c) => c.eligible);
           const selected = firstSlot
             ? { kind: 'slot' as const, id: firstSlot.slotId }
             : firstLesson
@@ -90,66 +98,111 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             // Never auto-reject: without an eligible session the request
             // simply stays untreated (the administrator may still reject).
             reject: false,
+            error: undefined,
           };
         })
       );
-    })();
+    } catch (err: any) {
+      if (!mountedRef.current) return;
+      const msg = friendlyError(err?.code, err?.serverMessage, t.treatment.loadFailed);
+      setBulkError(msg);
+      setRows((prev) =>
+        prev.map((row) =>
+          idSet.has(row.request.id)
+            ? { ...row, phase: 'failed', selected: null, reject: false, error: msg }
+            : row
+        )
+      );
+    }
+  };
+
+  // Analyze all initially selected requests in a single batched snapshot call.
+  // ModalShell owns Escape, focus and the shared scroll lock.
+  useEffect(() => {
+    mountedRef.current = true;
+    void analyzeIds(requests.map((r) => r.id));
     return () => {
-      alive = false;
+      mountedRef.current = false;
     };
   }, []);
 
-  const setRow = (id: string, patch: Partial<RowState>) =>
+  const handleRetryFailed = () => {
+    const failedIds = rows.filter((r) => r.phase === 'failed').map((r) => r.request.id);
+    if (failedIds.length === 0) return;
+    const failedSet = new Set(failedIds);
+    setBulkError(null);
+    setRows((prev) =>
+      prev.map((row) =>
+        failedSet.has(row.request.id)
+          ? { ...row, phase: 'pending', error: undefined }
+          : row
+      )
+    );
+    void analyzeIds(failedIds);
+  };
+
+  const setRow = (id: string, patch: Partial<RowState>) => {
+    setBulkError(null);
     setRows((prev) => prev.map((row) => (row.request.id === id ? { ...row, ...patch } : row)));
+  };
 
   const handleConfirm = async () => {
-    if (confirming) return;
+    if (confirmingRef.current || confirming || finished) return;
+    confirmingRef.current = true;
     setConfirming(true);
     setBulkError(null);
     try {
       // Only explicit choices reach the API. Rows without a session are left
       // untouched ("non traitée") instead of being automatically rejected.
       const confirmable = rows.filter((row) => row.phase === 'ready' && (row.reject || row.selected));
-      const items = confirmable
-        .map((row) => {
-          const scheduled = !row.reject && row.selected;
-          const slotCand = scheduled && row.selected!.kind === 'slot'
+      const items = confirmable.map((row) => {
+        const scheduled = !row.reject && row.selected;
+        const slotCand =
+          scheduled && row.selected!.kind === 'slot'
             ? row.data?.candidates.find((c) => c.slotId === row.selected!.id)
             : undefined;
-          const lessonCand = scheduled && row.selected!.kind === 'lesson'
+        const lessonCand =
+          scheduled && row.selected!.kind === 'lesson'
             ? row.data?.planningCandidates?.find((c) => c.lessonId === row.selected!.id)
             : undefined;
-          return {
-            requestId: row.request.id,
-            decision: (scheduled ? 'scheduled' : 'rejected') as 'scheduled' | 'rejected',
-            slotId: slotCand ? row.selected!.id : undefined,
-            lessonId: lessonCand ? row.selected!.id : undefined,
-            scheduledDate: slotCand?.date || lessonCand?.date,
-          };
-        });
+        return {
+          requestId: row.request.id,
+          decision: (scheduled ? 'scheduled' : 'rejected') as 'scheduled' | 'rejected',
+          slotId: slotCand ? row.selected!.id : undefined,
+          lessonId: lessonCand ? row.selected!.id : undefined,
+          scheduledDate: slotCand?.date || lessonCand?.date,
+        };
+      });
       if (items.length === 0) {
         setBulkError(t.bulk.nothingEligible);
         return;
       }
       const res = await TreatmentClient.bulk(items);
       const byId = new Map(res.results.map((r) => [r.requestId, r]));
+      const updatedById = new Map((res.requests || []).map((u) => [u.id, u]));
       setRows((prev) =>
         prev.map((row) => {
+          const updatedReq = updatedById.get(row.request.id) || row.request;
           const r = byId.get(row.request.id);
           if (!r) {
             // Explicitly left untreated: keep the record as-is.
             return row.phase === 'ready' && !row.result
-              ? { ...row, skipped: true }
-              : row;
+              ? { ...row, request: updatedReq, skipped: true }
+              : { ...row, request: updatedReq };
           }
-          return { ...row, result: { ok: r.ok, message: r.ok ? undefined : r.message || r.error } };
+          return {
+            ...row,
+            request: updatedReq,
+            result: { ok: r.ok, message: r.ok ? undefined : r.message || r.error },
+          };
         })
       );
       onComplete(res.requests);
       setFinished(true);
     } catch (err: any) {
-      setBulkError(err.serverMessage || t.bulk.confirmFailed);
+      setBulkError(friendlyError(err?.code, err?.serverMessage, t.bulk.confirmFailed));
     } finally {
+      confirmingRef.current = false;
       setConfirming(false);
     }
   };
@@ -157,6 +210,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   const okRows = rows.filter((r) => r.result?.ok);
   const failRows = rows.filter((r) => r.result && !r.result.ok);
   const skippedRows = rows.filter((r) => r.skipped);
+  const failedAnalysisRows = rows.filter((r) => r.phase === 'failed');
+  const confirmableCount = rows.filter((row) => row.phase === 'ready' && (row.reject || row.selected)).length;
   const analyzing = rows.some((r) => r.phase === 'pending');
 
   const contactText = okRows
@@ -181,7 +236,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     const body = okRows
       .map((r) => {
         const u = r.request;
-        return [u.studentName, u.studentPhone || u.studentEmail || '', u.scheduledDate || '', u.level, 'scheduled'].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';');
+        return [u.studentName, u.studentPhone || u.studentEmail || '', u.scheduledDate || '', u.level, 'scheduled']
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(';');
       })
       .join('\n');
     const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8' });
@@ -205,6 +262,16 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       return base || displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate);
     }
     return displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate);
+  };
+
+  const resolvedGroupHint = (row: RowState): string | null => {
+    const state = row.data?.groupMatch?.state;
+    const cand = row.data?.groupMatch?.candidates?.[0];
+    if ((state === 'exact' || state === 'normalized') && cand) {
+      const raw = (row.request.submittedGroup || row.request.regularGroupId || '').trim();
+      if (raw !== cand) return cand;
+    }
+    return null;
   };
 
   const proposedSelect = (row: RowState) => {
@@ -237,6 +304,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       <DarkSelect
         value={row.reject ? '__reject' : row.selected ? rowKey(row.selected) : '__none'}
         options={options}
+        disabled={confirming}
         ariaLabel={`${t.bulk.colProposed} — ${row.request.studentName}`}
         onChange={(value) => {
           if (value === '__reject') setRow(row.request.id, { reject: true, selected: null });
@@ -266,152 +334,194 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   };
 
   return (
-    <ModalShell onClose={onClose} ariaLabel={t.bulk.title}>
+    <ModalShell onClose={confirming ? undefined : onClose} ariaLabel={t.bulk.title}>
       <div className="odak-modal-surface max-w-4xl">
         <div className="odak-modal-header">
           <div className="min-w-0">
             <h2 className="text-base font-bold text-white">
-              {t.bulk.title} ({requests.length})
+              {t.bulk.title} ({rows.length})
             </h2>
             <p className="text-xs text-neutral-400">{t.bulk.subtitle}</p>
           </div>
-          <button onClick={onClose} className="p-1 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 cursor-pointer" aria-label={t.common.close}>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={confirming}
+            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 disabled:opacity-40 cursor-pointer touch-manipulation"
+            aria-label={t.common.close}
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="odak-modal-content space-y-4">
+          {analyzing && (
+            <div className="flex items-center justify-center gap-2 py-6 text-sm text-neutral-300">
+              <Loader2 className="w-5 h-5 animate-spin" /> {t.bulk.analyzing}
+            </div>
+          )}
 
-        {analyzing && (
-          <div className="flex items-center justify-center gap-2 py-6 text-sm text-neutral-300">
-            <Loader2 className="w-5 h-5 animate-spin" /> {t.bulk.analyzing}
-          </div>
-        )}
-
-        {!analyzing && !finished && (
-          <>
-            {/* Desktop: unchanged wide table */}
-            <div className="overflow-x-auto rounded-xl border border-white/10 hidden md:block">
-              <table className="w-full text-left text-xs min-w-[720px]">
-                <thead className="bg-white/5 text-neutral-400 uppercase text-[10px] tracking-wider">
-                  <tr>
-                    <th className="px-3 py-2">{t.bulk.colStudent}</th>
-                    <th className="px-3 py-2">{t.bulk.colGroup}</th>
-                    <th className="px-3 py-2">{t.bulk.colMissed}</th>
-                    <th className="px-3 py-2">{t.bulk.colProposed}</th>
-                    <th className="px-3 py-2">{t.bulk.colStatus}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {rows.map((row) => (
-                    <tr key={row.request.id}>
-                      <td className="px-3 py-2">
-                        <p className="font-bold text-white">{row.request.studentName}</p>
-                        <p className="text-neutral-400 text-[11px]">{row.request.studentPhone || row.request.studentEmail}</p>
-                      </td>
-                      <td className="px-3 py-2 text-neutral-300">{row.request.regularGroupId || '—'}</td>
-                      <td className="px-3 py-2 text-neutral-300">
-                        <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
-                        <span className="block text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</span>
-                      </td>
-                      <td className="px-3 py-2">{proposedSelect(row)}</td>
-                      <td className="px-3 py-2">{statusBadge(row)}</td>
+          {!analyzing && !finished && (
+            <>
+              {/* Desktop: wide review table */}
+              <div className="overflow-x-auto rounded-xl border border-white/10 hidden md:block">
+                <table className="w-full text-left text-xs min-w-[720px]">
+                  <thead className="bg-white/5 text-neutral-400 uppercase text-[10px] tracking-wider">
+                    <tr>
+                      <th className="px-3 py-2">{t.bulk.colStudent}</th>
+                      <th className="px-3 py-2">{t.bulk.colGroup}</th>
+                      <th className="px-3 py-2">{t.bulk.colMissed}</th>
+                      <th className="px-3 py-2">{t.bulk.colProposed}</th>
+                      <th className="px-3 py-2">{t.bulk.colStatus}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {rows.map((row) => {
+                      const resolved = resolvedGroupHint(row);
+                      return (
+                        <tr key={row.request.id}>
+                          <td className="px-3 py-2">
+                            <p className="font-bold text-white">{row.request.studentName}</p>
+                            <p className="text-neutral-400 text-[11px]">{row.request.studentPhone || row.request.studentEmail}</p>
+                          </td>
+                          <td className="px-3 py-2 text-neutral-300">
+                            <span className="block">{row.request.regularGroupId || '—'}</span>
+                            {resolved && (
+                              <span className="block text-[10px] text-emerald-300 mt-0.5">✓ {resolved}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-neutral-300">
+                            <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
+                            <span className="block text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</span>
+                          </td>
+                          <td className="px-3 py-2">{proposedSelect(row)}</td>
+                          <td className="px-3 py-2">{statusBadge(row)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
 
-            {/* Mobile: one card per student (no horizontal scrolling) */}
-            <div className="md:hidden space-y-3">
-              {rows.map((row) => (
-                <div key={row.request.id} className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-bold text-white text-sm truncate">{row.request.studentName}</p>
-                      <p className="text-neutral-400 text-[11px] truncate">
-                        {row.request.regularGroupId || '—'} · {row.request.level}
-                        {row.request.studentPhone || row.request.studentEmail
-                          ? ` · ${row.request.studentPhone || row.request.studentEmail}`
-                          : ''}
-                      </p>
+              {/* Mobile: one card per student (no horizontal scrolling) */}
+              <div className="md:hidden space-y-3">
+                {rows.map((row) => {
+                  const resolved = resolvedGroupHint(row);
+                  return (
+                    <div key={row.request.id} className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-bold text-white text-sm truncate">{row.request.studentName}</p>
+                          <p className="text-neutral-400 text-[11px] truncate">
+                            {row.request.regularGroupId || '—'} · {row.request.level}
+                            {row.request.studentPhone || row.request.studentEmail
+                              ? ` · ${row.request.studentPhone || row.request.studentEmail}`
+                              : ''}
+                          </p>
+                          {resolved && (
+                            <p className="text-[10px] text-emerald-300 font-semibold truncate">✓ {resolved}</p>
+                          )}
+                        </div>
+                        <div className="shrink-0">{statusBadge(row)}</div>
+                      </div>
+                      <div className="text-xs">
+                        <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
+                        <p className="text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</p>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">
+                          {t.bulk.colProposed}
+                        </label>
+                        {proposedSelect(row)}
+                      </div>
                     </div>
-                    <div className="shrink-0">{statusBadge(row)}</div>
-                  </div>
-                  <div className="text-xs">
-                    <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
-                    <p className="text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</p>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">
-                      {t.bulk.colProposed}
-                    </label>
-                    {proposedSelect(row)}
-                  </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {finished && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
+                <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
+                  {t.bulk.succeeded}: {okRows.length}
                 </div>
-              ))}
-            </div>
-
-            {bulkError && (
-              <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">{bulkError}</p>
-            )}
-          </>
-        )}
-
-        {finished && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
-              <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
-                {t.bulk.succeeded}: {okRows.length}
-              </div>
-              <div className="p-3 rounded-xl border border-neutral-500/30 bg-neutral-500/10 text-neutral-200">
-                {t.bulk.skipped}: {skippedRows.length}
-              </div>
-              <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200">
-                {t.bulk.failed}: {failRows.length}
-              </div>
-            </div>
-            {failRows.length > 0 && (
-              <div className="text-xs text-amber-200 space-y-1">
-                {failRows.map((r) => (
-                  <p key={r.request.id}>⚠ {r.request.studentName} — {r.result?.message}</p>
-                ))}
-              </div>
-            )}
-            {okRows.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold text-neutral-100">{t.bulk.contactList}</h3>
-                <textarea readOnly value={contactText} rows={Math.min(8, okRows.length + 1)} className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 font-mono" />
-                <div className="flex gap-2">
-                  <button onClick={copyContacts} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Copy className="w-3.5 h-3.5" /> {copied ? t.common.copied : t.common.copy}
-                  </button>
-                  <button onClick={downloadCsv} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Download className="w-3.5 h-3.5" /> CSV
-                  </button>
+                <div className="p-3 rounded-xl border border-neutral-500/30 bg-neutral-500/10 text-neutral-200">
+                  {t.bulk.skipped}: {skippedRows.length}
+                </div>
+                <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200">
+                  {t.bulk.failed}: {failRows.length}
                 </div>
               </div>
-            )}
-          </div>
-        )}
-
+              {failRows.length > 0 && (
+                <div className="text-xs text-amber-200 space-y-1">
+                  {failRows.map((r) => (
+                    <p key={r.request.id}>⚠ {r.request.studentName} — {r.result?.message}</p>
+                  ))}
+                </div>
+              )}
+              {okRows.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold text-neutral-100">{t.bulk.contactList}</h3>
+                  <textarea readOnly value={contactText} rows={Math.min(8, okRows.length + 1)} className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 font-mono" />
+                  <div className="flex gap-2">
+                    <button type="button" onClick={copyContacts} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation">
+                      <Copy className="w-3.5 h-3.5" /> {copied ? t.common.copied : t.common.copy}
+                    </button>
+                    <button type="button" onClick={downloadCsv} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation">
+                      <Download className="w-3.5 h-3.5" /> CSV
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {!analyzing && (
-          <div className="odak-modal-footer">
+          <div className="odak-modal-footer space-y-2">
             {finished ? (
-              <button onClick={onClose} className="w-full py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full min-h-[44px] py-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer touch-manipulation"
+              >
                 {t.common.close}
               </button>
             ) : (
-              <button
-                onClick={handleConfirm}
-                disabled={confirming}
-                className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-                {t.bulk.confirm}
-              </button>
+              <>
+                {bulkError && (
+                  <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5" role="alert">
+                    {bulkError}
+                  </p>
+                )}
+                {!bulkError && confirmableCount === 0 && (
+                  <p className="text-[11px] text-amber-300 text-center">
+                    {t.bulk.nothingEligible}
+                  </p>
+                )}
+                {failedAnalysisRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRetryFailed}
+                    disabled={confirming}
+                    className="w-full min-h-[40px] py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 text-amber-200 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 touch-manipulation"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {t.bulk.retryAnalysis} ({failedAnalysisRows.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleConfirm()}
+                  disabled={confirming || confirmableCount === 0}
+                  className="w-full min-h-[44px] py-2.5 rounded-lg bg-red-600 hover:bg-red-700 active:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 touch-manipulation select-none"
+                >
+                  {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                  {confirming ? t.bulk.processing : t.bulk.confirm}
+                </button>
+              </>
             )}
           </div>
         )}

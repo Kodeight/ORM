@@ -47,7 +47,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     >
       {onClose && (
         <div
-          className="absolute inset-0 odak-modal-overlay"
+          className="absolute inset-0 z-0 odak-modal-overlay"
           onClick={onClose}
           aria-hidden="true"
         />

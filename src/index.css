@@ -437,6 +437,8 @@ html[data-theme="light"] .odak-textarea {
   padding: 1rem 1.25rem;
 }
 .odak-modal-footer {
+  position: relative;
+  z-index: 2;
   flex: 0 0 auto;
   padding: 0.75rem 1.25rem max(0.75rem, env(safe-area-inset-bottom));
   border-top: 1px solid rgba(255, 255, 255, 0.1);
@@ -861,6 +863,7 @@ html[data-theme="light"] .odak-scroll-inner::-webkit-scrollbar-thumb:hover {
    and scrolls inside the surface. */
 .odak-modal-surface {
   position: relative;
+  z-index: 10;
   width: 100%;
   min-width: 0;
   max-height: calc(

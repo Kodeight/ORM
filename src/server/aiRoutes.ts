@@ -30,7 +30,7 @@ import {
   computeRequestSourceHash,
   needsAnalysis,
 } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, matchSubmittedGroup } from '../services/planningManage.ts';
+import { distinctGroups, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
 import { AI_ANALYSIS_SCHEMA_VERSION, MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
 
 if (typeof window !== 'undefined') {
@@ -449,13 +449,17 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Demande introuvable.' });
       }
       const scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
-      const candidates = distinctGroups(scopedTimetable).slice(0, 80);
-      const submitted = (target.regularGroupId || '').trim();
-      if (!submitted) {
+      const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
+      const submitted = (target.submittedGroup || target.regularGroupId || '').trim();
+      if (!submitted && !target.groupCorrection?.resolvedGroup) {
         return res.json({ success: true, suggestion: null, reason: 'GROUP_MISSING' });
       }
-      // Deterministic first: exact or single normalized hit needs no AI.
-      const det = matchSubmittedGroup(submitted, candidates);
+      // Deterministic first: exact or structured Planning resolution needs no AI.
+      const det = resolveGroupAgainstPlanning(target, scopedTimetable, session);
+      const levelScoped = scopedTimetable.filter(
+        (t) => !target.level || !t.level || levelsCompatible(t.level, target.level)
+      );
+      const candidates = distinctGroups(levelScoped.length > 0 ? levelScoped : scopedTimetable);
       const persist = async (suggestion: NonNullable<MakeUpRequest['groupMatchSuggestion']>) => {
         const current = await getAppDataAsync(`${opId}:save`);
         const merged = current.requests.map((r) =>
@@ -477,7 +481,6 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       }
       // AI fallback (validated; low confidence or failure keeps review state).
       try {
-        const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
         const ai = await suggestGroupMatch(
           {
             submittedGroup: submitted,

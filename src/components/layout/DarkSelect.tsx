@@ -183,7 +183,7 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
   useEffect(() => {
     if (!open) return;
 
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       closeMenu();
@@ -195,11 +195,11 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
     };
     const onResize = () => closeMenu();
 
-    document.addEventListener('mousedown', onPointerDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onResize);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
     };
@@ -218,7 +218,7 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
             id={listId}
             role="listbox"
             aria-label={ariaLabel}
-            className="odak-select-menu fixed z-[200] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-2xl"
+            className="odak-select-menu odak-scroll-inner fixed z-[200] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-2xl"
             style={{
               left: position.left,
               width: position.width,

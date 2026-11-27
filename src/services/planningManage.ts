@@ -1466,7 +1466,8 @@ export function normalizeGroupName(value: string): string {
  * identifiers are not accidentally erased. Returns '' when nothing remains.
  */
 export function stripSessionLabel(normalized: string): string {
-  const month = '(?:SEPT?|SEPTEMBRE|JANV?|FEV|FEVRIER|MARS?|AVR|MAI|JUIN?|JUIL?|AOUT?|OCT|NOV|DEC)';
+  const month =
+    '(?:SEPTEMBRE|SEPT?|SEPTEMBER|JANVIER|JANV?|JANUARY|FEVRIER|FEBRUARY|FEV|FEB|MARS|MARCH|AVRIL|AVR|APRIL|APR|MAI|MAY|JUILLET|JUIL|JULY|JUL|JUIN|JUNE|JUN|AOUT|AUGUST|AUG|OCTOBRE|OCTOBER|OCT|NOVEMBRE|NOVEMBER|NOV|DECEMBRE|DECEMBER|DEC)';
   const monthToken = new RegExp(`^${month}$`);
   const tokens = (normalized || '').split(' ').filter(Boolean);
   while (tokens.length > 0) {
@@ -1501,6 +1502,265 @@ export interface GroupMatch {
   candidates: string[];
 }
 
+export interface ParsedGroupCode {
+  raw: string;
+  normalized: string;
+  /** Extracted level code (e.g. 'A1', 'A1.1', 'B2') or fallback, or ''. */
+  level: string;
+  /** True when the level came explicitly from the group text itself. */
+  explicitLevel: boolean;
+  /** Extracted group identifier (e.g. 'A', '3', 'G', '1'), or ''. */
+  groupIdentifier: string;
+  /** Extracted session suffix if present (e.g. 'DEC26', 'SEPT26'), or ''. */
+  sessionCode: string;
+  /** Core normalized string with trailing session suffix removed. */
+  core: string;
+}
+
+const SESSION_MONTH_MAP: Array<[RegExp, string]> = [
+  [/^(?:JANVIER|JANV|JAN|JANUARY)$/, '01'],
+  [/^(?:FEVRIER|FEBRUARY|FEV|FEB)$/, '02'],
+  [/^(?:MARS|MARCH|MAR)$/, '03'],
+  [/^(?:AVRIL|AVR|APRIL|APR)$/, '04'],
+  [/^(?:MAI|MAY)$/, '05'],
+  [/^(?:JUIN|JUNE|JUN)$/, '06'],
+  [/^(?:JUILLET|JUIL|JULY|JUL)$/, '07'],
+  [/^(?:AOUT|AUGUST|AUG)$/, '08'],
+  [/^(?:SEPTEMBRE|SEPTEMBER|SEPT|SEP)$/, '09'],
+  [/^(?:OCTOBRE|OCTOBER|OCT)$/, '10'],
+  [/^(?:NOVEMBRE|NOVEMBER|NOV)$/, '11'],
+  [/^(?:DECEMBRE|DECEMBER|DEC)$/, '12'],
+];
+
+const SESSION_MONTH_ALT =
+  'SEPTEMBRE|SEPTEMBER|SEPT?|JANVIER|JANUARY|JANV?|FEVRIER|FEBRUARY|FEV|FEB|MARS|MARCH|AVRIL|APRIL|AVR|APR|MAI|MAY|JUILLET|JULY|JUIL|JUL|JUIN|JUNE|JUN|AOUT|AUGUST|AUG|OCTOBRE|OCTOBER|OCT|NOVEMBRE|NOVEMBER|NOV|DECEMBRE|DECEMBER|DEC';
+
+function normalizeSessionYear(rawYear: string): string {
+  if (!rawYear) return '';
+  if (rawYear.length === 4) return rawYear;
+  if (rawYear.length === 2) return `20${rawYear}`;
+  return '';
+}
+
+function parseSessionTag(raw: string): { month?: string; year?: string } | null {
+  const norm = (raw || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[._\-/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return null;
+  let month: string | undefined;
+  let year: string | undefined;
+  const monthRe = new RegExp(`(?:^|\\b)(${SESSION_MONTH_ALT})(\\d{2,4})?(?:$|\\b)`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = monthRe.exec(norm)) !== null) {
+    const mWord = m[1];
+    for (const [re, num] of SESSION_MONTH_MAP) {
+      if (re.test(mWord)) {
+        month = num;
+        break;
+      }
+    }
+    if (m[2]) year = normalizeSessionYear(m[2]) || year;
+  }
+  const yearOnly = /\b(20\d{2})\b/.exec(norm);
+  if (yearOnly) year = yearOnly[1];
+  if (month && !year) {
+    const afterMonth = new RegExp(`(?:${SESSION_MONTH_ALT})\\s+(\\d{2}|20\\d{2})\\b`).exec(norm);
+    if (afterMonth) year = normalizeSessionYear(afterMonth[1]) || year;
+  }
+  if (!month && !year) return null;
+  return { month, year };
+}
+
+/**
+ * Checks whether an explicit session suffix (e.g. 'DEC26') is compatible with
+ * a target session or Planning group's session suffix. Never rejects when the
+ * target carries no parseable month/year tag.
+ */
+export function sessionCodeMatches(
+  submittedSessionCode: string,
+  target: { sessionCode?: string; shortCode?: string; name?: string }
+): boolean {
+  const subTag = parseSessionTag(submittedSessionCode);
+  if (!subTag) return true;
+  const refTags = [target.sessionCode, target.shortCode, target.name]
+    .map((s) => parseSessionTag(s || ''))
+    .filter((t): t is { month?: string; year?: string } => Boolean(t));
+  if (refTags.length === 0) return true;
+  return refTags.some((ref) => {
+    if (subTag.month && ref.month && subTag.month !== ref.month) return false;
+    if (subTag.year && ref.year && subTag.year !== ref.year) return false;
+    return true;
+  });
+}
+
+function extractTrailingSessionCode(normalized: string): { core: string; sessionCode: string } {
+  const core = stripSessionLabel(normalized);
+  const tokens = (normalized || '').split(' ').filter(Boolean);
+  if (tokens.length === 0) return { core: '', sessionCode: '' };
+  const coreTokens = core ? core.split(' ').filter(Boolean) : [];
+  if (core !== normalized) {
+    // Extract removed trailing tokens or glued suffix.
+    const gluedRe = new RegExp(`(${SESSION_MONTH_ALT})(\\d{2,4})?$`);
+    if (coreTokens.length === tokens.length) {
+      const lastTok = tokens[tokens.length - 1];
+      const gm = gluedRe.exec(lastTok) || /(20\d{2})$/.exec(lastTok);
+      return { core, sessionCode: gm ? gm[0] : '' };
+    }
+    const suffixTokens = tokens.slice(coreTokens.length);
+    return { core, sessionCode: suffixTokens.join('') };
+  }
+  return { core, sessionCode: '' };
+}
+
+/**
+ * Dynamically extracts `(level, groupIdentifier, sessionCode)` from a group string
+ * without hardcoding any fixed set of group letters (A-K, etc.).
+ */
+export function parseGroupCode(
+  rawInput: string,
+  fallbackLevel?: string,
+  knownLevels: string[] = []
+): ParsedGroupCode {
+  const raw = (rawInput || '').trim();
+  const normalized = normalizeGroupName(raw);
+  if (!normalized) {
+    return {
+      raw,
+      normalized: '',
+      level: (fallbackLevel || '').trim().toUpperCase(),
+      explicitLevel: false,
+      groupIdentifier: '',
+      sessionCode: '',
+      core: '',
+    };
+  }
+
+  const { core, sessionCode } = extractTrailingSessionCode(normalized);
+  const rawWithoutSession = stripSessionLabel(
+    raw
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^(?:GROUPE?|GROUP)(?:[._\-\s]+|$)/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
+
+  // Check dotted sublevel first (e.g. A1.1, A1.1-A, A1.2 G).
+  const sublevelRaw = /^(?:([ABC][12]\.[12]))(?:[._\-\s/]+(.*))?$/.exec(
+    raw
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^(?:GROUPE?|GROUP)(?:[._\-\s]+|$)/, '')
+      .trim()
+  );
+  if (sublevelRaw && core) {
+    const levelPrefix = sublevelRaw[1];
+    const subParts = levelPrefix.split('.').join(' ');
+    const restNorm = core.startsWith(subParts) ? core.slice(subParts.length).trim() : '';
+    if (subParts === core || rawWithoutSession === levelPrefix) {
+      return {
+        raw,
+        normalized,
+        level: levelPrefix,
+        explicitLevel: true,
+        groupIdentifier: '',
+        sessionCode,
+        core,
+      };
+    }
+    return {
+      raw,
+      normalized,
+      level: levelPrefix,
+      explicitLevel: true,
+      groupIdentifier: restNorm,
+      sessionCode,
+      core,
+    };
+  }
+
+  // Dynamic known level prefixes (sorted longest first), plus standard CEFR codes.
+  const dynamicLevels = [...new Set([...knownLevels.map((l) => normalizeGroupName(l)).filter(Boolean)])]
+    .sort((a, b) => b.length - a.length);
+  for (const lvl of dynamicLevels) {
+    if (core === lvl) {
+      return {
+        raw,
+        normalized,
+        level: lvl,
+        explicitLevel: true,
+        groupIdentifier: '',
+        sessionCode,
+        core,
+      };
+    }
+    if (
+      core.startsWith(`${lvl} `) ||
+      (core.startsWith(lvl) && lvl.length >= 2 && !/^\d/.test(core.slice(lvl.length)))
+    ) {
+      const rest = core.slice(lvl.length).trim();
+      if (rest) {
+        return {
+          raw,
+          normalized,
+          level: lvl,
+          explicitLevel: true,
+          groupIdentifier: rest,
+          sessionCode,
+          core,
+        };
+      }
+    }
+  }
+
+  // Standard pattern `<CEFR level><optional separator><group identifier>` (e.g. A1A, A1 A, B2G, A2 3, B1|).
+  const cefrMatch = /^([ABC][12])(?:\s+(.*)|([A-Z|].*))$/.exec(core);
+  if (cefrMatch) {
+    const lvl = cefrMatch[1];
+    const rest = (cefrMatch[2] ?? cefrMatch[3] ?? '').trim();
+    return {
+      raw,
+      normalized,
+      level: lvl,
+      explicitLevel: true,
+      groupIdentifier: rest,
+      sessionCode,
+      core,
+    };
+  }
+
+  // Exact bare CEFR level without any group identifier (`A1`, `B2`).
+  if (/^[ABC][12]$/.test(core)) {
+    return {
+      raw,
+      normalized,
+      level: core,
+      explicitLevel: true,
+      groupIdentifier: '',
+      sessionCode,
+      core,
+    };
+  }
+
+  // Fallback: unprefixed group identifier (e.g. 'F', '3', 'G1').
+  return {
+    raw,
+    normalized,
+    level: (fallbackLevel || '').trim().toUpperCase(),
+    explicitLevel: false,
+    groupIdentifier: core,
+    sessionCode,
+    core,
+  };
+}
+
 /**
  * Folds visually-confusable characters for COMPARISON ONLY. Students often
  * type `I` for the digit `1` in level codes (`BIY` for `B1Y`, `AIE` for
@@ -1519,8 +1779,8 @@ function foldConfusables(value: string): string {
  * Passes, in order of confidence:
  *   1. Exact string match
  *   2. Normalized match (case/accent/GROUPE-prefix/separator normalization)
- *   2.5 Session-label stripped match (`A1G`, `A1 G`, `A1G - SEP 26` resolve
- *      against a planning group like `A1G-SEPT26`; unique hit only)
+ *   2.5 Session-label stripped match (`A1G`, `A1 G`, `A1G - SEP 26`, `A1A/DEC26`
+ *      resolve against planning groups; unique hit only)
  *   3. Subject-prefix-stripped match — a planning group like "Allemand
  *      2BCPGE" is checked by dropping the first word so "2BCPGE" can match.
  *      Only a real word prefix (≥3 letters) is stripped, never a level code.
@@ -1548,9 +1808,9 @@ export function matchSubmittedGroup(
   if (hits.length > 1) return { state: 'ambiguous', candidates: hits };
 
   // Pass 2.5 – session-label stripped: students write `A1G`, `A1 G`,
-  // `A1G - SEP 26` for a planning group like `A1G-SEPT26`. Compare cores
-  // with session labels removed, then space-insensitively. Unique hit
-  // resolves; several plausible cores stay ambiguous (never guessed).
+  // `A1G - SEP 26`, `A1A/DEC26` for planning groups. Compare cores with
+  // session labels removed, then space-insensitively. Unique hit resolves;
+  // several plausible cores stay ambiguous (never guessed).
   const coreSubmitted = stripSessionLabel(normSubmitted);
   if (coreSubmitted) {
     const coreHits = pool.filter((g) => stripSessionLabel(normalizeGroupName(g)) === coreSubmitted);
@@ -1591,6 +1851,15 @@ export function matchSubmittedGroup(
     });
     if (foldHits.length === 1) return { state: 'normalized', candidates: foldHits };
     if (foldHits.length > 1) return { state: 'ambiguous', candidates: foldHits };
+
+    const flatFoldSubmitted = foldSubmitted.replace(/\s+/g, '');
+    const flatFoldHits = pool.filter((g) => {
+      const norm = normalizeGroupName(g);
+      const core = stripSessionLabel(norm) || norm;
+      return foldConfusables(core).replace(/\s+/g, '') === flatFoldSubmitted;
+    });
+    if (flatFoldHits.length === 1) return { state: 'normalized', candidates: flatFoldHits };
+    if (flatFoldHits.length > 1) return { state: 'ambiguous', candidates: flatFoldHits };
   }
 
   return { state: 'unmatched', candidates: [] };
@@ -1599,12 +1868,9 @@ export function matchSubmittedGroup(
 /**
  * Level-aware group matching. First tries direct matching of the submitted
  * text against planning groups. When that yields no match and the input is
- * a bare letter or short identifier (e.g. `F`, `f`, `I`, `B1I`, `B1|`),
- * uses the student's known level as matching context:
- *
- *   - `A2` + `F`   → try `A2F`, `A2-F`, `A2 F` against planning groups
- *   - `B1` + `I`   → try `B1I`, `B1-I`, `B1 I` against planning groups
- *   - `B1` + `B1|` → treat `|` as possible letter (`B1I`), try with suffix stripping
+ * a bare letter or short identifier (e.g. `F`, `f`, `I`, `B1I`, `B1|`), or
+ * carries an explicit level prefix (`A1A/DEC26`) against unprefixed groups
+ * (`A`), uses the student's known level as matching context.
  *
  * Returns ambiguous when multiple real groups remain plausible — never
  * guesses. Never invents groups. Level may be undefined/missing: then only
@@ -1629,6 +1895,10 @@ export function matchSubmittedGroupWithLevel(
   const inputNorm = normalizeGroupName(raw);
   if (!levelNorm || !inputNorm) return direct;
 
+  // Level-only input (`A1`, `A1.1`) must never auto-select a group.
+  const parsed = parseGroupCode(raw, level);
+  if (parsed.explicitLevel && !parsed.groupIdentifier) return direct;
+
   // Determine if input is a bare letter or short identifier (1-2 chars)
   // that likely omits the level prefix.
   const isBareLetter = /^[A-ZÀ-ÖØ-Ýà-öø-ÿ]$/.test(inputNorm);
@@ -1640,16 +1910,30 @@ export function matchSubmittedGroupWithLevel(
   // Build candidate level-prefixed forms. An input that is already the level
   // code (e.g. `A2` with level `A2`) must not be prefixed onto itself.
   if ((isBareLetter || isShortId) && inputNorm !== levelNorm) {
-    // Plain concatenation: A2 + F → A2F
     levelVariants.push(`${levelNorm}${inputNorm}`);
-    // With hyphen: A2 + F → A2-F
     levelVariants.push(`${levelNorm}-${inputNorm}`);
-    // With space: A2 + F → A2 F
     levelVariants.push(`${levelNorm} ${inputNorm}`);
   }
 
+  // Also try base level prefix when sublevel is given (e.g. A1.1 + A → A1A).
+  const baseLevelToken = levelNorm.split(' ')[0];
+  if (baseLevelToken && baseLevelToken !== levelNorm && (isBareLetter || isShortId) && inputNorm !== baseLevelToken) {
+    levelVariants.push(`${baseLevelToken}${inputNorm}`);
+    levelVariants.push(`${baseLevelToken}-${inputNorm}`);
+    levelVariants.push(`${baseLevelToken} ${inputNorm}`);
+  }
+
+  // Handle prefixed input like `A1A/DEC26` or `A1 - A` when Planning stores
+  // bare group identifiers (`A`, `3`) at that level.
+  if (
+    parsed.explicitLevel &&
+    parsed.groupIdentifier &&
+    levelsCompatible(parsed.level, level)
+  ) {
+    levelVariants.push(parsed.groupIdentifier);
+  }
+
   // Pipe interpretation: `B1|` → `B1I`/`B1L`; `|` with level → `B1I`/`B1L`.
-  // Both the already-prefixed and the bare forms are tried.
   if (hasPipe) {
     for (const replacement of ['I', 'L']) {
       const pipeNorm = normalizeGroupName(raw.replace(/\|/g, replacement));
@@ -1673,7 +1957,6 @@ export function matchSubmittedGroupWithLevel(
     }
   }
 
-  // Deduplicate hits.
   const uniqueHits = [...new Set(allHits)];
   if (uniqueHits.length === 1) {
     return { state: 'normalized', candidates: uniqueHits };
@@ -1683,4 +1966,152 @@ export function matchSubmittedGroupWithLevel(
   }
 
   return direct;
+}
+
+export interface PlanningGroupMatchResult extends GroupMatch {
+  parsed: ParsedGroupCode;
+  source: 'correction' | 'direct' | 'structured' | 'none';
+}
+
+/**
+ * Authoritative Planning-aware group resolver used identically across request
+ * import/display, single treatment, bulk treatment, and AI group-match pre-check.
+ *
+ * Steps:
+ *   1. Honors explicit admin `groupCorrection` if it maps to a real Planning group.
+ *   2. Parses `(level, groupIdentifier, sessionCode)` dynamically without hardcoding.
+ *   3. Validates explicit `sessionCode` against the request's session (when known).
+ *   4. Validates explicit `level` against the request's level & narrows Planning
+ *      groups to compatible slots in that session.
+ *   5. Matches canonical Planning groups (combined like `A1A`, `A1-A`, `A1A-DEC26`,
+ *      or short identifier like `A` under a matching-level slot).
+ *   6. Keeps missing/unknown/cross-level/cross-session/ambiguous inputs unresolved
+ *      so they go to manual review instead of being misassigned.
+ */
+export function resolveGroupAgainstPlanning(
+  params: {
+    submittedGroup?: string;
+    regularGroupId?: string;
+    level?: string;
+    groupCorrection?: { correctedGroup?: string; resolvedGroup?: string };
+  },
+  scopedTimetable: Array<{ groupName: string; level?: string; date?: string }>,
+  session?: { id?: string; shortCode?: string; name?: string }
+): PlanningGroupMatchResult {
+  const slots = (scopedTimetable || []).filter((s) => Boolean(s.groupName));
+  const allGroups = distinctGroups(slots as TimetableSlot[]);
+  const knownLevels = [...new Set(slots.map((s) => (s.level || '').trim()).filter(Boolean))];
+  const raw = (params.submittedGroup || params.regularGroupId || '').trim();
+  const parsed = parseGroupCode(raw, params.level, knownLevels);
+
+  // 1. Persisted admin correction takes precedence if it names a real Planning group.
+  const correctedResolved = (params.groupCorrection?.resolvedGroup || '').trim();
+  if (correctedResolved) {
+    const exactCorr = allGroups.find((g) => g.toLowerCase() === correctedResolved.toLowerCase());
+    if (exactCorr) {
+      return {
+        state: 'exact',
+        candidates: [exactCorr],
+        parsed: parseGroupCode(exactCorr, params.level, knownLevels),
+        source: 'correction',
+      };
+    }
+  }
+
+  if (!raw) {
+    return { state: 'missing', candidates: [], parsed, source: 'none' };
+  }
+
+  // Reject level-only strings (`A1`, `A1.1`, `B2`) before matching.
+  if (parsed.explicitLevel && !parsed.groupIdentifier) {
+    return { state: 'unmatched', candidates: [], parsed, source: 'none' };
+  }
+
+  // Check session compatibility if student wrote an explicit session code (e.g. DEC26).
+  if (parsed.sessionCode && session && !sessionCodeMatches(parsed.sessionCode, session)) {
+    return { state: 'unmatched', candidates: [], parsed, source: 'none' };
+  }
+
+  // Check level compatibility: if the group text itself states a different base/sub level
+  // than the student's request level, flag as unmatched for manual review.
+  if (parsed.explicitLevel && params.level && !levelsCompatible(parsed.level, params.level)) {
+    return { state: 'unmatched', candidates: [], parsed, source: 'none' };
+  }
+
+  const effectiveLevel = (params.level || parsed.level || '').trim();
+  const levelSlots = effectiveLevel
+    ? slots.filter((s) => !s.level || levelsCompatible(s.level, effectiveLevel))
+    : slots;
+  const eligibleGroups = distinctGroups(levelSlots as TimetableSlot[]);
+
+  const filterSessionCompatible = (candidates: string[]) =>
+    candidates.filter((cand) => {
+      if (!parsed.sessionCode) return true;
+      const candParsed = parseGroupCode(cand, effectiveLevel, knownLevels);
+      if (!candParsed.sessionCode) return true;
+      return sessionCodeMatches(parsed.sessionCode, { sessionCode: candParsed.sessionCode });
+    });
+
+  // Match within level-filtered Planning groups first, then fallback to full pool
+  // only when the slot timetable didn't specify a conflicting level.
+  const candidatePool = eligibleGroups.length > 0 ? eligibleGroups : allGroups;
+  const matched = matchSubmittedGroupWithLevel(raw, effectiveLevel || undefined, candidatePool);
+
+  if (matched.state === 'exact' || matched.state === 'normalized') {
+    const valid = filterSessionCompatible(matched.candidates);
+    if (valid.length === 1) {
+      return {
+        state: matched.state,
+        candidates: valid,
+        parsed,
+        source: parsed.sessionCode || parsed.explicitLevel ? 'structured' : 'direct',
+      };
+    }
+    if (valid.length === 0) {
+      return { state: 'unmatched', candidates: [], parsed, source: 'none' };
+    }
+  }
+
+  if (matched.state === 'ambiguous') {
+    const valid = filterSessionCompatible(matched.candidates);
+    if (valid.length === 1) {
+      return { state: 'normalized', candidates: valid, parsed, source: 'structured' };
+    }
+    if (valid.length > 1) {
+      return { state: 'ambiguous', candidates: valid, parsed, source: 'structured' };
+    }
+    return { state: 'unmatched', candidates: [], parsed, source: 'none' };
+  }
+
+  // Structured fallback: compare extracted (level + groupIdentifier) against parsed
+  // Planning groups in the level-compatible pool.
+  if (parsed.groupIdentifier) {
+    const targetIdNorm = normalizeGroupName(parsed.groupIdentifier).replace(/\s+/g, '');
+    const structHits = candidatePool.filter((cand) => {
+      const cp = parseGroupCode(cand, effectiveLevel, knownLevels);
+      if (parsed.sessionCode && cp.sessionCode && !sessionCodeMatches(parsed.sessionCode, { sessionCode: cp.sessionCode })) {
+        return false;
+      }
+      if (cp.explicitLevel && effectiveLevel && !levelsCompatible(cp.level, effectiveLevel)) {
+        return false;
+      }
+      const candIdNorm = normalizeGroupName(cp.groupIdentifier || cp.core).replace(/\s+/g, '');
+      if (candIdNorm && candIdNorm === targetIdNorm) return true;
+      if (parsed.raw.includes('|')) {
+        for (const rep of ['I', 'L']) {
+          const repId = normalizeGroupName(parsed.groupIdentifier.replace(/\|/g, rep)).replace(/\s+/g, '');
+          if (candIdNorm && candIdNorm === repId) return true;
+        }
+      }
+      return false;
+    });
+    if (structHits.length === 1) {
+      return { state: 'normalized', candidates: structHits, parsed, source: 'structured' };
+    }
+    if (structHits.length > 1) {
+      return { state: 'ambiguous', candidates: structHits, parsed, source: 'structured' };
+    }
+  }
+
+  return { state: 'unmatched', candidates: [], parsed, source: 'none' };
 }

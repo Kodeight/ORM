@@ -112,6 +112,35 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     render(React.createElement(BulkTreatmentModal, { requests: [req()], onClose: () => {}, onComplete: () => {} }));
   });
 
+  check('RequestsView resolves compact group A1A/DEC26 in rendered output', () => {
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        activeSession: { id: 'sess-dec', name: 'Décembre 2026', shortCode: 'DEC26', startDate: '2026-12-01', endDate: '2026-12-31', status: 'ACTIVE' as any, totalStudents: 0, totalRequests: 0 },
+        timetable: [
+          {
+            id: 'tt-r-1',
+            schoolSessionId: 'sess-dec',
+            groupId: 'g1',
+            groupName: 'A1A-DEC26',
+            level: 'A1.1',
+            teacherId: 't1',
+            teacherName: 'T',
+            dayOfWeek: 1,
+            dayName: 'Lundi',
+            startTime: '18:00',
+            endTime: '20:00',
+            category: 'Lesson',
+          } as any,
+        ],
+        requests: [req({ schoolSessionId: 'sess-dec', level: 'A1.1', regularGroupId: 'A1A/DEC26', submittedGroup: 'A1A/DEC26' })],
+      })
+    );
+    if (!html.includes('A1A/DEC26') || !html.includes('Vérifié')) {
+      throw new Error('compact group A1A/DEC26 should render as verified against Planning');
+    }
+  });
+
   // Missed-lesson cell de-duplication: the date has its own line, so a
   // title repeating it is trimmed — distinct lesson info always survives.
   const lessonCases: Array<[string, string, string, string]> = [

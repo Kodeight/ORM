@@ -7,22 +7,84 @@ import { getAuthHeaders } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import type { RankedCandidate } from '../server/treatmentRoutes.ts';
 
-async function postTreatment<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`/api/treatment${path}`, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    credentials: 'include',
-    body: JSON.stringify(body),
-  });
+const RETRYABLE_HTTP = new Set([429, 502, 503, 504]);
+
+function makeClientError(
+  code: string,
+  serverMessage: string,
+  opts?: { status?: number; retryable?: boolean }
+): Error {
+  const err = new Error(code);
+  (err as any).code = code;
+  (err as any).serverMessage = serverMessage;
+  if (typeof opts?.status === 'number') (err as any).status = opts.status;
+  (err as any).retryable = Boolean(opts?.retryable);
+  return err;
+}
+
+async function postTreatment<T>(
+  path: string,
+  body: unknown,
+  timeoutMs = 25000
+): Promise<T> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let res: Response;
+  try {
+    res = await fetch(`/api/treatment${path}`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(body),
+      signal: controller?.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw makeClientError(
+        'REQUEST_TIMEOUT',
+        'Le serveur met trop de temps à répondre. Réessayez.',
+        { retryable: true }
+      );
+    }
+    // Translates WebKit "Load failed", Chromium "Failed to fetch", etc. into an actionable French message.
+    throw makeClientError(
+      'NETWORK_ERROR',
+      'Connexion au serveur impossible. Vérifiez votre réseau et réessayez.',
+      { retryable: true }
+    );
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+
   const json = await res.json().catch(() => null);
-  if (res.status === 401) throw new Error('UNAUTHORIZED');
+  if (res.status === 401) throw makeClientError('UNAUTHORIZED', 'Session expirée. Reconnectez-vous.', { status: 401 });
   if (!res.ok || !json) {
-    const err = new Error((json?.error as string) || 'TREATMENT_REQUEST_FAILED');
-    (err as any).serverMessage = json?.message;
-    (err as any).code = json?.error;
-    throw err;
+    const code = (json?.error as string) || 'TREATMENT_REQUEST_FAILED';
+    const message =
+      (typeof json?.message === 'string' && json.message) ||
+      (RETRYABLE_HTTP.has(res.status)
+        ? 'Le serveur est momentanément indisponible. Réessayez.'
+        : 'Erreur lors du traitement de la requête.');
+    throw makeClientError(code, message, {
+      status: res.status,
+      retryable: RETRYABLE_HTTP.has(res.status),
+    });
   }
   return json as T;
+}
+
+async function withReadRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      if (!err?.retryable || attempt >= maxRetries) throw err;
+      const delay = 350 + attempt * 450;
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 
 export interface ResolvedMissedLessonDTO {
@@ -131,9 +193,71 @@ export interface BulkStatusResponse {
   slots: MakeUpSlot[];
 }
 
+export interface BulkRecommendItem {
+  requestId: string;
+  ok: boolean;
+  data?: RecommendResponse;
+  error?: string;
+  message?: string;
+}
+
+export interface BulkRecommendResponse {
+  success: boolean;
+  items: BulkRecommendItem[];
+}
+
 export class TreatmentClient {
   static recommend(requestId: string): Promise<RecommendResponse> {
-    return postTreatment<RecommendResponse>('/recommend', { requestId });
+    return withReadRetry(() => postTreatment<RecommendResponse>('/recommend', { requestId }, 25000));
+  }
+
+  /**
+   * Batched recommendation analysis in chunks of 25 to avoid N-request
+   * database stampedes and mobile browser socket starvation. Falls back cleanly
+   * to bounded concurrency 2 on HTTP 404.
+   */
+  static async recommendBulk(requestIds: string[]): Promise<BulkRecommendItem[]> {
+    const unique = [...new Set(requestIds.filter(Boolean))];
+    if (unique.length === 0) return [];
+    const results: BulkRecommendItem[] = [];
+    const CHUNK = 25;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      try {
+        const res = await withReadRetry(() =>
+          postTreatment<BulkRecommendResponse>('/recommend-bulk', { requestIds: chunk }, 45000)
+        );
+        if (Array.isArray(res.items)) {
+          results.push(...res.items);
+          continue;
+        }
+      } catch (err: any) {
+        if (err?.status !== 404) throw err;
+      }
+      // Graceful fallback if /recommend-bulk is unavailable (404): bounded concurrency 2
+      let next = 0;
+      const chunkOut: BulkRecommendItem[] = new Array(chunk.length);
+      const workers = new Array(Math.min(2, chunk.length)).fill(null).map(async () => {
+        while (next < chunk.length) {
+          const idx = next++;
+          const id = chunk[idx];
+          try {
+            const data = await TreatmentClient.recommend(id);
+            chunkOut[idx] = { requestId: id, ok: true, data };
+          } catch (e: any) {
+            chunkOut[idx] = {
+              requestId: id,
+              ok: false,
+              error: e?.code || 'TREATMENT_RECOMMEND_FAILED',
+              message: e?.serverMessage || e?.message || 'Analyse impossible.',
+            };
+          }
+        }
+      });
+      await Promise.all(workers);
+      results.push(...chunkOut);
+    }
+    return results;
   }
 
   static confirm(
@@ -143,11 +267,11 @@ export class TreatmentClient {
     scheduledDate?: string,
     lessonId?: string
   ): Promise<ConfirmResponse> {
-    return postTreatment<ConfirmResponse>('/confirm', { requestId, decision, slotId, scheduledDate, lessonId });
+    return postTreatment<ConfirmResponse>('/confirm', { requestId, decision, slotId, scheduledDate, lessonId }, 30000);
   }
 
   static bulk(items: BulkItem[]): Promise<BulkResponse> {
-    return postTreatment<BulkResponse>('/bulk', { items });
+    return postTreatment<BulkResponse>('/bulk', { items }, 45000);
   }
 
   static setStatus(
@@ -155,7 +279,7 @@ export class TreatmentClient {
     status: 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED',
     date?: string
   ): Promise<{ success: boolean; duplicate: boolean; request: MakeUpRequest; slots: MakeUpSlot[] }> {
-    return postTreatment('/status', { requestId, status, date });
+    return postTreatment('/status', { requestId, status, date }, 30000);
   }
 
   /**
@@ -167,6 +291,6 @@ export class TreatmentClient {
     status: 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED',
     date?: string
   ): Promise<BulkStatusResponse> {
-    return postTreatment<BulkStatusResponse>('/bulk-status', { requestIds, status, date });
+    return postTreatment<BulkStatusResponse>('/bulk-status', { requestIds, status, date }, 45000);
   }
 }

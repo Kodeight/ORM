@@ -21,13 +21,13 @@
  */
 
 import express from 'express';
-import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import {
   DEFAULT_SCHEDULING_CONFIG,
   evaluateCandidateSlots,
 } from '../services/schedulingEngine.ts';
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, levelsCompatible, matchSubmittedGroup } from '../services/planningManage.ts';
+import { distinctGroups, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
@@ -943,15 +943,235 @@ export function computeStatusTransition(
   return { updated, nextSlots: release(keepAssignment ? undefined : target.confirmedSlotId) };
 }
 
+export type ComputeRecommendationOutcome =
+  | { ok: true; payload: Record<string, any> }
+  | { ok: false; status: number; error: string; message: string };
+
+/**
+ * Pure per-request recommendation computation over a preloaded AppDataPayload
+ * snapshot. Used by both POST /recommend (single) and POST /recommend-bulk
+ * (batched read, isolated per-item evaluation).
+ */
+export function computeRecommendationForRequest(
+  data: AppDataPayload,
+  requestId: string,
+  opts?: { eligibleOnly?: boolean }
+): ComputeRecommendationOutcome {
+  const target = data.requests.find((r) => r.id === requestId);
+  if (!target) {
+    return { ok: false, status: 404, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' };
+  }
+  const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
+  if (!session) {
+    return { ok: false, status: 422, error: 'SESSION_MISMATCH', message: 'School session of the request not found.' };
+  }
+
+  // Already-treated requests return their persisted outcome (idempotent
+  // review): never recompute a "new" recommendation over a decision.
+  if (target.confirmedSlotId || target.status === 'CANCELLED' || target.status === 'CONFIRMED' || target.status === 'COMPLETED') {
+    const slot = data.slots.find((s) => s.id === target.confirmedSlotId);
+    return {
+      ok: true,
+      payload: {
+        success: true,
+        alreadyTreated: true,
+        request: target,
+        session: { id: session.id, name: session.name, shortCode: session.shortCode },
+        candidates: [],
+        preferredDate: parseStudentPreferredDate(target),
+        outcome: slot
+          ? { slotId: slot.id, date: slot.date, startTime: slot.startTime, teacherName: slot.teacherName }
+          : { rejected: target.status === 'CANCELLED' },
+      },
+    };
+  }
+
+  // Group interpretation: deterministic only at load time (no AI call —
+  // AI must never be required for the treatment screen to load, and no
+  // token is spent without an explicit click). Honors persisted admin
+  // correction, level compatibility, session compatibility, and dynamic
+  // Planning identifiers. Original text is always preserved verbatim.
+  const scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
+  const allSessionGroups = distinctGroups(scopedTimetable);
+  const det = resolveGroupAgainstPlanning(target, scopedTimetable, session);
+  const groupMatch: { state: string; candidates: string[]; aiExplanation?: string } = {
+    state: det.state,
+    candidates: det.candidates,
+  };
+
+  // Student scheduling constraints from free text: exact preferred date
+  // plus an "after date" lower bound ("préférablement après le …").
+  const preferredAfter = parseStudentPreferredAfter(target);
+
+  // Token efficiency: treatment NEVER triggers AI by itself (no analysis
+  // on open, no group suggestion, nothing on cron — cron never touches
+  // this route). A cached fresh analysis is reused; otherwise the client
+  // offers explicit Analyze / Suggest actions that call the dedicated
+  // AI endpoints.
+  const cachedFresh =
+    target.aiAnalysis?.status === 'AVAILABLE' &&
+    target.aiAnalysis.sourceHash === computeRequestSourceHash(target);
+  const aiAnalysis: RequestAIAnalysis | undefined = cachedFresh ? target.aiAnalysis : undefined;
+  const aiUnavailable: string | undefined = cachedFresh ? undefined : 'AI_NOT_REQUESTED';
+
+  // Resolved groups for Planning lookups: deterministic or admin-corrected
+  // candidates; empty when nothing matched (search stays level-wide).
+  const resolvedGroups = groupMatch.candidates || [];
+
+  // Locate the actual missed lesson + regular schedule in the real Planning.
+  const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups);
+  const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
+
+  // Lesson identity FIRST (correctness before availability).
+  const missedIdentity = missedIdentityForRequest(missedLesson, target);
+  const missedLabel = (
+    (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || 'leçon manquée'
+  ).trim();
+  const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
+  const missedAnchor =
+    (missedLesson.found && missedLesson.date) ||
+    (/^\d{4}-\d{2}-\d{2}$/.test(target.missedDate || '') ? target.missedDate : null) ||
+    null;
+
+  // Authoritative engine evaluation + preference-priority ranking from the same snapshot.
+  const conflictTimetable = scopeTimetableForConflict(data.timetable, target.schoolSessionId, resolvedGroups);
+  const recs = evaluateCandidateSlots(
+    target,
+    data.slots,
+    conflictTimetable,
+    data.requests.filter((r) => r.id !== target.id && (r.status === 'CONFIRMED' || r.status === 'APPROVED')),
+    data.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
+  );
+  const preferredDate = parseStudentPreferredDate(target);
+  const lessonFiltered = applyLessonIdentityFilter(
+    recs.map((r) => ({
+      slot: r.slot,
+      score: r.score,
+      isEligible: r.isEligible,
+      explanation: r.explanation,
+      rejectionReasons: r.rejectionReasons,
+    })),
+    missedIdentity,
+    missedLabel,
+    false
+  );
+  const ranked = rankCandidatesWithPreference(lessonFiltered, preferredDate, preferredAfter);
+  const allCandidates = orderByProximityToMissed(ranked, missedAnchor, missedTeacher || null);
+
+  // Planning-derived makeup pool: real same-level lessons from the
+  // authoritative timetable. Present whenever dedicated slots yield
+  // nothing — and alongside them otherwise.
+  const planningAvailable = scopedTimetable.length > 0;
+  const allPlanningCandidates = buildPlanningCandidates(scopedTimetable, {
+    sessionId: session.id,
+    level: target.level,
+    sessionStart: session.startDate,
+    sessionEnd: session.endDate,
+    today: getTodayInAlgiers(),
+    resolvedGroups,
+    preferredDate,
+    preferredAfter,
+    missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
+    missedDate: missedLesson.found ? missedLesson.date : undefined,
+    missedTeacher: missedTeacher || undefined,
+    missedIdentity,
+    missedLabel,
+  });
+
+  // Honest zero-result explanation: aggregate the real blocking
+  // constraints instead of a generic warning.
+  let noSessionExplanation: string[] = [];
+  const anySlotEligible = allCandidates.some((c) => c.eligible);
+  const anyPlanningEligible = allPlanningCandidates.some((c) => c.eligible);
+  if (!anySlotEligible && !anyPlanningEligible) {
+    const counts = new Map<string, number>();
+    const tally = (reasons: string[]) => {
+      for (const reason of reasons) {
+        const short = reason.split(':')[0].slice(0, 90);
+        counts.set(short, (counts.get(short) || 0) + 1);
+      }
+    };
+    for (const c of allCandidates) tally(c.rejectionReasons);
+    for (const c of allPlanningCandidates) tally(c.rejectionReasons);
+    noSessionExplanation = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([reason, n]) => `${reason} ×${n}`);
+    if (allCandidates.length === 0 && allPlanningCandidates.length === 0) {
+      noSessionExplanation = planningAvailable
+        ? ['NO_ELIGIBLE_SESSION_FOUND']
+        : ['NO_PLANNING_DATA_FOR_SESSION'];
+    } else if (!planningAvailable && allCandidates.length === 0) {
+      noSessionExplanation.push('NO_PLANNING_DATA_FOR_SESSION');
+    }
+  }
+
+  // Diagnostic trace: every filtering stage with counts.
+  const todayIso = getTodayInAlgiers();
+  const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(target.level) && baseLevel(target.level));
+  const dateOk = levelOk.filter(
+    (l) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(l.date || '') &&
+      (l.date || '') >= todayIso &&
+      (!session.startDate || (l.date || '') >= session.startDate) &&
+      (!session.endDate || (l.date || '') <= session.endDate)
+  );
+  const identityOk = missedIdentity
+    ? dateOk.filter((l) => lessonIdentity(
+        typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined,
+        l.lessonTitle || ''
+      ) === missedIdentity).length
+    : 0;
+  const diagnostics = {
+    groupCandidates: allSessionGroups.length,
+    resolvedGroups,
+    missedFound: missedLesson.found,
+    missedIdentity,
+    timetableLessons: scopedTimetable.length,
+    levelOk: levelOk.length,
+    dateOk: dateOk.length,
+    identityOk,
+    planningPool: allPlanningCandidates.length,
+    planningEligible: allPlanningCandidates.filter((c) => c.eligible).length,
+    slotPool: recs.length,
+    slotEligible: allCandidates.filter((c) => c.eligible).length,
+    preferredAfter,
+  };
+
+  const candidates = opts?.eligibleOnly ? allCandidates.filter((c) => c.eligible) : allCandidates;
+  const planningCandidates = opts?.eligibleOnly ? allPlanningCandidates.filter((c) => c.eligible) : allPlanningCandidates;
+
+  return {
+    ok: true,
+    payload: {
+      success: true,
+      alreadyTreated: false,
+      request: target,
+      session: { id: session.id, name: session.name, shortCode: session.shortCode },
+      submittedGroupOriginal: target.regularGroupId,
+      groupMatch,
+      missedLesson,
+      missedIdentity,
+      regularSchedule,
+      preferredDate,
+      preferredAfter,
+      aiAnalysis,
+      aiUnavailable,
+      candidates,
+      planningCandidates,
+      planningAvailable,
+      noSessionExplanation,
+      diagnostics,
+    },
+  };
+}
+
 export function createTreatmentRouter(requireAuth: express.RequestHandler): express.Router {
   const router = express.Router();
 
   /**
    * POST /api/treatment/recommend { requestId }
-   * Full treatment analysis for ONE request: original submission, group
-   * interpretation (deterministic first, Gemini fallback advisory), engine
-   * candidates ranked with student-preference priority, Gemini request
-   * interpretation best-effort (never fabricated on failure).
+   * Full treatment analysis for ONE request using a single datastore read.
    */
   router.post('/recommend', requireAuth, treatmentLimit(), async (req, res) => {
     const { requestId } = req.body || {};
@@ -961,216 +1181,11 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     try {
       const opId = `trr-${Date.now().toString(36)}`;
       const data = await getAppDataAsync(opId);
-      const target = data.requests.find((r) => r.id === requestId);
-      if (!target) {
-        return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
+      const outcome = computeRecommendationForRequest(data, requestId);
+      if (!outcome.ok) {
+        return res.status(outcome.status).json({ error: outcome.error, message: outcome.message });
       }
-      const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
-      if (!session) {
-        return res.status(422).json({ error: 'SESSION_MISMATCH', message: 'School session of the request not found.' });
-      }
-
-      // Already-treated requests return their persisted outcome (idempotent
-      // review): never recompute a "new" recommendation over a decision.
-      if (target.confirmedSlotId || target.status === 'CANCELLED' || target.status === 'CONFIRMED' || target.status === 'COMPLETED') {
-        const slot = data.slots.find((s) => s.id === target.confirmedSlotId);
-        return res.json({
-          success: true,
-          alreadyTreated: true,
-          request: target,
-          session: { id: session.id, name: session.name, shortCode: session.shortCode },
-          candidates: [],
-          preferredDate: parseStudentPreferredDate(target),
-          outcome: slot
-            ? { slotId: slot.id, date: slot.date, startTime: slot.startTime, teacherName: slot.teacherName }
-            : { rejected: target.status === 'CANCELLED' },
-        });
-      }
-
-      // Group interpretation: deterministic only at load time (no AI call —
-      // AI must never be required for the treatment screen to load, and no
-      // token is spent without an explicit click). Ambiguous groups offer an
-      // explicit suggestion button in the UI. Original text always preserved
-      // verbatim.
-      const scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
-      const groupCandidates = distinctGroups(scopedTimetable).slice(0, 80);
-      const det = matchSubmittedGroup(target.regularGroupId || '', groupCandidates);
-      const groupMatch: { state: string; candidates: string[]; aiExplanation?: string } = {
-        state: det.state,
-        candidates: det.candidates,
-      };
-
-      // Student scheduling constraints from free text: exact preferred date
-      // plus an "after date" lower bound ("préférablement après le …").
-      const preferredAfter = parseStudentPreferredAfter(target);
-
-      // Token efficiency: treatment NEVER triggers AI by itself (no analysis
-      // on open, no group suggestion, nothing on cron — cron never touches
-      // this route). A cached fresh analysis is reused; otherwise the client
-      // offers explicit Analyze / Suggest actions that call the dedicated
-      // AI endpoints.
-      const cachedFresh =
-        target.aiAnalysis?.status === 'AVAILABLE' &&
-        target.aiAnalysis.sourceHash === computeRequestSourceHash(target);
-      const aiAnalysis: RequestAIAnalysis | undefined = cachedFresh ? target.aiAnalysis : undefined;
-      const aiUnavailable: string | undefined = cachedFresh ? undefined : 'AI_NOT_REQUESTED';
-
-      // Resolved groups for Planning lookups: deterministic or AI-suggested
-      // candidates; empty when nothing matched (search stays level-wide).
-      const resolvedGroups = groupMatch.candidates || [];
-
-      // Step 3 — locate the actual missed lesson + regular schedule in the
-      // real Planning. Both are advisory: unknown values are explained and
-      // the alternative search continues regardless. Uses `target` (the
-      // record loaded above) — `current` is only defined after the reload
-      // below; referencing it here threw a TDZ ReferenceError (HTTP 500).
-      const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups);
-      const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
-
-      // Lesson identity FIRST (correctness before availability).
-      const missedIdentity = missedIdentityForRequest(missedLesson, target);
-      const missedLabel = (
-        (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || 'leçon manquée'
-      ).trim();
-      const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
-      const missedAnchor =
-        (missedLesson.found && missedLesson.date) ||
-        (/^\d{4}-\d{2}-\d{2}$/.test(target.missedDate || '') ? target.missedDate : null) ||
-        null;
-
-      // Authoritative engine evaluation + preference-priority ranking.
-      // Conflict detection is scoped to the student's own resolved group:
-      // a same-level make-up must not be rejected because an unrelated
-      // group has class at that time.
-      const fresh = await getAppDataAsync(`${opId}:slots`);
-      const current = fresh.requests.find((r) => r.id === target.id) || target;
-      const conflictTimetable = scopeTimetableForConflict(fresh.timetable, target.schoolSessionId, resolvedGroups);
-      const recs = evaluateCandidateSlots(
-        current,
-        fresh.slots,
-        conflictTimetable,
-        fresh.requests.filter((r) => r.id !== current.id && (r.status === 'CONFIRMED' || r.status === 'APPROVED')),
-        fresh.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
-      );
-      const preferredDate = parseStudentPreferredDate(current);
-      const lessonFiltered = applyLessonIdentityFilter(
-        recs.map((r) => ({
-          slot: r.slot,
-          score: r.score,
-          isEligible: r.isEligible,
-          explanation: r.explanation,
-          rejectionReasons: r.rejectionReasons,
-        })),
-        missedIdentity,
-        missedLabel,
-        false
-      );
-      const ranked = rankCandidatesWithPreference(lessonFiltered, preferredDate, preferredAfter);
-      const candidates = orderByProximityToMissed(ranked, missedAnchor, missedTeacher || null);
-
-      // Planning-derived makeup pool: real same-level lessons from the
-      // authoritative timetable. Present whenever dedicated slots yield
-      // nothing — and alongside them otherwise.
-      const planningTimetable = fresh.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
-      const planningAvailable = planningTimetable.length > 0;
-      const planningCandidates = buildPlanningCandidates(planningTimetable, {
-        sessionId: session.id,
-        level: current.level,
-        sessionStart: session.startDate,
-        sessionEnd: session.endDate,
-        today: getTodayInAlgiers(),
-        resolvedGroups,
-        preferredDate,
-        preferredAfter,
-        missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
-        missedDate: missedLesson.found ? missedLesson.date : undefined,
-        missedTeacher: missedTeacher || undefined,
-        missedIdentity,
-        missedLabel,
-      });
-
-      // Honest zero-result explanation: aggregate the real blocking
-      // constraints instead of a generic warning. Only reported when BOTH
-      // dedicated slots and Planning lessons yield nothing — Planning
-      // alternatives existing means the situation is recoverable.
-      let noSessionExplanation: string[] = [];
-      const anySlotEligible = candidates.some((c) => c.eligible);
-      const anyPlanningEligible = planningCandidates.some((c) => c.eligible);
-      if (!anySlotEligible && !anyPlanningEligible) {
-        const counts = new Map<string, number>();
-        const tally = (reasons: string[]) => {
-          for (const reason of reasons) {
-            const short = reason.split(':')[0].slice(0, 90);
-            counts.set(short, (counts.get(short) || 0) + 1);
-          }
-        };
-        for (const c of candidates) tally(c.rejectionReasons);
-        for (const c of planningCandidates) tally(c.rejectionReasons);
-        noSessionExplanation = [...counts.entries()]
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 3)
-          .map(([reason, n]) => `${reason} ×${n}`);
-        if (candidates.length === 0 && planningCandidates.length === 0) {
-          noSessionExplanation = planningAvailable
-            ? ['NO_ELIGIBLE_SESSION_FOUND']
-            : ['NO_PLANNING_DATA_FOR_SESSION'];
-        } else if (!planningAvailable && candidates.length === 0) {
-          noSessionExplanation.push('NO_PLANNING_DATA_FOR_SESSION');
-        }
-      }
-
-      // Diagnostic trace: every filtering stage with counts, so a level
-      // that yields nothing can be explained instead of guessed about.
-      const todayIso = getTodayInAlgiers();
-      const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(current.level) && baseLevel(current.level));
-      const dateOk = levelOk.filter(
-        (l) =>
-          /^\d{4}-\d{2}-\d{2}$/.test(l.date || '') &&
-          (l.date || '') >= todayIso &&
-          (!session.startDate || (l.date || '') >= session.startDate) &&
-          (!session.endDate || (l.date || '') <= session.endDate)
-      );
-      const identityOk = missedIdentity
-        ? dateOk.filter((l) => lessonIdentity(
-            typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined,
-            l.lessonTitle || ''
-          ) === missedIdentity).length
-        : 0;
-      const diagnostics = {
-        groupCandidates: groupCandidates.length,
-        resolvedGroups,
-        missedFound: missedLesson.found,
-        missedIdentity,
-        timetableLessons: scopedTimetable.length,
-        levelOk: levelOk.length,
-        dateOk: dateOk.length,
-        identityOk,
-        planningPool: planningCandidates.length,
-        planningEligible: planningCandidates.filter((c) => c.eligible).length,
-        slotPool: recs.length,
-        slotEligible: candidates.filter((c) => c.eligible).length,
-        preferredAfter,
-      };
-      return res.json({
-        success: true,
-        alreadyTreated: false,
-        request: current,
-        session: { id: session.id, name: session.name, shortCode: session.shortCode },
-        submittedGroupOriginal: current.regularGroupId,
-        groupMatch,
-        missedLesson,
-        missedIdentity,
-        regularSchedule,
-        preferredDate,
-        preferredAfter,
-        aiAnalysis,
-        aiUnavailable,
-        candidates,
-        planningCandidates,
-        planningAvailable,
-        noSessionExplanation,
-        diagnostics,
-      });
+      return res.json(outcome.payload);
     } catch (err: any) {
       console.error('[treatment/recommend] failed:', err?.message);
       return res.status(500).json({ error: 'TREATMENT_RECOMMEND_FAILED', message: 'Treatment analysis failed.' });
@@ -1674,6 +1689,57 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     } catch (err: any) {
       console.error('[treatment/bulk] failed:', err?.message);
       return res.status(500).json({ error: 'TREATMENT_BULK_FAILED', message: 'Bulk treatment failed.', results });
+    }
+  });
+
+  /**
+   * POST /api/treatment/recommend-bulk { requestIds: string[] }
+   * Batched analysis for BulkTreatmentModal: loads the datastore ONCE and
+   * evaluates each request independently in isolated try/catch blocks so a
+   * single bad row never causes HTTP connection stampedes or blocks siblings.
+   */
+  router.post('/recommend-bulk', requireAuth, treatmentBulkLimit(), async (req, res) => {
+    const { requestIds } = req.body || {};
+    if (!Array.isArray(requestIds) || requestIds.length === 0) {
+      return res.status(400).json({ error: 'MISSING_REQUEST_IDS', message: 'Non-empty requestIds array required.' });
+    }
+    if (requestIds.length > 100) {
+      return res.status(400).json({ error: 'BULK_TOO_LARGE', message: 'Bulk analysis is limited to 100 requests per operation.' });
+    }
+    try {
+      const opId = `trrb-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      const seen = new Set<string>();
+      const items: Array<{ requestId: string; ok: boolean; data?: Record<string, any>; error?: string; message?: string }> = [];
+      for (const rawId of requestIds) {
+        const requestId = typeof rawId === 'string' ? rawId : '';
+        if (!requestId) {
+          items.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
+          continue;
+        }
+        if (seen.has(requestId)) continue;
+        seen.add(requestId);
+        try {
+          const outcome = computeRecommendationForRequest(data, requestId, { eligibleOnly: true });
+          if (outcome.ok) {
+            items.push({ requestId, ok: true, data: outcome.payload });
+          } else {
+            items.push({ requestId, ok: false, error: outcome.error, message: outcome.message });
+          }
+        } catch (itemErr: any) {
+          console.error(`[treatment/recommend-bulk] item ${requestId} failed:`, itemErr?.message);
+          items.push({
+            requestId,
+            ok: false,
+            error: 'TREATMENT_RECOMMEND_FAILED',
+            message: 'Treatment analysis failed.',
+          });
+        }
+      }
+      return res.json({ success: true, items });
+    } catch (err: any) {
+      console.error('[treatment/recommend-bulk] failed:', err?.message);
+      return res.status(500).json({ error: 'TREATMENT_RECOMMEND_FAILED', message: 'Bulk treatment analysis failed.' });
     }
   });
 

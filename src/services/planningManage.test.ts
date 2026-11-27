@@ -26,13 +26,16 @@ import {
   matchSubmittedGroupWithLevel,
   mergePlanningLessons,
   normalizeGroupName,
+  parseGroupCode,
   partitionBulkStatusResults,
   reconcileImport,
   requestTreatmentDate,
   repairFabricatedImportFields,
   replacePlanningLessons,
+  resolveGroupAgainstPlanning,
   restoreAutoReleasedRejections,
   resolveTeachers,
+  sessionCodeMatches,
   sortRequests,
   sourceRowNumberOf,
   stripSessionLabel,
@@ -1123,6 +1126,97 @@ export function runPlanningManageTests(): PlanningManageSummary {
   check(
     'Unparseable audit timestamp yields no invented date',
     auditTimestampToISODate('not a date') === null
+  );
+
+  // --- Dynamic group parser & Planning-aware resolution -----------------------
+  const parsedA1A = parseGroupCode('A1A/DEC26', 'A1');
+  check(
+    'parseGroupCode extracts level, identifier, and session dynamically for A1A/DEC26',
+    parsedA1A.level === 'A1' && parsedA1A.groupIdentifier === 'A' && parsedA1A.sessionCode === 'DEC26' && parsedA1A.explicitLevel
+  );
+  const parsedDynamic = parseGroupCode('B1Z/DEC26', 'B1');
+  check(
+    'parseGroupCode handles arbitrary group letters beyond A-K (B1Z/DEC26)',
+    parsedDynamic.level === 'B1' && parsedDynamic.groupIdentifier === 'Z' && parsedDynamic.sessionCode === 'DEC26'
+  );
+  const parsedNum = parseGroupCode('A2-12 SEPT26', 'A2');
+  check(
+    'parseGroupCode handles multi-digit group identifiers (A2-12 SEPT26)',
+    parsedNum.level === 'A2' && parsedNum.groupIdentifier === '12' && parsedNum.sessionCode === 'SEPT26'
+  );
+  check(
+    'sessionCodeMatches compares month and year dynamically',
+    sessionCodeMatches('DEC26', { shortCode: 'DEC26' }) === true &&
+      sessionCodeMatches('december 2026', { shortCode: 'DEC26' }) === true &&
+      sessionCodeMatches('DEC26', { shortCode: 'SEPT26' }) === false
+  );
+
+  const decSession = { id: 'sess-dec', shortCode: 'DEC26', name: 'Décembre 2026' };
+  const decTimetable = [
+    { groupName: 'A1A-DEC26', level: 'A1.1', date: '2026-12-10' },
+    { groupName: 'A1B', level: 'A1.2', date: '2026-12-11' },
+    { groupName: 'C', level: 'A1.1', date: '2026-12-12' },
+    { groupName: 'B1D', level: 'B1.1', date: '2026-12-12' },
+    { groupName: 'B2-G', level: 'B2.1', date: '2026-12-13' },
+    { groupName: 'B1Z', level: 'B1.2', date: '2026-12-14' },
+    { groupName: 'A2-12', level: 'A2.1', date: '2026-12-15' },
+    { groupName: 'A2-A', level: 'A2.1', date: '2026-12-15' },
+  ];
+
+  check(
+    'A1A/DEC26 resolves to A1A-DEC26 against DEC26 planning',
+    resolveGroupAgainstPlanning({ submittedGroup: 'A1A/DEC26', level: 'A1.1' }, decTimetable, decSession).candidates[0] === 'A1A-DEC26'
+  );
+  check(
+    'A1B/DEC26 resolves to A1B against DEC26 planning',
+    resolveGroupAgainstPlanning({ submittedGroup: 'A1B/DEC26', level: 'A1.2' }, decTimetable, decSession).candidates[0] === 'A1B'
+  );
+  check(
+    'A1C/DEC26 resolves to short Planning group C at compatible level A1',
+    resolveGroupAgainstPlanning({ submittedGroup: 'A1C/DEC26', level: 'A1.1' }, decTimetable, decSession).candidates[0] === 'C'
+  );
+  check(
+    'B1D/DEC26 resolves to B1D',
+    resolveGroupAgainstPlanning({ submittedGroup: 'B1D/DEC26', level: 'B1.1' }, decTimetable, decSession).candidates[0] === 'B1D'
+  );
+  check(
+    'B2G/DEC26 resolves to B2-G',
+    resolveGroupAgainstPlanning({ submittedGroup: 'B2G/DEC26', level: 'B2.1' }, decTimetable, decSession).candidates[0] === 'B2-G'
+  );
+  check(
+    'Separator forms (A1 A, A1-A, A1 / A) resolve dynamically to A1A-DEC26',
+    ['A1 A', 'A1-A', 'A1 / A'].every(
+      (input) => resolveGroupAgainstPlanning({ submittedGroup: input, level: 'A1' }, decTimetable, decSession).candidates[0] === 'A1A-DEC26'
+    )
+  );
+  check(
+    'Dynamic group outside A-K (B1Z/DEC26) and numeric group (A2-12) resolve',
+    resolveGroupAgainstPlanning({ submittedGroup: 'B1Z/DEC26', level: 'B1' }, decTimetable, decSession).candidates[0] === 'B1Z' &&
+      resolveGroupAgainstPlanning({ submittedGroup: 'A2-12', level: 'A2' }, decTimetable, decSession).candidates[0] === 'A2-12'
+  );
+  check(
+    'Cross-session mismatch (DEC26 group in SEPT26 session) stays unmatched for manual review',
+    resolveGroupAgainstPlanning(
+      { submittedGroup: 'A1A/DEC26', level: 'A1.1' },
+      decTimetable,
+      { id: 'sess-sept', shortCode: 'SEPT26', name: 'Septembre 2026' }
+    ).state === 'unmatched'
+  );
+  check(
+    'Cross-level mismatch (A1A/DEC26 on B1 request) stays unmatched for manual review',
+    resolveGroupAgainstPlanning({ submittedGroup: 'A1A/DEC26', level: 'B1' }, decTimetable, decSession).state === 'unmatched'
+  );
+  check(
+    'Unknown group A1Q/DEC26 stays unmatched (never misassigned or invented)',
+    resolveGroupAgainstPlanning({ submittedGroup: 'A1Q/DEC26', level: 'A1' }, decTimetable, decSession).state === 'unmatched'
+  );
+  check(
+    'Persisted admin groupCorrection overrides noisy submitted text',
+    resolveGroupAgainstPlanning(
+      { submittedGroup: 'typo-xxx', level: 'A1', groupCorrection: { correctedGroup: 'A1B', resolvedGroup: 'A1B' } },
+      decTimetable,
+      decSession
+    ).candidates[0] === 'A1B'
   );
 
   return { passed, failed, logs };
