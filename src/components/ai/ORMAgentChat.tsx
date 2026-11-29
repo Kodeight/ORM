@@ -1044,13 +1044,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           onClick={onOpen}
           aria-label={t.agent.openLabel}
           title={t.agent.openLabel}
-          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-[#7F1D1D] hover:bg-[#450A0A] active:bg-[#450A0A] text-white shadow-2xl shadow-black/50 border border-white/15 items-center justify-center transition-[transform,background-color] hover:scale-105 active:scale-95 odak-ai-trigger"
+          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full overflow-hidden text-white shadow-2xl shadow-black/50 border border-white/15 items-center justify-center odak-ai-trigger"
         >
           <img
             src="/chatbot.png"
             alt=""
             aria-hidden="true"
-            className="w-9 h-9 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
+            className="relative z-10 w-9 h-9 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
           />
         </button>
       )}

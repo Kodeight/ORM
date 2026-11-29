@@ -104,17 +104,17 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               onClick={onToggleAgent}
               aria-label={t.nav.aiAssistant}
               aria-pressed={isAgentOpen}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-[transform,background-color] active:scale-95 shadow-lg ring-4 ring-[#08080A] odak-mobile-ai-btn ${
+              className={`relative overflow-hidden w-12 h-12 rounded-full flex items-center justify-center shadow-lg ring-4 ring-[#08080A] odak-mobile-ai-btn ${
                 isAgentOpen
-                  ? 'bg-white text-red-600'
-                  : 'bg-[#7F1D1D] hover:bg-[#450A0A] active:bg-[#450A0A] text-white odak-ai-trigger'
+                  ? 'bg-white text-red-600 transition-transform active:scale-95'
+                  : 'text-white odak-ai-trigger'
               }`}
             >
               <img
                 src="/chatbot.png"
                 alt=""
                 aria-hidden="true"
-                className="w-8 h-8 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
+                className="relative z-10 w-8 h-8 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
               />
             </button>
           </div>
