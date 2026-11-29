@@ -793,12 +793,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#0B0B0D] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-full bg-[#7F1D1D]/85 border border-white/15 flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 flex items-center justify-center shrink-0">
             <img
               src="/chatbot.png"
               alt=""
               aria-hidden="true"
-              className="w-6 h-6 object-contain pointer-events-none select-none"
+              className="w-8 h-8 object-contain pointer-events-none select-none"
             />
           </div>
           <div className="min-w-0">
@@ -1044,13 +1044,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           onClick={onOpen}
           aria-label={t.agent.openLabel}
           title={t.agent.openLabel}
-          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full overflow-hidden text-white shadow-2xl shadow-black/50 border border-white/15 items-center justify-center odak-ai-trigger"
+          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-16 h-16 rounded-full bg-transparent items-center justify-center transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/70"
         >
           <img
             src="/chatbot.png"
             alt=""
             aria-hidden="true"
-            className="relative z-10 w-9 h-9 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
+            className="w-14 h-14 object-contain pointer-events-none select-none drop-shadow-[0_6px_14px_rgba(0,0,0,0.45)]"
           />
         </button>
       )}

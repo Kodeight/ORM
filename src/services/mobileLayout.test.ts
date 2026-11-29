@@ -93,19 +93,16 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       more.includes("'slots'")
   );
   check(
-    'Chatbot launcher uses shared animated ORM red gradient across mobile and desktop with darker hover and reduced-motion support',
-    mobileNav.includes('odak-ai-trigger') &&
+    'Chatbot launcher is icon-only (transparent background, larger icon inside mobile navbar and bigger on desktop)',
+    mobileNav.includes('bg-transparent') &&
+      mobileNav.includes('w-11 h-11') &&
       mobileNav.includes('/chatbot.png') &&
-      agentChat.includes('odak-ai-trigger') &&
+      !mobileNav.includes('odak-ai-trigger') &&
+      agentChat.includes('bg-transparent') &&
+      agentChat.includes('w-14 h-14') &&
       agentChat.includes('/chatbot.png') &&
-      css.includes('@keyframes odak-ai-gradient-flow') &&
-      css.includes('.odak-ai-trigger') &&
-      css.includes('#E02020') &&
-      css.includes('#B91C1C') &&
-      css.includes('#991B1B') &&
-      css.includes('#7F1D1D') &&
-      css.includes('#450A0A') &&
-      css.includes('prefers-reduced-motion: reduce')
+      !agentChat.includes('odak-ai-trigger') &&
+      !css.includes('.odak-ai-trigger')
   );
   check(
     'Main content clears capsule nav with minimal padding while desktop stays intact',

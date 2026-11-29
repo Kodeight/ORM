@@ -97,24 +97,20 @@ export const MobileNav: React.FC<MobileNavProps> = ({
             );
           })}
 
-          {/* 3. Centered Prominent Circular AI Chatbot Button */}
+          {/* 3. Centered Icon-Only AI Chatbot Button (fits inside h-14 navbar) */}
           <div className="flex items-center justify-center h-full">
             <button
               type="button"
               onClick={onToggleAgent}
               aria-label={t.nav.aiAssistant}
               aria-pressed={isAgentOpen}
-              className={`relative overflow-hidden w-12 h-12 rounded-full flex items-center justify-center shadow-lg ring-4 ring-[#08080A] odak-mobile-ai-btn ${
-                isAgentOpen
-                  ? 'bg-white text-red-600 transition-transform active:scale-95'
-                  : 'text-white odak-ai-trigger'
-              }`}
+              className="w-12 h-12 rounded-full bg-transparent flex items-center justify-center transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/70"
             >
               <img
                 src="/chatbot.png"
                 alt=""
                 aria-hidden="true"
-                className="relative z-10 w-8 h-8 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
+                className="w-11 h-11 object-contain pointer-events-none select-none drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
               />
             </button>
           </div>
