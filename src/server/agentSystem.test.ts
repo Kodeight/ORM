@@ -658,14 +658,15 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         headerSrc.includes('DesktopSessionDropdown')
     );
     check(
-      'MobileNav has rounded capsule pill bar with equal 16px edges, 5 items, centered circular chatbot.png trigger, and Plus menu',
+      'MobileNav has rounded capsule pill bar, 5 items, centered circular chatbot.png trigger, and MorePage link',
       mobileNavSrc.includes('rounded-full') &&
-        mobileNavSrc.includes('bottom-4') &&
-        mobileNavSrc.includes('inset-x-4') &&
+        mobileNavSrc.includes('bottom-2.5') &&
+        mobileNavSrc.includes('inset-x-3') &&
         mobileNavSrc.includes('grid-cols-5') &&
         mobileNavSrc.includes('onToggleAgent') &&
         mobileNavSrc.includes('/chatbot.png') &&
-        mobileNavSrc.includes('role="menu"')
+        mobileNavSrc.includes('LayoutGrid') &&
+        mobileNavSrc.includes("pathForSection('more')")
     );
     check(
       'UI .tsx files contain zero forbidden tokens (Sparkles, gemini-, GEMINI_API_KEY, pink)',

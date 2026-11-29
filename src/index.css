@@ -570,6 +570,9 @@ html[data-theme="light"] .odak-modal-footer {
     .pwa-header-safe {
       padding-top: max(0.75rem, env(safe-area-inset-top));
     }
+    .odak-mobile-capsule {
+      bottom: 0.375rem;
+    }
   }
   /* Extra top breathing space only on shorter phones (e.g. iPhone SE, mini, 12/13/14,
      and iPhone 15/15 Pro at <= 410px x 880px) in standalone mode; leaves Pro Max,
@@ -947,20 +950,32 @@ html[data-theme="light"] .odak-mobile-capsule {
   border-color: rgba(24, 24, 27, 0.14);
   box-shadow: 0 12px 32px -8px rgba(24, 24, 27, 0.16);
 }
+.odak-ai-trigger {
+  background-color: #7F1D1D;
+  color: #ffffff;
+}
+.odak-ai-trigger:hover,
+.odak-ai-trigger:active,
+.odak-ai-trigger:focus-visible {
+  background-color: #450A0A;
+  color: #ffffff;
+}
 html[data-theme="light"] .odak-mobile-ai-btn {
   --tw-ring-color: #f4f4f5;
 }
-html[data-theme="light"] .odak-mobile-ai-btn.bg-red-600 {
+html[data-theme="light"] .odak-ai-trigger {
+  background-color: #7F1D1D;
+  color: #ffffff;
+}
+html[data-theme="light"] .odak-ai-trigger:hover,
+html[data-theme="light"] .odak-ai-trigger:active,
+html[data-theme="light"] .odak-ai-trigger:focus-visible {
+  background-color: #450A0A;
   color: #ffffff;
 }
 html[data-theme="light"] .odak-mobile-ai-btn.bg-white {
   background-color: #18181b;
   color: #ffffff;
-}
-html[data-theme="light"] .odak-mobile-plus-menu {
-  background-color: #ffffff;
-  border-color: rgba(24, 24, 27, 0.14);
-  color: #18181b;
 }
 html[data-theme="light"] .odak-agent-panel {
   background-color: #ffffff;

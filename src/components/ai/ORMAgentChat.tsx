@@ -793,7 +793,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#0B0B0D] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-full bg-red-600/20 border border-red-500/35 flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-full bg-[#7F1D1D]/85 border border-white/15 flex items-center justify-center shrink-0">
             <img
               src="/chatbot.png"
               alt=""
@@ -1044,7 +1044,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           onClick={onOpen}
           aria-label={t.agent.openLabel}
           title={t.agent.openLabel}
-          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white shadow-2xl shadow-red-900/40 border border-white/15 items-center justify-center transition-transform hover:scale-105 active:scale-95"
+          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-[#7F1D1D] hover:bg-[#450A0A] active:bg-[#450A0A] text-white shadow-2xl shadow-black/50 border border-white/15 items-center justify-center transition-[transform,background-color] hover:scale-105 active:scale-95 odak-ai-trigger"
         >
           <img
             src="/chatbot.png"

@@ -75,25 +75,39 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       Boolean(scrollContainMatch && !/position\s*:\s*relative/.test(scrollContainMatch[1]))
   );
 
-  // 3. Rounded capsule mobile navbar (left = right = bottom = 16px, subtle gradient, chatbot.png, Plus menu).
+  const agentChat = readRel('components/ai/ORMAgentChat.tsx');
   check(
-    'Bottom nav is a fixed rounded capsule with equal 16px edges, gradient backdrop, chatbot.png, and Plus menu',
+    'Bottom nav is a fixed rounded capsule with minimal bottom offset, gradient backdrop, chatbot.png, and MorePage link',
     mobileNav.includes('h-14') &&
       mobileNav.includes('fixed') &&
-      mobileNav.includes('bottom-4') &&
-      mobileNav.includes('inset-x-4') &&
+      mobileNav.includes('bottom-2.5') &&
+      mobileNav.includes('inset-x-3') &&
       mobileNav.includes('rounded-full') &&
       mobileNav.includes('grid-cols-5') &&
       mobileNav.includes('onToggleAgent') &&
       mobileNav.includes('/chatbot.png') &&
       mobileNav.includes('odak-mobile-nav-gradient') &&
       mobileNav.includes('pointer-events-none') &&
-      mobileNav.includes("target: 'slots'")
+      mobileNav.includes('LayoutGrid') &&
+      mobileNav.includes("pathForSection('more')") &&
+      more.includes("'slots'")
   );
   check(
-    'Main content clears capsule nav with minimal padding and zero duplicate safe-area spacer while desktop stays intact',
-    app.includes('pb-[5.25rem]') &&
-      app.includes('pb-[5.5rem]') &&
+    'Chatbot launcher uses #7F1D1D background and darker #450A0A hover/active across mobile and desktop',
+    mobileNav.includes('bg-[#7F1D1D]') &&
+      mobileNav.includes('hover:bg-[#450A0A]') &&
+      mobileNav.includes('odak-ai-trigger') &&
+      agentChat.includes('bg-[#7F1D1D]') &&
+      agentChat.includes('hover:bg-[#450A0A]') &&
+      agentChat.includes('odak-ai-trigger') &&
+      css.includes('.odak-ai-trigger') &&
+      css.includes('#7F1D1D') &&
+      css.includes('#450A0A')
+  );
+  check(
+    'Main content clears capsule nav with minimal padding while desktop stays intact',
+    app.includes('pb-[4.5rem]') &&
+      app.includes('pb-[4.75rem]') &&
       app.includes('lg:pb-8') &&
       app.includes('lg:pb-0')
   );
