@@ -457,6 +457,24 @@ app.get('/api/health', async (req, res) => {
 // Mount Vite in development mode or serve dist in production
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.send(
+        [
+          "self.addEventListener('install', () => { self.skipWaiting(); });",
+          "self.addEventListener('activate', (event) => {",
+          "  event.waitUntil((async () => {",
+          "    const keys = await caches.keys();",
+          "    await Promise.all(keys.map((k) => caches.delete(k)));",
+          "    await self.registration.unregister();",
+          "    const clients = await self.clients.matchAll({ type: 'window' });",
+          "    for (const c of clients) c.navigate(c.url);",
+          "  })());",
+          "});",
+        ].join('\n')
+      );
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
