@@ -99,6 +99,7 @@ export interface ResolvedMissedLessonDTO {
   lessonNumber?: number;
   searchedDates?: string[];
   reason?: string;
+  invalidDate?: boolean;
 }
 
 export interface ResolvedScheduleDTO {

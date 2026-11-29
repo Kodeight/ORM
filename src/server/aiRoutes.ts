@@ -31,6 +31,8 @@ import {
   needsAnalysis,
 } from '../services/aiAnalysisUtils.ts';
 import { distinctGroups, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
+import { extractMentionedDates } from '../services/dateText.ts';
+import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { AI_ANALYSIS_SCHEMA_VERSION, MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
 
 if (typeof window !== 'undefined') {
@@ -41,6 +43,12 @@ const MAX_BATCH = 10;
 
 function buildAnalysisInput(req: MakeUpRequest, sessionShortCode: string): AnalysisSourceInput {
   // Privacy: stable references only. No phone, no telegram, no email.
+  const dedicatedDates = extractMentionedDates(
+    [req.missedDateRaw || '', req.missedDate || '', (req.missedDates || []).join(' ')].join(' '),
+    { allowBareDay: true }
+  );
+  const titleDates = extractMentionedDates(req.missedLessonTitle || '', { allowBareDay: false });
+  const interpretedMissedDates = [...new Set([...dedicatedDates, ...titleDates])];
   return {
     requestId: req.id,
     sessionShortCode,
@@ -51,6 +59,9 @@ function buildAnalysisInput(req: MakeUpRequest, sessionShortCode: string): Analy
     missedLessonNumber: req.missedLessonNumber,
     missedLessonTitle: req.missedLessonTitle,
     missedDate: req.missedDate,
+    missedDateRaw: req.missedDateRaw || undefined,
+    interpretedMissedDates: interpretedMissedDates.length > 0 ? interpretedMissedDates : undefined,
+    currentDateAlgiers: getTodayInAlgiers(),
     reason: req.reason,
     submissionDate: req.submissionDate,
   };

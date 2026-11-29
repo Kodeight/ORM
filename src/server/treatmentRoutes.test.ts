@@ -28,6 +28,7 @@ import {
   validatePlanningConfirm,
   validateTreatmentConfirm,
 } from './treatmentRoutes.ts';
+import { hasInvalidCalendarDateMention, resolveMissedDateFields } from '../services/dateText.ts';
 import type { AppDataPayload } from './dataStore.ts';
 import { DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
 import type { MakeUpRequest } from '../types/index.ts';
@@ -695,6 +696,93 @@ export function runTreatmentTests(): TreatmentTestSummary {
   check(
     'computeRecommendationForRequest returns idempotent outcome for already-treated request',
     doneOutcome.ok === true && doneOutcome.payload.alreadyTreated === true
+  );
+
+  // -- Dynamic Africa/Algiers missed-lesson date interpretation ----------------
+  const novRef = new Date('2026-11-15T12:00:00Z');
+  const decRef = new Date('2026-12-10T12:00:00Z');
+  // 2026-11-30 23:30 UTC is already 2026-12-01 00:30 in Africa/Algiers (GMT+1).
+  const algiersRolloverRef = new Date('2026-11-30T23:30:00Z');
+
+  check(
+    'Day-only variations resolve dynamically to current Algiers month/year (Nov 2026)',
+    extractMentionedDates('le 29', { referenceDate: novRef })[0] === '2026-11-29' &&
+      extractMentionedDates('29', { allowBareDay: true, referenceDate: novRef })[0] === '2026-11-29' &&
+      extractMentionedDates('le 5', { referenceDate: novRef })[0] === '2026-11-05' &&
+      extractMentionedDates('le 12', { referenceDate: novRef })[0] === '2026-11-12' &&
+      extractMentionedDates('cours le 29', { referenceDate: novRef })[0] === '2026-11-29'
+  );
+  check(
+    'Day-only variations roll dynamically to December 2026 and respect Africa/Algiers GMT+1 boundary',
+    extractMentionedDates('le 5', { referenceDate: decRef })[0] === '2026-12-05' &&
+      extractMentionedDates('le 29', { referenceDate: decRef })[0] === '2026-12-29' &&
+      extractMentionedDates('le 5', { referenceDate: algiersRolloverRef })[0] === '2026-12-05'
+  );
+  check(
+    'Explicit month and year override dynamic current month/year defaults',
+    extractMentionedDates('le 6 octobre 2026', { referenceDate: novRef }).join(',') === '2026-10-06' &&
+      extractMentionedDates('le 15 janvier 2027', { referenceDate: novRef }).join(',') === '2027-01-15'
+  );
+  check(
+    'Impossible calendar dates (31 février, le 31 avril, le 31 in Nov) are strictly rejected',
+    extractMentionedDates('31 février', { referenceDate: novRef }).length === 0 &&
+      extractMentionedDates('le 31 avril', { referenceDate: novRef }).length === 0 &&
+      extractMentionedDates('le 31', { referenceDate: novRef }).length === 0 &&
+      hasInvalidCalendarDateMention('31 février', { referenceDate: novRef }) === true &&
+      hasInvalidCalendarDateMention('le 31 avril', { referenceDate: novRef }) === true
+  );
+  check(
+    'Lesson numbers, times, and level codes never falsely parse as calendar days',
+    extractMentionedDates('Leçon 5 · Lektion 4 · A1.2 · 19:00 · 18h30', { allowBareDay: false, referenceDate: novRef }).length === 0 &&
+      parseStudentPreferredDate(baseRequest({ missedDate: '', reason: 'Malade à 18:00', missedLessonTitle: 'Lektion 4' }), novRef) === null
+  );
+  check(
+    'Dedicated date fields resolve bare day while preserving raw student text verbatim',
+    (() => {
+      const f = resolveMissedDateFields('le 29', { referenceDate: novRef });
+      return f.missedDate === '2026-11-29' && f.missedDateRaw === 'le 29' && f.missedDates.join(',') === '2026-11-29';
+    })()
+  );
+  check(
+    'parseStudentPreferredDate and parseStudentPreferredAfter honor day-only expressions dynamically',
+    parseStudentPreferredDate(baseRequest({ missedDate: 'le 29', missedDateRaw: 'le 29' }), novRef) === '2026-11-29' &&
+      parseStudentPreferredDate(baseRequest({ missedDate: '29', missedDateRaw: '29' }), novRef) === '2026-11-29' &&
+      parseStudentPreferredAfter(baseRequest({ missedDate: '', reason: 'disponible après le 12' }), novRef) === '2026-11-12'
+  );
+
+  // Full resolveMissedLesson integration with "le 29" / bare "29" / invalid date
+  const novPlanning = [
+    {
+      date: '2026-11-29',
+      dayName: 'Dimanche',
+      startTime: '18:00',
+      endTime: '20:00',
+      groupName: 'A1A-NOV26',
+      level: 'A1.1',
+      teacherName: 'Herr Nadia',
+      lessonTitle: 'Lektion 6',
+      lessonNumber: 6,
+    },
+  ];
+  const resolvedLe29 = resolveMissedLesson(
+    baseRequest({ level: 'A1.1', missedDate: 'le 29', missedDateRaw: 'le 29', missedLessonTitle: 'cours le 29' }),
+    novPlanning,
+    ['A1A-NOV26'],
+    novRef
+  );
+  const resolvedInvalid = resolveMissedLesson(
+    baseRequest({ level: 'A1.1', missedDate: '31 février', missedDateRaw: '31 février', missedLessonTitle: 'Cours raté' }),
+    novPlanning,
+    ['A1A-NOV26'],
+    novRef
+  );
+  check(
+    'resolveMissedLesson locates exact Planning lesson from "le 29" and flags invalid calendar dates honestly',
+    resolvedLe29.found === true &&
+      resolvedLe29.date === '2026-11-29' &&
+      resolvedLe29.lessonTitle === 'Lektion 6' &&
+      resolvedInvalid.found === false &&
+      resolvedInvalid.invalidDate === true
   );
 
   return { passed, failed, logs };

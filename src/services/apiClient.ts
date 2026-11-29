@@ -81,16 +81,35 @@ export function clearInflight(): void {
   inflight.clear();
 }
 
+function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = 12000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(input, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
 export class ApiClient {
   /**
    * Check if administrator has been provisioned
    */
   static async getAuthStatus(): Promise<AuthStatusResponse> {
     try {
-      const res = await fetch('/api/auth/status', {
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
+      const res = await fetchWithTimeout(
+        '/api/auth/status',
+        {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        },
+        8000
+      );
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         const err = new Error('SERVER_UNAVAILABLE');
@@ -182,10 +201,14 @@ export class ApiClient {
   static getCurrentUser(): Promise<MeResponse> {
     return shareInflight('me', async (): Promise<MeResponse> => {
       try {
-        const res = await fetch('/api/auth/me', {
-          headers: getAuthHeaders(),
-          credentials: 'include',
-        });
+        const res = await fetchWithTimeout(
+          '/api/auth/me',
+          {
+            headers: getAuthHeaders(),
+            credentials: 'include',
+          },
+          8000
+        );
         if (!res.ok) {
           return { authenticated: false, user: null };
         }
@@ -229,10 +252,14 @@ export class ApiClient {
    */
   static getAppData(): Promise<AppDataPayload> {
     return shareInflight('data', async (): Promise<AppDataPayload> => {
-      const res = await fetch('/api/data', {
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
+      const res = await fetchWithTimeout(
+        '/api/data',
+        {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        },
+        18000
+      );
 
       if (res.status === 401) {
         throw new Error('UNAUTHORIZED');

@@ -170,7 +170,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       <div className="hidden sm:block absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
 
       <motion.div
-        initial="hidden"
+        initial={false}
         animate="visible"
         variants={animVariants}
         className="w-full max-w-md bg-[#0B0B0D] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10 backdrop-blur-md"

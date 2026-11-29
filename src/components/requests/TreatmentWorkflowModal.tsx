@@ -196,7 +196,12 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
           </div>
           <div className="flex justify-between gap-3">
             <span className="text-neutral-400">{t.treatment.missedLesson}</span>
-            <span className="font-semibold text-neutral-100 text-right">{request.missedLessonTitle} · {request.missedDate}</span>
+            <span className="font-semibold text-neutral-100 text-right">
+              {request.missedLessonTitle} · {request.missedDate}
+              {request.missedDateRaw && request.missedDateRaw !== request.missedDate && (
+                <span className="text-neutral-400 font-normal"> ({request.missedDateRaw})</span>
+              )}
+            </span>
           </div>
           {request.reason && (
             <div className="flex justify-between gap-3">
@@ -222,7 +227,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
               <span className="font-semibold text-neutral-100 text-right">
                 {data.missedLesson?.found
                   ? `${data.missedLesson.dayName || ''} ${data.missedLesson.date || ''} ${data.missedLesson.startTime || ''}${data.missedLesson.teacherName ? ` · ${data.missedLesson.teacherName}` : ''}${data.missedLesson.lessonTitle ? ` · ${data.missedLesson.lessonTitle}` : ''}`.trim()
-                  : t.treatment.lessonNotFound}
+                  : data.missedLesson?.invalidDate
+                    ? `Date invalide dans le calendrier (${request.missedDateRaw || request.missedDate})`
+                    : t.treatment.lessonNotFound}
               </span>
             </div>
             {data.missedLesson && !data.missedLesson.found && data.missedLesson.searchedDates && data.missedLesson.searchedDates.length > 0 && (

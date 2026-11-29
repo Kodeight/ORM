@@ -726,5 +726,30 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     check(`exceptions.${key} translated (fr→en)`, typeof fr.exceptions?.[key] === 'string' && typeof en.exceptions?.[key] === 'string');
   }
 
+  // §9 — Initial black-screen prevention & desktop session dropdown stability
+  const mainSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'main.tsx'), 'utf-8');
+  const loginSrc = fs.readFileSync(path.join(compDir, 'auth/LoginView.tsx'), 'utf-8');
+  const apiClientSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'services', 'apiClient.ts'), 'utf-8');
+  const headerSrc = fs.readFileSync(path.join(compDir, 'layout/Header.tsx'), 'utf-8');
+  const dropdownCss = fs.readFileSync(path.join(process.cwd(), 'src', 'index.css'), 'utf-8');
+  check(
+    'App root is protected by ErrorBoundary and initial non-blocking paint',
+    mainSrc.includes('ErrorBoundary') &&
+      appSrc.includes('<AnimatePresence initial={false}>') &&
+      appSrc.includes('void loadPersistedData()') &&
+      loginSrc.includes('initial={false}') &&
+      dashSrc.includes("refractionMode: 'css'") &&
+      apiClientSrc.includes('AbortController')
+  );
+  const popSlice = dropdownCss.slice(dropdownCss.indexOf('@keyframes odak-session-pop'), dropdownCss.indexOf('@keyframes odak-session-pop') + 180);
+  check(
+    'DesktopSessionDropdown isolates scroll inside listRef and avoids compositing scale/backdrop conflicts',
+    headerSrc.includes('React.memo') &&
+      headerSrc.includes('listRef.current') &&
+      !headerSrc.includes('scrollIntoView') &&
+      !/\.odak-session-menu\s*\{[^}]*backdrop-filter/.test(dropdownCss) &&
+      !popSlice.includes('scale(')
+  );
+
   return { passed, failed, logs };
 }

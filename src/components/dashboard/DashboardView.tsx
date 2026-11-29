@@ -353,7 +353,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 2. FILTER BAR — selective liquid glass over the dark stage */}
       <PageSection>
         <LiquidGlass
-          config={{ material: 'regular', borderRadius: 12, appearance: 'dark' }}
+          config={{ material: 'regular', borderRadius: 12, appearance: 'dark', refractionMode: 'css' }}
           className="odak-liquid-host"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 p-2.5">

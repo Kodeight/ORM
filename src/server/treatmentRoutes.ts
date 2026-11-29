@@ -44,30 +44,26 @@ if (typeof window !== 'undefined') {
 // Student-preference extraction (pure, testable)
 // ---------------------------------------------------------------------------
 
+import { extractMentionedDates, hasInvalidCalendarDateMention } from '../services/dateText.ts';
+export { extractMentionedDates };
+
 /** An explicit date the student asked for, as YYYY-MM-DD, or null. */
-export function parseStudentPreferredDate(req: Pick<MakeUpRequest, 'missedDate' | 'reason' | 'missedLessonTitle'>): string | null {
-  const haystacks = [req.missedDate || '', req.reason || '', req.missedLessonTitle || ''];
-  for (const hay of haystacks) {
-    const text = String(hay);
-    // ISO first (unambiguous).
-    const iso = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/);
-    if (iso) return iso[0];
-    // French free text DD/MM/YYYY or DD-MM-YYYY.
-    const fr = text.match(/\b(0[1-9]|[12]\d|3[01])[\/.](0[1-9]|1[0-2])[\/.](20\d{2})\b/);
-    if (fr) {
-      const [, dd, mm, yyyy] = fr;
-      const isoDate = `${yyyy}-${mm}-${dd}`;
-      const d = new Date(`${isoDate}T12:00:00Z`);
-      if (!isNaN(d.getTime())) return isoDate;
-    }
+export function parseStudentPreferredDate(
+  req: Pick<MakeUpRequest, 'missedDate' | 'reason' | 'missedLessonTitle'> & { missedDateRaw?: string },
+  referenceDate?: Date
+): string | null {
+  const dedicatedDates = [req.missedDateRaw || '', req.missedDate || ''];
+  for (const field of dedicatedDates) {
+    const found = extractMentionedDates(field, { allowBareDay: true, referenceDate });
+    if (found.length > 0) return found[0];
+  }
+  const freeText = [req.reason || '', req.missedLessonTitle || ''];
+  for (const hay of freeText) {
+    const found = extractMentionedDates(hay, { allowBareDay: false, referenceDate });
+    if (found.length > 0) return found[0];
   }
   return null;
 }
-
-import { extractMentionedDates } from '../services/dateText.ts';
-export { extractMentionedDates };
-
-
 
 export interface ResolvedMissedLesson {
   found: boolean;
@@ -81,12 +77,13 @@ export interface ResolvedMissedLesson {
   lessonNumber?: number;
   searchedDates?: string[];
   reason?: string;
+  invalidDate?: boolean;
 }
 
 /**
  * Locates the actual missed lesson in real Planning records (Step 3).
  * Searches the resolved groups first, then all same-level groups when the
- * group is ambiguous. Never invents: reports found/ambiguous/missing
+ * group is ambiguous. Never invents: reports found/ambiguous/missing/invalid
  * honestly with the searched dates preserved.
  */
 export function resolveMissedLesson(
@@ -96,14 +93,32 @@ export function resolveMissedLesson(
     missedLessonNumber?: number;
   },
   timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
-  resolvedGroups: string[]
+  resolvedGroups: string[],
+  referenceDate?: Date
 ): ResolvedMissedLesson {
-  // Search every preserved date (raw text + parsed list), not just the first,
-  // so multi-date submissions resolve all requested occurrences.
-  const dates = extractMentionedDates(
-    [req.missedDateRaw || '', req.missedDate || '', (req.missedDates || []).join(' '), req.missedLessonTitle || ''].join(' ')
-  );
+  // Dedicated date inputs (raw text, missedDate, missedDates) accept bare day
+  // numbers ("29", "5") and "le 29" using dynamic Africa/Algiers month/year;
+  // lesson titles only accept explicit or date-cued forms (so "Leçon 5" never
+  // turns into day 5).
+  const dedicatedRaw = [req.missedDateRaw || '', req.missedDate || '', (req.missedDates || []).join(' ')].join(' ');
+  const fromDedicated = extractMentionedDates(dedicatedRaw, { allowBareDay: true, referenceDate });
+  const fromTitle = extractMentionedDates(req.missedLessonTitle || '', { allowBareDay: false, referenceDate });
+  const dates: string[] = [];
+  for (const d of [...fromDedicated, ...fromTitle]) {
+    if (!dates.includes(d)) dates.push(d);
+  }
   if (dates.length === 0) {
+    const invalidDate =
+      hasInvalidCalendarDateMention(dedicatedRaw, { allowBareDay: true, referenceDate }) ||
+      hasInvalidCalendarDateMention(req.missedLessonTitle || '', { allowBareDay: false, referenceDate });
+    if (invalidDate) {
+      return {
+        found: false,
+        reason: 'NO_PARSEABLE_DATE',
+        invalidDate: true,
+        searchedDates: [],
+      };
+    }
     // Lesson name without a date: identify the occurrence directly from the
     // student's original-group Planning records (by lesson identity). A single
     // occurrence resolves; several distinct occurrences stay ambiguous for the
@@ -227,7 +242,8 @@ export function resolveRegularSchedule(
  * (parseStudentPreferredDate) take precedence over this lower bound.
  */
 export function parseStudentPreferredAfter(
-  req: Pick<MakeUpRequest, 'missedDate' | 'reason' | 'missedLessonTitle'>
+  req: Pick<MakeUpRequest, 'missedDate' | 'reason' | 'missedLessonTitle'>,
+  referenceDate?: Date
 ): string | null {
   const text = `${req.reason || ''}\n${req.missedLessonTitle || ''}\n${req.missedDate || ''}`;
   const lowered = text.toLowerCase();
@@ -242,7 +258,7 @@ export function parseStudentPreferredAfter(
     const i = lowered.indexOf(m);
     if (i !== -1 && (idx === -1 || i < idx)) idx = i;
   }
-  const dates = extractMentionedDates(text.slice(idx, idx + 80));
+  const dates = extractMentionedDates(text.slice(idx, idx + 80), { allowBareDay: false, referenceDate });
   return dates.length > 0 ? dates[0] : null;
 }
 
@@ -1030,7 +1046,8 @@ export function computeRecommendationForRequest(
   const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
   const missedAnchor =
     (missedLesson.found && missedLesson.date) ||
-    (/^\d{4}-\d{2}-\d{2}$/.test(target.missedDate || '') ? target.missedDate : null) ||
+    extractMentionedDates(target.missedDateRaw || target.missedDate || '', { allowBareDay: true })[0] ||
+    (target.missedDates && target.missedDates[0]) ||
     null;
 
   // Authoritative engine evaluation + preference-priority ranking from the same snapshot.
@@ -1103,6 +1120,11 @@ export function computeRecommendationForRequest(
         : ['NO_PLANNING_DATA_FOR_SESSION'];
     } else if (!planningAvailable && allCandidates.length === 0) {
       noSessionExplanation.push('NO_PLANNING_DATA_FOR_SESSION');
+    }
+    if (missedLesson.invalidDate) {
+      noSessionExplanation.unshift(
+        `Date de cours manqué invalide dans le calendrier (${target.missedDateRaw || target.missedDate}).`
+      );
     }
   }
 

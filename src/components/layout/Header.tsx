@@ -98,7 +98,7 @@ const SessionPill: React.FC<SessionPillProps> = ({
  * Renders a tactile trigger capsule and an elevated, body-portaled popover
  * list driven purely from real `sessions` records.
  */
-const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
+const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = React.memo(({
   sessions,
   activeSessionId,
   onSelectSession,
@@ -112,6 +112,7 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [position, setPosition] = useState<DropdownPosition | null>(null);
@@ -235,7 +236,7 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
     };
     const onScroll = (event: Event) => {
       const target = event.target as Node | null;
-      if (target && menuRef.current?.contains(target)) return;
+      if (target && (menuRef.current?.contains(target) || rootRef.current?.contains(target))) return;
       closeMenu();
     };
     const onResize = () => closeMenu();
@@ -252,7 +253,18 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
 
   useEffect(() => {
     if (!open || activeIndex < 0) return;
-    document.getElementById(optionId(activeIndex))?.scrollIntoView({ block: 'nearest' });
+    const listEl = listRef.current;
+    const optEl = document.getElementById(optionId(activeIndex));
+    if (!listEl || !optEl) return;
+    const optTop = optEl.offsetTop;
+    const optBottom = optTop + optEl.offsetHeight;
+    const viewTop = listEl.scrollTop;
+    const viewBottom = viewTop + listEl.clientHeight;
+    if (optTop < viewTop) {
+      listEl.scrollTop = optTop;
+    } else if (optBottom > viewBottom) {
+      listEl.scrollTop = optBottom - listEl.clientHeight;
+    }
   }, [open, activeIndex]);
 
   const popover =
@@ -275,6 +287,7 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
               {sessionLabel}
             </div>
             <div
+              ref={listRef}
               className="odak-scroll-inner p-1.5 space-y-1"
               style={{ maxHeight: position.maxHeight }}
             >
@@ -343,7 +356,7 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
         aria-activedescendant={open && activeIndex >= 0 ? optionId(activeIndex) : undefined}
         onClick={() => (open ? closeMenu() : openMenu('selected'))}
         onKeyDown={handleKeyDown}
-        className="odak-session-trigger flex items-center gap-2 px-3 py-1.5 min-h-[36px] max-w-[240px] rounded-xl border text-xs transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60"
+        className="odak-session-trigger flex items-center gap-2 px-3 py-1.5 min-h-[36px] max-w-[240px] rounded-xl border text-xs transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60"
       >
         <Calendar className="w-3.5 h-3.5 text-red-500 shrink-0" aria-hidden="true" />
         <span className="odak-session-trigger-label font-medium text-[11px] shrink-0">
@@ -366,7 +379,7 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = ({
       {popover}
     </div>
   );
-};
+});
 
 export const Header: React.FC<HeaderProps> = ({
   currentSection,

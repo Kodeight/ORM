@@ -13,6 +13,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
         },
         includeAssets: ['favicon.png', 'logo.png', 'icon.svg', 'manifest.json', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
@@ -20,8 +21,8 @@ export default defineConfig(() => {
           name: 'ODAK Rattrapage — ODAK Akademie',
           short_name: 'ODAK Rattrap',
           description: "Plateforme de gestion et de planification des cours de rattrapage de l'ODAK Akademie.",
-          theme_color: '#111111',
-          background_color: '#111111',
+          theme_color: '#08080A',
+          background_color: '#08080A',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -47,7 +48,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
         },
       }),
     ],

@@ -117,6 +117,9 @@ export interface AnalysisSourceInput {
   missedLessonNumber: number;
   missedLessonTitle: string;
   missedDate: string;
+  missedDateRaw?: string;
+  interpretedMissedDates?: string[];
+  currentDateAlgiers?: string;
   reason: string;
   submissionDate: string;
   /**

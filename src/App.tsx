@@ -315,7 +315,10 @@ export default function App() {
         if (isMounted) {
           if (me.authenticated && me.user) {
             setCurrentUser(me.user);
-            await loadPersistedData();
+            // Load persisted records asynchronously so the workspace shell and
+            // DashboardView skeletons render immediately without stalling on
+            // a fullscreen dark screen.
+            void loadPersistedData();
           } else {
             setCurrentUser(null);
           }
@@ -443,9 +446,10 @@ export default function App() {
   ).length;
 
   // Authentication Handlers
-  const handleLoginSuccess = async (user: AuthenticatedUser) => {
+  const handleLoginSuccess = (user: AuthenticatedUser) => {
+    setDataReady(false);
     setCurrentUser(user);
-    await loadPersistedData();
+    void loadPersistedData();
     showToast(
       language === 'fr'
         ? `Bienvenue, ${user.name} !`
@@ -1022,10 +1026,11 @@ export default function App() {
             + 16px breathing room, so the last action scrolls fully above
             the fixed navigation. Desktop keeps its own spacing. */}
         <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[3.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+1rem)] lg:pb-8'}`}>
-          <AnimatePresence>
+          <AnimatePresence initial={false}>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views
-                cross-fade (no wait mode), so there is never a blank gap. */}
+                cross-fade (no wait mode), and initial={false} ensures the first
+                render is immediately visible at full width without clipping. */}
             <motion.div
               key={currentSection}
               initial={reduceMotion ? false : { clipPath: 'polygon(0 0, 0 0, -40% 100%, 0 100%)', opacity: 0.35 }}

@@ -400,5 +400,33 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
       real.rows[0]?.importCategory === 'NEW'
   );
 
+  // (H) Short day-only dates resolve dynamically in Africa/Algiers while keeping missedDateRaw verbatim.
+  const shortDateReport = mapSheetRowsToPreview(
+    [
+      dateHeader,
+      { rowNumber: 120, values: ['2026-11-29', 'Karim', '0555', 'A1.1', 'A1A', 'le 29', ''], isTreated: false },
+      { rowNumber: 121, values: ['2026-11-29', 'Lina', '0555', 'A1.1', 'A1B', '29', ''], isTreated: false },
+      { rowNumber: 122, values: ['2026-11-29', 'Meriem', '0555', 'A1.1', 'A1C', '31 février', ''], isTreated: false },
+    ],
+    'NOV-26'
+  );
+  const le29Req = previewRowToRequest(shortDateReport.rows[0], {
+    sessionId: 'sess-nov',
+    sessionShortCode: 'NOV-26',
+    performedBy: 'test',
+    tabLabel: 'tab',
+  });
+  check(
+    'Day-only date inputs ("le 29", "29") resolve to valid ISO date while preserving original raw text',
+    /^\d{4}-\d{2}-29$/.test(shortDateReport.rows[0]?.missedDate || '') &&
+      shortDateReport.rows[0]?.missedDateRaw === 'le 29' &&
+      /^\d{4}-\d{2}-29$/.test(shortDateReport.rows[1]?.missedDate || '') &&
+      shortDateReport.rows[1]?.missedDateRaw === '29' &&
+      le29Req.missedDateRaw === 'le 29' &&
+      /^\d{4}-\d{2}-29$/.test(le29Req.missedDate) &&
+      shortDateReport.rows[2]?.missedDate === '31 février' &&
+      (shortDateReport.rows[2]?.missedDates || []).length === 0
+  );
+
   return { passed, failed, logs };
 }

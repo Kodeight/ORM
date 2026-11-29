@@ -24,6 +24,7 @@ import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
+import { extractMentionedDates } from '../../services/dateText';
 import { categorizeRequest, displayLessonTitle, displaySourceNumber, isAwaitingTreatment, matchesLevelFilter, partitionBulkStatusResults, resolveGroupAgainstPlanning, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
@@ -44,15 +45,18 @@ const TREATMENT_CATEGORIES: TreatmentCategory[] = [
 
 const DIRECT_STATUS_ORDER: DirectStatus[] = ['UNTREATED', 'PLANNED_TODAY', 'PLANNED_OTHER', 'REJECTED'];
 
-/** Every requested date, in source order; raw text when none is parseable. */
+/** Every requested date, in source order; resolves stored short dates dynamically while preserving raw text. */
 function formatMissedDates(req: MakeUpRequest): string {
-  const dates =
+  const parsed =
     req.missedDates && req.missedDates.length > 0
       ? req.missedDates
-      : req.missedDate
-        ? [req.missedDate]
-        : [];
-  return dates.join(' · ');
+      : extractMentionedDates(req.missedDateRaw || req.missedDate || '', { allowBareDay: true });
+  if (parsed.length > 0) {
+    const raw = (req.missedDateRaw || '').trim();
+    const formatted = parsed.join(' · ');
+    return raw && !parsed.includes(raw) ? `${formatted} (${raw})` : formatted;
+  }
+  return req.missedDateRaw || req.missedDate || '';
 }
 
 /**

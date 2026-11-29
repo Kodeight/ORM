@@ -15,6 +15,7 @@
 import type { ImportPreviewRow, MakeUpRequest } from '../types/index.ts';
 import { normalizeDateToISO } from './dashboardStats.ts';
 import { resolveMissedDateFields } from './dateText.ts';
+import { getTodayInAlgiers } from './sessionService.ts';
 
 export interface SheetApiRow {
   rowNumber: number;
@@ -419,7 +420,7 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     // The form-submitted absence reason passes through verbatim ('' when
     // unmapped, shown as "Motif non indiqué") — never a technical label.
     reason: r.reason || '',
-    submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || new Date().toISOString().split('T')[0],
+    submissionDate: normalizeDateToISO(r.horodateur) || normalizeDateToISO(r.missedDate) || getTodayInAlgiers(),
     // Full original Horodateur, preserved verbatim and separate from
     // the normalized submission date used by the scheduling engine.
     submittedAtRaw: r.horodateur || '',
