@@ -274,6 +274,11 @@ export interface MakeUpRequest {
    * sorting, or pagination. Displayed as-is in the Requests table. */
   sourceRowNumber?: number;
 
+  /** Stable source identity key for idempotent synchronisation and duplicate prevention. */
+  sourceIdentityKey?: string;
+  /** Explicit source row identifier if present in the spreadsheet (e.g. response ID). */
+  sourceResponseId?: string;
+
   /** True when no lesson column existed and the stored lesson label derives
    * from the date value. A date is not a lesson: matching and displays
    * must never treat it as lesson content. */

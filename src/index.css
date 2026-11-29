@@ -257,26 +257,30 @@ html[data-theme="light"] .odak-select-option[data-selected="true"] {
 /* Desktop top-navbar session selector (Apple-inspired frosted popover).
    Light-mode rules live here so Header.tsx stays free of theme toggles. */
 .odak-session-trigger {
-  background-color: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #fafafa;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .odak-session-trigger:hover {
-  background-color: rgba(255, 255, 255, 0.10);
-  border-color: rgba(255, 255, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 .odak-session-trigger[aria-expanded="true"] {
-  background-color: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.26);
+  background-color: rgba(220, 38, 38, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.18);
 }
 .odak-session-trigger-label {
   color: #a3a3a3;
 }
 .odak-session-menu {
-  background-color: rgba(18, 18, 22, 0.98);
-  border-color: rgba(255, 255, 255, 0.14);
+  position: fixed;
+  z-index: 200;
+  background-color: #121216;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #fafafa;
-  box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
   animation: odak-session-pop 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes odak-session-pop {
@@ -306,11 +310,11 @@ html[data-theme="light"] .odak-select-option[data-selected="true"] {
   color: #ffffff;
 }
 .odak-session-option[data-selected="true"] {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(220, 38, 38, 0.14);
   color: #ffffff;
 }
 .odak-session-option[data-selected="true"][data-active="true"] {
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(220, 38, 38, 0.2);
 }
 .odak-session-option-name {
   color: #a3a3a3;
@@ -332,24 +336,26 @@ html[data-theme="light"] .odak-select-option[data-selected="true"] {
 }
 
 html[data-theme="light"] .odak-session-trigger {
-  background-color: rgba(255, 255, 255, 0.88);
-  border-color: rgba(24, 24, 27, 0.12);
+  background-color: #ffffff;
+  border: 1px solid rgba(24, 24, 27, 0.16);
   color: #18181b;
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.08);
 }
 html[data-theme="light"] .odak-session-trigger:hover {
   background-color: #ffffff;
-  border-color: rgba(24, 24, 27, 0.22);
+  border-color: rgba(24, 24, 27, 0.28);
 }
 html[data-theme="light"] .odak-session-trigger[aria-expanded="true"] {
   background-color: #ffffff;
-  border-color: rgba(24, 24, 27, 0.28);
+  border-color: rgba(220, 38, 38, 0.45);
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.12);
 }
 html[data-theme="light"] .odak-session-trigger-label {
   color: #52525b;
 }
 html[data-theme="light"] .odak-session-menu {
-  background-color: rgba(255, 255, 255, 0.98);
-  border-color: rgba(24, 24, 27, 0.12);
+  background-color: #ffffff;
+  border: 1px solid rgba(24, 24, 27, 0.14);
   color: #18181b;
   box-shadow: 0 20px 44px -12px rgba(24, 24, 27, 0.18), 0 0 0 1px rgba(24, 24, 27, 0.04) inset;
 }
@@ -365,11 +371,11 @@ html[data-theme="light"] .odak-session-option[data-active="true"] {
   color: #09090b;
 }
 html[data-theme="light"] .odak-session-option[data-selected="true"] {
-  background-color: rgba(24, 24, 27, 0.06);
+  background-color: rgba(220, 38, 38, 0.08);
   color: #09090b;
 }
 html[data-theme="light"] .odak-session-option[data-selected="true"][data-active="true"] {
-  background-color: rgba(24, 24, 27, 0.09);
+  background-color: rgba(220, 38, 38, 0.12);
 }
 html[data-theme="light"] .odak-session-option-name {
   color: #71717a;
@@ -789,9 +795,9 @@ html.theme-reveal-active::view-transition-new(root) {
  * inside the dropdown and never chains to the page behind it.
  * ------------------------------------------------------------------------- */
 
-/* Outer: clips everything (including scrollbar) inside rounded corners. */
+/* Outer: clips everything (including scrollbar) inside rounded corners.
+   Never sets position so Tailwind `fixed` on portaled popovers is never overridden. */
 .odak-scroll-contain {
-  position: relative;
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -910,14 +916,14 @@ html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
   background: rgba(96, 96, 104, 0.3);
 }
 
-/* Mobile floating capsule navbar & AI Agent light-theme overrides */
+/* Mobile docked bottom navbar (with rounded paddings) & AI Agent light-theme overrides */
 html[data-theme="light"] .odak-mobile-capsule {
-  background-color: #ffffff;
-  border-color: rgba(24, 24, 27, 0.14);
-  box-shadow: 0 12px 32px -8px rgba(24, 24, 27, 0.16);
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: rgba(24, 24, 27, 0.12);
+  box-shadow: 0 -8px 28px -8px rgba(24, 24, 27, 0.14);
 }
 html[data-theme="light"] .odak-mobile-ai-btn {
-  --tw-ring-color: #f4f4f5;
+  --tw-ring-color: rgba(24, 24, 27, 0.12);
 }
 html[data-theme="light"] .odak-mobile-ai-btn.bg-red-600 {
   color: #ffffff;
@@ -925,11 +931,6 @@ html[data-theme="light"] .odak-mobile-ai-btn.bg-red-600 {
 html[data-theme="light"] .odak-mobile-ai-btn.bg-white {
   background-color: #18181b;
   color: #ffffff;
-}
-html[data-theme="light"] .odak-mobile-plus-menu {
-  background-color: #ffffff;
-  border-color: rgba(24, 24, 27, 0.14);
-  color: #18181b;
 }
 html[data-theme="light"] .odak-agent-panel {
   background-color: #ffffff;

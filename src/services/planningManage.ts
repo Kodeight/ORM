@@ -22,6 +22,7 @@ import {
   formatTime24h,
 } from './timetableParser.ts';
 import { parseHorodateurToDate } from './horodateurUtils.ts';
+import { cleanIdentityKeyPart, buildSourceIdentityKey } from './sheetsPreview.ts';
 
 // ---------------------------------------------------------------------------
 // Filtering (search across levels/groups within explicit scope)
@@ -771,7 +772,7 @@ export type TreatmentCategory =
  */
 export function categorizeRequest(
   req: MakeUpRequest,
-  slots: TimetableSlot[] = [],
+  slots: Array<{ id: string; date?: string }> = [],
   todayISO = ''
 ): TreatmentCategory {
   if (req.status === 'CANCELLED' || req.sourceStatus === 'rejected') return 'REJECTED';
@@ -886,7 +887,7 @@ export function requestTreatmentDate(
  */
 export function explainNeedsReview(
   req: MakeUpRequest,
-  slots: TimetableSlot[] = [],
+  slots: Array<{ id: string; date?: string }> = [],
   todayISO = ''
 ): 'ambiguous-source' | 'overdue-assignment' | 'review-status' | null {
   if (categorizeRequest(req, slots, todayISO) !== 'NEEDS_REVIEW') return null;
@@ -994,13 +995,14 @@ export function reconcileImport(
   const fresh: MakeUpRequest[] = [];
   const updatedById = new Map<string, MakeUpRequest>();
   const newExceptions: ExceptionItem[] = [];
+  const usedFreshIds = new Set<string>();
 
   const identityOf = (r: MakeUpRequest) =>
     [r.submittedAtRaw || '', r.studentName || '', r.level || ''].join('§');
 
   // Composite identity helper for deduplication across different ID schemes
   const compositeKey = (r: MakeUpRequest) =>
-    `${r.schoolSessionId}§${(r.studentName || '').trim().toLowerCase()}§${(r.missedDate || '').slice(0, 10)}§${(r.missedLessonTitle || '').trim().toLowerCase()}`;
+    `${r.schoolSessionId}§${cleanIdentityKeyPart(r.studentName)}§${(r.missedDate || '').slice(0, 10)}§${cleanIdentityKeyPart(r.missedLessonTitle)}`;
 
   const existingByComposite = new Map<string, MakeUpRequest>();
   for (const r of existingRequests) {
@@ -1010,11 +1012,29 @@ export function reconcileImport(
 
   // Stable submission key: the form Horodateur + student is immutable source
   // identity, independent of row numbers, tab moves, and session-code edits.
-  // This is what prevents mass duplicates when row numbers shift.
   const existingByStamp = new Map<string, MakeUpRequest>();
   for (const r of existingRequests) {
     const k = requestMergeKey(r);
     if (k && !existingByStamp.has(k)) existingByStamp.set(k, r);
+  }
+
+  // Authoritative sourceIdentityKey map (preserves exact source identity across syncs)
+  const existingBySourceKey = new Map<string, MakeUpRequest>();
+  for (const r of existingRequests) {
+    const k = r.sourceIdentityKey || buildSourceIdentityKey({
+      schoolSessionId: r.schoolSessionId,
+      sourceResponseId: r.sourceResponseId,
+      submittedAtRaw: r.submittedAtRaw,
+      studentName: r.studentName,
+      level: r.level,
+      missedDate: r.missedDate,
+      missedLessonTitle: r.missedLessonTitle,
+      studentPhone: r.studentPhone,
+      studentEmail: r.studentEmail,
+    });
+    if (k && !existingBySourceKey.has(k)) {
+      existingBySourceKey.set(k, r);
+    }
   }
 
   const hasManualDecision = (r: MakeUpRequest): boolean => {
@@ -1066,15 +1086,51 @@ export function reconcileImport(
   let unchangedCount = 0;
 
   for (const incoming of incomingScoped) {
-    let existing = byId.get(incoming.id);
+    let existing: MakeUpRequest | undefined = undefined;
     let stampMatched = false;
+
+    // 1. Exact identity match under same ID (fast, preserves distinct records)
+    if (byId.has(incoming.id)) {
+      const candidate = byId.get(incoming.id)!;
+      if (identityOf(candidate) === identityOf(incoming)) {
+        existing = candidate;
+      }
+    }
+
+    // 2. Authoritative sourceResponseId match (Google Forms unique response ID)
+    if (!existing && incoming.sourceResponseId) {
+      existing = existingRequests.find((r) => r.sourceResponseId && r.sourceResponseId === incoming.sourceResponseId);
+    }
+
+    // 3. Stable-key match (form Horodateur + student identity)
     if (!existing) {
-      // Composite backstop for shifted row-number IDs: merge ONLY on a
-      // verified immutable source field (the form Horodateur). Two distinct
-      // submissions may share student/date/lesson (resubmissions), so the
-      // composite alone must never merge them. Rows without a Horodateur
-      // stay unmatched by ID and import as fresh (reviewable) rather than
-      // merging into an unrelated record.
+      const key = requestMergeKey(incoming);
+      const hit = key ? existingByStamp.get(key) : undefined;
+      if (hit) {
+        existing = hit;
+        stampMatched = true;
+      }
+    }
+
+    // 4. Authoritative sourceIdentityKey match
+    const incomingSourceKey = incoming.sourceIdentityKey || buildSourceIdentityKey({
+      schoolSessionId: incoming.schoolSessionId,
+      sourceResponseId: incoming.sourceResponseId,
+      submittedAtRaw: incoming.submittedAtRaw,
+      studentName: incoming.studentName,
+      level: incoming.level,
+      missedDate: incoming.missedDate,
+      missedLessonTitle: incoming.missedLessonTitle,
+      studentPhone: incoming.studentPhone,
+      studentEmail: incoming.studentEmail,
+    });
+
+    if (!existing && incomingSourceKey && existingBySourceKey.has(incomingSourceKey)) {
+      existing = existingBySourceKey.get(incomingSourceKey);
+    }
+
+    // 5. Composite match (session + studentName + date + lesson)
+    if (!existing) {
       const incomingStamp = (incoming.submittedAtRaw || '').trim();
       if (incomingStamp) {
         const dup = existingByComposite.get(compositeKey(incoming));
@@ -1082,41 +1138,44 @@ export function reconcileImport(
           existing = dup;
         }
       }
-      // Stable-key backstop: same submission re-imported under a different
-      // ID (row shift, tab move, session-code edit). Content still flows
-      // through the guarded refresh below — never a blind overwrite.
-      if (!existing) {
-        const key = requestMergeKey(incoming);
-        const hit = key ? existingByStamp.get(key) : undefined;
-        if (hit) {
-          existing = hit;
-          stampMatched = true;
-        }
-      }
     }
-    if (!existing) {
-      fresh.push(incoming);
+
+    // 5. Conflict guard: if an incoming row arrives with an existing request's exact ID
+    // but a completely conflicting identity, protect the existing record from overwrite
+    if (!existing && byId.has(incoming.id)) {
+      const candidate = byId.get(incoming.id)!;
+      flagConflict(
+        candidate,
+        `La ligne source de « ${candidate.id} » semble avoir changé (Horodateur, élève ou niveau différent). Valeurs ORM conservées en attendant vérification.`,
+        'Vérifier la ligne dans le tableur source : une ligne a peut-être été insérée ou supprimée au-dessus.'
+      );
+      updatedById.set(candidate.id, candidate);
+      conflictCount += 1;
       continue;
     }
-    // A stamp-matched row whose identity fields differ is suspicious (same
-    // second resubmission, edited identity): flag for review, never fresh,
-    // never overwrite — duplicates are worse than a visible conflict.
+
+    if (!existing) {
+      // Allocate non-colliding ID so fresh requests never overwrite existing records
+      let finalId = incoming.id;
+      if (byId.has(finalId) || usedFreshIds.has(finalId)) {
+        let seq = 1;
+        const prefix = `REQ-${(incoming.schoolSessionId ? incoming.schoolSessionId.replace(/^sess-/, '').toUpperCase() : 'SESS')}-`;
+        while (byId.has(`${prefix}${seq.toString().padStart(4, '0')}`) || usedFreshIds.has(`${prefix}${seq.toString().padStart(4, '0')}`)) {
+          seq += 1;
+        }
+        finalId = `${prefix}${seq.toString().padStart(4, '0')}`;
+      }
+      usedFreshIds.add(finalId);
+      fresh.push({ ...incoming, id: finalId, sourceIdentityKey: incomingSourceKey });
+      continue;
+    }
+
+    // A stamp-matched row whose identity fields differ is suspicious: flag for review
     if (stampMatched && identityOf(existing) !== identityOf(incoming)) {
       flagConflict(
         existing,
         `La ligne source de « ${existing.id} » correspond à une soumission existante (même horodateur) mais son contenu diffère. Valeurs ORM conservées en attendant vérification.`,
         'Vérifier s’il s’agit d’une resoumission ou d’une ligne déplacée dans le tableur source.'
-      );
-      updatedById.set(existing.id, existing);
-      conflictCount += 1;
-      continue;
-    }
-    // Row-shift guard: only if stable ID matches but identity completely differs
-    if (byId.has(incoming.id) && identityOf(existing) !== identityOf(incoming)) {
-      flagConflict(
-        existing,
-        `La ligne source de « ${existing.id} » semble avoir changé (Horodateur, élève ou niveau différent). Valeurs ORM conservées en attendant vérification.`,
-        'Vérifier la ligne dans le tableur source : une ligne a peut-être été insérée ou supprimée au-dessus.'
       );
       updatedById.set(existing.id, existing);
       conflictCount += 1;
@@ -1130,9 +1189,9 @@ export function reconcileImport(
     const merged: MakeUpRequest = { ...existing };
     const changedLabels: string[] = [];
     for (const { key, label } of SOURCE_REFRESH_FIELDS) {
-      const next = (incoming as Record<string, unknown>)[key];
-      if (typeof next === 'string' && next.trim() !== '' && next !== (existing as Record<string, unknown>)[key]) {
-        (merged as Record<string, unknown>)[key] = next;
+      const next = (incoming as unknown as Record<string, unknown>)[key];
+      if (typeof next === 'string' && next.trim() !== '' && next !== (existing as unknown as Record<string, unknown>)[key]) {
+        (merged as unknown as Record<string, unknown>)[key] = next;
         changedLabels.push(label);
       }
     }

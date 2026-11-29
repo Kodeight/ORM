@@ -919,7 +919,7 @@ export function runPlanningManageTests(): PlanningManageSummary {
   );
   const divergent = collapseExactDuplicateIds([
     exactA,
-    { ...exactA, status: 'PLANNED_TODAY' as const },
+    { ...exactA, status: 'CONFIRMED' as const },
   ]);
   check(
     'Divergent same-ID records are preserved for review (never deleted)',

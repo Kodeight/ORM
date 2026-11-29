@@ -943,7 +943,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       </div>
 
       {/* Composer */}
-      <div className="border-t border-white/10 bg-[#0B0B0D] px-3 py-2.5 space-y-1.5 shrink-0 pb-[10px]">
+      <div className="border-t border-white/10 bg-[#0B0B0D] px-3 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] space-y-1.5 shrink-0">
         {(voiceNotice || voiceState !== 'idle') && (
           <div className="text-[11px] text-amber-300 flex items-center gap-1.5 px-1">
             {voiceState === 'transcribing' ? (

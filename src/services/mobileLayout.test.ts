@@ -62,26 +62,33 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   check('Session selector is full-width on phones', header.includes('fullWidth'));
 
   // 2b. Desktop uses bespoke popover dropdown; mobile retains compact SessionPill.
+  const scrollContainMatch = css.match(/\.odak-scroll-contain\s*\{([^}]*)\}/);
+  const sessionMenuMatch = css.match(/\.odak-session-menu\s*\{([^}]*)\}/);
   check(
     'Desktop uses DesktopSessionDropdown in desktop header slot while keeping mobile SessionPill',
     header.includes('DesktopSessionDropdown') &&
       header.includes('odak-session-trigger') &&
       css.includes('.odak-session-menu') &&
-      css.includes('html[data-theme="light"] .odak-session-menu')
+      css.includes('html[data-theme="light"] .odak-session-menu') &&
+      Boolean(sessionMenuMatch && /position\s*:\s*fixed/.test(sessionMenuMatch[1])) &&
+      Boolean(scrollContainMatch && !/position\s*:\s*relative/.test(scrollContainMatch[1]))
   );
 
-  // 3. Floating rounded capsule mobile navbar (5 primary items + Plus menu + AI trigger).
+  // 3. Docked bottom mobile navbar with rounded paddings (5 primary items + MorePage + AI trigger).
   check(
-    'Bottom nav is a fixed floating rounded capsule with 5-column grid',
+    'Bottom nav is docked flush at bottom with rounded paddings, 5-column grid, Bot trigger, and MorePage link',
     mobileNav.includes('h-14') &&
       mobileNav.includes('fixed') &&
-      mobileNav.includes('rounded-full') &&
+      mobileNav.includes('bottom-0') &&
+      mobileNav.includes('rounded-2xl') &&
       mobileNav.includes('grid-cols-5') &&
       mobileNav.includes('onToggleAgent') &&
-      mobileNav.includes("target: 'slots'")
+      mobileNav.includes('LayoutGrid') &&
+      mobileNav.includes("pathForSection('more')") &&
+      more.includes("'slots'")
   );
   check(
-    'Main content clears floating capsule nav + safe area on mobile while desktop stays intact',
+    'Main content clears docked bottom nav + safe area on mobile while desktop stays intact',
     app.includes('pb-[calc(5.5rem+env(safe-area-inset-bottom))]') &&
       app.includes('pb-[calc(5.25rem+env(safe-area-inset-bottom))]') &&
       app.includes('lg:pb-8') &&

@@ -658,11 +658,14 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         headerSrc.includes('DesktopSessionDropdown')
     );
     check(
-      'MobileNav has rounded floating pill bar, 5 items, centered circular AI trigger, and Plus menu',
-      mobileNavSrc.includes('rounded-full') &&
+      'MobileNav has docked bottom bar with rounded paddings, 5 items, centered circular AI Bot trigger, and MorePage link',
+      mobileNavSrc.includes('bottom-0') &&
+        mobileNavSrc.includes('rounded-2xl') &&
+        mobileNavSrc.includes('rounded-full') &&
         mobileNavSrc.includes('grid-cols-5') &&
         mobileNavSrc.includes('onToggleAgent') &&
-        mobileNavSrc.includes('role="menu"')
+        mobileNavSrc.includes('LayoutGrid') &&
+        mobileNavSrc.includes("pathForSection('more')")
     );
     check(
       'UI .tsx files contain zero forbidden tokens (Sparkles, gemini-, GEMINI_API_KEY, pink)',
@@ -853,6 +856,8 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         spreadsheetId: '',
         worksheetName: '',
         connectionStatus: 'CONNECTED',
+        totalStudents: 0,
+        totalRequests: 0,
       };
 
       // Header transitions: empty sessions [] -> [s1] -> [] -> [s1] (previously threw React Error #310!)

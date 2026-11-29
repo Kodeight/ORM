@@ -131,13 +131,13 @@ export const MorePage: React.FC<MorePageProps> = ({
                     <span
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                         isActive
-                          ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                          ? 'bg-red-500/15 text-red-400 border-red-500/30'
                           : 'bg-white/10 text-neutral-300 border-white/10'
                       }`}
                     >
                       <Icon className="w-5 h-5" />
                     </span>
-                    <span className={`text-[15px] font-semibold truncate ${isActive ? 'text-red-300' : 'text-white'}`}>
+                    <span className={`text-[15px] font-semibold truncate ${isActive ? 'text-red-400' : 'text-white'}`}>
                       {item.label}
                     </span>
                     {item.badge !== undefined && item.badge > 0 && (

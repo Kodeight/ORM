@@ -131,23 +131,23 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = Re
       return;
     }
 
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       closeMenu();
     };
     const onScroll = (event: Event) => {
       const target = event.target as Node | null;
-      if (target && (menuRef.current?.contains(target) || rootRef.current?.contains(target))) return;
+      if (!target || target === document || menuRef.current?.contains(target) || rootRef.current?.contains(target)) return;
       closeMenu();
     };
     const onResize = () => closeMenu();
 
-    document.addEventListener('mousedown', onPointerDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onResize);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
     };

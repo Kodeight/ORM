@@ -26,7 +26,7 @@ import {
   restoreAutoReleasedRejections,
 } from '../services/planningManage.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
-import type { MakeUpRequest } from '../types/index.ts';
+import type { MakeUpRequest, SessionSyncHistoryEntry } from '../types/index.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsSync.ts is server-only and must never be loaded in browser bundles.');
@@ -235,7 +235,7 @@ export interface SessionSyncResult {
   errorCode?: string;
 }
 
-export type { SessionSyncHistoryEntry as SyncHistoryEntry } from '../types/index.ts';
+export type { SessionSyncHistoryEntry, SessionSyncHistoryEntry as SyncHistoryEntry };
 
 const SYNC_HISTORY_CAP = 10;
 
@@ -464,7 +464,7 @@ export function appendSyncHistory(
 async function stampSyncHistory(result: SessionSyncResult): Promise<void> {
   try {
     const latest = await getAppDataAsync('sheets-sync:history');
-    const entry: SyncHistoryEntry = {
+    const entry: SessionSyncHistoryEntry = {
       at: new Date().toISOString(),
       tab: result.tab,
       inspected: result.inspected,
@@ -478,7 +478,7 @@ async function stampSyncHistory(result: SessionSyncResult): Promise<void> {
     const stamped = (latest.schoolSessions || []).map((s) => {
       if (s.id !== result.sessionId) return s;
       const history = appendSyncHistory(
-        ((s as { syncHistory?: SyncHistoryEntry[] }).syncHistory) || [],
+        ((s as { syncHistory?: SessionSyncHistoryEntry[] }).syncHistory) || [],
         entry
       );
       return { ...s, syncHistory: history };

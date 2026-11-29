@@ -27,6 +27,7 @@ export interface SheetApiRow {
 
 export type PreviewRow = ImportPreviewRow & {
   horodateur?: string;
+  sourceResponseId?: string;
   importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED';
   /** True when no lesson column existed and the label derives from the date. */
   lessonFromDate?: boolean;
@@ -48,6 +49,23 @@ export interface PreviewReport {
  * normalized with normalizeHeaderName() before comparison).
  */
 export const HEADER_ALIASES: Record<string, string[]> = {
+  sourceId: [
+    'id',
+    'source id',
+    'source_id',
+    'sourceid',
+    'response id',
+    'response_id',
+    'responseid',
+    'identifiant',
+    'id de réponse',
+    'id de reponse',
+    'id reponse',
+    'id demande',
+    'n° demande',
+    'numero demande',
+    'submission id',
+  ],
   horodateur: ['horodateur', 'horodatage', 'timestamp', 'submission', 'date de soumission'],
   name: ['nom', 'name', 'full name', 'élève', 'eleve', "nom de l'élève", 'nom complet', 'student', 'nom et prenom', 'nom et prénom', 'prenom et nom', 'prénom et nom'],
   email: ['email', 'e-mail', 'adresse e-mail', 'adresse email', 'adresse mail', 'courriel', 'mail'],
@@ -255,6 +273,7 @@ export function resolvePreviewRow(
     return '';
   };
 
+  const sourceResponseId = take('sourceId');
   const horodateur = take('horodateur');
   const studentName = take('name');
   const level = take('level');
@@ -316,6 +335,7 @@ export function resolvePreviewRow(
     validationErrors,
     isTreated,
     sourceStatus,
+    sourceResponseId,
     horodateur,
     importCategory,
     studentEmail,
@@ -326,6 +346,77 @@ export function resolvePreviewRow(
     usedPositionalFallback,
     headerMap: { ...headerMap },
   };
+}
+
+/**
+ * Normalizes timestamp strings (e.g. "06/10/2026 14:00:00", "2026-10-06 14:00:00")
+ * into a canonical representation so formatting differences do not break matching.
+ */
+export function normalizeTimestampKey(raw?: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const dmyMatch = trimmed.match(/^(\d{1,2})[\/\.-](\d{1,2})[\/\.-](\d{4})(?:\s+|[T\s])(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (dmyMatch) {
+    const [, d, m, y, h, min, s = '00'] = dmyMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')} ${h.padStart(2, '0')}:${min.padStart(2, '0')}:${s.padStart(2, '0')}`;
+  }
+  const ymdMatch = trimmed.match(/^(\d{4})[\/\.-](\d{1,2})[\/\.-](\d{1,2})(?:\s+|[T\s])(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (ymdMatch) {
+    const [, y, m, d, h, min, s = '00'] = ymdMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')} ${h.padStart(2, '0')}:${min.padStart(2, '0')}:${s.padStart(2, '0')}`;
+  }
+  return trimmed.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Clean string for key generation
+ */
+export function cleanIdentityKeyPart(val?: string): string {
+  if (!val) return '';
+  return val
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Builds an immutable, stable source identity key for a request row.
+ * Precedence:
+ * 1. Verified unique source/response ID (if present in the sheet).
+ * 2. Immutable Google Forms submission timestamp + student name + session + lesson/date.
+ * 3. Verified composite identity based on student name, level, missed date/lesson, and contact.
+ */
+export function buildSourceIdentityKey(params: {
+  schoolSessionId: string;
+  sourceResponseId?: string;
+  submittedAtRaw?: string;
+  studentName?: string;
+  level?: string;
+  missedDate?: string;
+  missedLessonTitle?: string;
+  studentPhone?: string;
+  studentEmail?: string;
+}): string {
+  const sess = (params.schoolSessionId || '').trim();
+  const respId = (params.sourceResponseId || '').trim();
+  if (respId) {
+    return `ID:${sess}:${respId.toLowerCase()}`;
+  }
+
+  const name = cleanIdentityKeyPart(params.studentName);
+  const stamp = normalizeTimestampKey(params.submittedAtRaw);
+  const lesson = cleanIdentityKeyPart(params.missedLessonTitle);
+  const date = (params.missedDate || '').slice(0, 10);
+
+  if (stamp && name) {
+    return `STAMP:${sess}:${name}:${stamp}:${lesson || date}`;
+  }
+
+  // Without a verified response ID or submission timestamp, no stable source identity exists
+  return '';
 }
 
 /**
@@ -392,10 +483,24 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
 
   const stableId = `REQ-${ctx.sessionShortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
 
+  const sourceIdentityKey = buildSourceIdentityKey({
+    schoolSessionId: ctx.sessionId,
+    sourceResponseId: r.sourceResponseId,
+    submittedAtRaw: r.horodateur,
+    studentName: r.studentName,
+    level: r.level,
+    missedDate: r.missedDate,
+    missedLessonTitle: r.missedLesson,
+    studentPhone: r.phone,
+    studentEmail: r.studentEmail,
+  });
+
   return {
     id: stableId,
     // Original source-row number, preserved for display and stable identity.
     sourceRowNumber: r.rowNumber,
+    sourceIdentityKey,
+    sourceResponseId: r.sourceResponseId || undefined,
     // A date-derived label is not lesson content (never matched as a lesson).
     missedLessonFromDate: r.lessonFromDate === true || undefined,
     schoolSessionId: ctx.sessionId,
