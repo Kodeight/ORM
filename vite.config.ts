@@ -18,7 +18,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           navigateFallbackDenylist: [/^\/api\//],
         },
-        includeAssets: ['favicon.png', 'logo.png', 'icon.svg', 'manifest.json', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['favicon.png', 'logo.png', 'icon.svg', 'chatbot.png', 'manifest.json', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'ODAK Rattrapage — ODAK Akademie',

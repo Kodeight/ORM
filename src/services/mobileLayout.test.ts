@@ -47,9 +47,10 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
 
   // 1. Safe area applied once, in a layer that beats utilities, standalone only.
   check(
-    'Safe-area rule lives in utilities layer for standalone only',
+    'Safe-area rule lives in utilities layer for standalone only (with <=400px small-device top tweak)',
     css.includes('@layer utilities') &&
       css.includes('@media (display-mode: standalone)') &&
+      css.includes('@media (display-mode: standalone) and (max-width: 400px)') &&
       css.includes('.pwa-header-safe') &&
       css.includes('env(safe-area-inset-top)'),
     'pwa-header-safe rule missing or misplaced'
@@ -74,23 +75,25 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       Boolean(scrollContainMatch && !/position\s*:\s*relative/.test(scrollContainMatch[1]))
   );
 
-  // 3. Docked bottom mobile navbar with rounded paddings (5 primary items + MorePage + AI trigger).
+  // 3. Rounded capsule mobile navbar (left = right = bottom = 16px, subtle gradient, chatbot.png, Plus menu).
   check(
-    'Bottom nav is docked flush at bottom with rounded paddings, 5-column grid, Bot trigger, and MorePage link',
+    'Bottom nav is a fixed rounded capsule with equal 16px edges, gradient backdrop, chatbot.png, and Plus menu',
     mobileNav.includes('h-14') &&
       mobileNav.includes('fixed') &&
-      mobileNav.includes('bottom-0') &&
-      mobileNav.includes('rounded-2xl') &&
+      mobileNav.includes('bottom-4') &&
+      mobileNav.includes('inset-x-4') &&
+      mobileNav.includes('rounded-full') &&
       mobileNav.includes('grid-cols-5') &&
       mobileNav.includes('onToggleAgent') &&
-      mobileNav.includes('LayoutGrid') &&
-      mobileNav.includes("pathForSection('more')") &&
-      more.includes("'slots'")
+      mobileNav.includes('/chatbot.png') &&
+      mobileNav.includes('odak-mobile-nav-gradient') &&
+      mobileNav.includes('pointer-events-none') &&
+      mobileNav.includes("target: 'slots'")
   );
   check(
-    'Main content clears docked bottom nav + safe area on mobile while desktop stays intact',
-    app.includes('pb-[calc(5.5rem+env(safe-area-inset-bottom))]') &&
-      app.includes('pb-[calc(5.25rem+env(safe-area-inset-bottom))]') &&
+    'Main content clears capsule nav with minimal padding and zero duplicate safe-area spacer while desktop stays intact',
+    app.includes('pb-[5.25rem]') &&
+      app.includes('pb-[5.5rem]') &&
       app.includes('lg:pb-8') &&
       app.includes('lg:pb-0')
   );

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  Bot,
   Calendar,
   Check,
   CheckCircle2,
@@ -795,7 +794,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#0B0B0D] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-full bg-red-600/20 border border-red-500/35 flex items-center justify-center shrink-0">
-            <Bot className="w-4.5 h-4.5 text-red-400" />
+            <img
+              src="/chatbot.png"
+              alt=""
+              aria-hidden="true"
+              className="w-6 h-6 object-contain pointer-events-none select-none"
+            />
           </div>
           <div className="min-w-0">
             <div className="text-sm font-bold text-white truncate">{t.agent.title}</div>
@@ -835,7 +839,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           <div className="py-6 space-y-4">
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Bot className="w-4 h-4 text-red-400" />
+                <img
+                  src="/chatbot.png"
+                  alt=""
+                  aria-hidden="true"
+                  className="w-5 h-5 object-contain shrink-0 pointer-events-none select-none"
+                />
                 {t.agent.welcomeTitle}
               </div>
               <p className="text-xs text-neutral-400 leading-relaxed">{t.agent.welcomeDesc}</p>
@@ -1037,7 +1046,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           title={t.agent.openLabel}
           className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white shadow-2xl shadow-red-900/40 border border-white/15 items-center justify-center transition-transform hover:scale-105 active:scale-95"
         >
-          <Bot className="w-6 h-6" />
+          <img
+            src="/chatbot.png"
+            alt=""
+            aria-hidden="true"
+            className="w-9 h-9 object-contain pointer-events-none select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
+          />
         </button>
       )}
 

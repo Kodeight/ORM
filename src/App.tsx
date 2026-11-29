@@ -1043,9 +1043,10 @@ export default function App() {
         <OfflineIndicator />
 
         {/* Dynamic Main Workspace Content.
-            Shared bottom rule (mobile): clears the docked bottom navbar
-            + bottom safe-area + breathing room. Desktop keeps lg:pb-0 / lg:pb-8. */}
-        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8'}`}>
+            Shared bottom rule (mobile): clears the 56px capsule at bottom-4 (72px
+            total height) with minimal breathing room and zero duplicate safe-area
+            padding. Desktop keeps lg:pb-0 / lg:pb-8. */}
+        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[5.25rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[5.5rem] lg:pb-8'}`}>
           <AnimatePresence initial={false}>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views
@@ -1232,7 +1233,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (docked flush with rounded paddings and centered AI Bot trigger) */}
+      {/* Mobile Bottom Navigation (rounded capsule with centered chatbot.png trigger) */}
       <MobileNav
         currentSection={currentSection}
         onSelectSection={navigate}
@@ -1253,7 +1254,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-6 right-6 z-50 animate-bounce">
+        <div className="fixed bottom-[5.25rem] lg:bottom-6 right-6 z-50 animate-bounce">
           <div
             className={`px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold text-white flex items-center gap-2 ${
               toastMessage.type === 'error'

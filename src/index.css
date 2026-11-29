@@ -94,8 +94,8 @@ html[data-theme="light"] {
   
   html, body {
     font-family: var(--font-sans);
-    height: 100dvh;
-    min-height: 100dvh;
+    height: 100%;
+    min-height: 100%;
     background-color: #08080a;
     color-scheme: dark;
     -webkit-font-smoothing: antialiased;
@@ -114,15 +114,15 @@ html[data-theme="light"] {
    overscroll/standalone background must match — no dark strip on iOS PWA). */
 html[data-theme="light"] {
   background-color: #f4f4f5;
-  height: 100dvh;
-  min-height: 100dvh;
+  height: 100%;
+  min-height: 100%;
 }
 
 /* The root always fills the viewport with the shell colour, so any downdrag
    on mobile shows the same colour as the app — no unexplained bottom strip. */
 #root {
-  height: 100dvh;
-  min-height: 100dvh;
+  height: 100%;
+  min-height: 100%;
   background-color: #08080a;
   overscroll-behavior: none;
   overflow: hidden;
@@ -571,6 +571,14 @@ html[data-theme="light"] .odak-modal-footer {
       padding-top: max(0.75rem, env(safe-area-inset-top));
     }
   }
+  /* Extra top breathing space only on smaller iPhones (<= 400px, e.g. SE / mini /
+     standard 390px) in standalone mode; leaves Pro Max & XS Max (>= 414px) and
+     desktop untouched without duplicating env(safe-area-inset-top). */
+  @media (display-mode: standalone) and (max-width: 400px) {
+    .pwa-header-safe {
+      padding-top: calc(max(0.75rem, env(safe-area-inset-top)) + 0.375rem);
+    }
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -916,14 +924,30 @@ html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
   background: rgba(96, 96, 104, 0.3);
 }
 
-/* Mobile docked bottom navbar (with rounded paddings) & AI Agent light-theme overrides */
+/* Mobile rounded capsule navbar, subtle bottom fade gradient, & AI Agent theme rules */
+.odak-mobile-nav-gradient {
+  background: linear-gradient(
+    to top,
+    #08080a 0%,
+    rgba(8, 8, 10, 0.82) 52%,
+    rgba(8, 8, 10, 0) 100%
+  );
+}
+html[data-theme="light"] .odak-mobile-nav-gradient {
+  background: linear-gradient(
+    to top,
+    #f4f4f5 0%,
+    rgba(244, 244, 245, 0.82) 52%,
+    rgba(244, 244, 245, 0) 100%
+  );
+}
 html[data-theme="light"] .odak-mobile-capsule {
-  background-color: rgba(255, 255, 255, 0.96);
-  border-color: rgba(24, 24, 27, 0.12);
-  box-shadow: 0 -8px 28px -8px rgba(24, 24, 27, 0.14);
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.14);
+  box-shadow: 0 12px 32px -8px rgba(24, 24, 27, 0.16);
 }
 html[data-theme="light"] .odak-mobile-ai-btn {
-  --tw-ring-color: rgba(24, 24, 27, 0.12);
+  --tw-ring-color: #f4f4f5;
 }
 html[data-theme="light"] .odak-mobile-ai-btn.bg-red-600 {
   color: #ffffff;
@@ -931,6 +955,11 @@ html[data-theme="light"] .odak-mobile-ai-btn.bg-red-600 {
 html[data-theme="light"] .odak-mobile-ai-btn.bg-white {
   background-color: #18181b;
   color: #ffffff;
+}
+html[data-theme="light"] .odak-mobile-plus-menu {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.14);
+  color: #18181b;
 }
 html[data-theme="light"] .odak-agent-panel {
   background-color: #ffffff;
