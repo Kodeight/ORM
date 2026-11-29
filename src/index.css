@@ -571,12 +571,13 @@ html[data-theme="light"] .odak-modal-footer {
       padding-top: max(0.75rem, env(safe-area-inset-top));
     }
   }
-  /* Extra top breathing space only on smaller iPhones (<= 400px, e.g. SE / mini /
-     standard 390px) in standalone mode; leaves Pro Max & XS Max (>= 414px) and
-     desktop untouched without duplicating env(safe-area-inset-top). */
-  @media (display-mode: standalone) and (max-width: 400px) {
+  /* Extra top breathing space only on shorter phones (e.g. iPhone SE, mini, 12/13/14,
+     and iPhone 15/15 Pro at <= 410px x 880px) in standalone mode; leaves Pro Max,
+     XS Max (>= 414x896), normal browser, and desktop untouched without duplicating
+     env(safe-area-inset-top). */
+  @media (display-mode: standalone) and (max-width: 410px) and (max-height: 880px) {
     .pwa-header-safe {
-      padding-top: calc(max(0.75rem, env(safe-area-inset-top)) + 0.375rem);
+      padding-top: calc(max(0.75rem, env(safe-area-inset-top)) + 0.75rem);
     }
   }
 }

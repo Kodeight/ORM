@@ -47,10 +47,10 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
 
   // 1. Safe area applied once, in a layer that beats utilities, standalone only.
   check(
-    'Safe-area rule lives in utilities layer for standalone only (with <=400px small-device top tweak)',
+    'Safe-area rule lives in utilities layer for standalone only (with short-device <=410x880px top padding)',
     css.includes('@layer utilities') &&
       css.includes('@media (display-mode: standalone)') &&
-      css.includes('@media (display-mode: standalone) and (max-width: 400px)') &&
+      css.includes('@media (display-mode: standalone) and (max-width: 410px) and (max-height: 880px)') &&
       css.includes('.pwa-header-safe') &&
       css.includes('env(safe-area-inset-top)'),
     'pwa-header-safe rule missing or misplaced'
@@ -98,10 +98,10 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       app.includes('lg:pb-0')
   );
 
-  // 4. Dynamic viewport heights with fallback.
+  // 4. Full-bleed viewport shell (fixed inset-0 avoids iOS standalone 100dvh bottom clipping).
   check(
-    'Shell uses dvh with vh fallback',
-    app.includes("height: '100dvh'") && app.includes('h-screen')
+    'Shell uses fixed inset-0 full-bleed layout without 100dvh bottom clipping',
+    app.includes('fixed inset-0') && !app.includes("height: '100dvh'")
   );
 
   // 4b. PWA bottom gap regression: system-painted safe area + nav paint the

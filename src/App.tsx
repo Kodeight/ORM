@@ -986,7 +986,7 @@ export default function App() {
   // 2. Initial Session Check Screen (logoless, centered, large spinner)
   if (isVerifyingSession) {
     return (
-      <div className="min-h-dvh h-full w-full bg-[#08080A] flex flex-col justify-center items-center p-6 text-white select-none" style={{ height: '100dvh' }}>
+      <div className="fixed inset-0 w-full bg-[#08080A] flex flex-col justify-center items-center p-6 text-white select-none">
         <div className="w-10 h-10 border-[3px] border-neutral-700 border-t-red-600 rounded-full animate-spin mb-4" role="status" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...
@@ -1001,12 +1001,10 @@ export default function App() {
   }
 
   // 4. Authenticated Administrator Workspace Flow
-  // Heights use dvh with vh fallback for dynamic mobile viewports.
+  // Uses fixed inset-0 so standalone iOS PWA (viewport-fit=cover) spans the
+  // full physical screen edge-to-edge without 100dvh clipping exposing theme-color.
   return (
-    <div
-      className="flex h-screen bg-[#08080A] text-neutral-100 font-sans overflow-hidden"
-      style={{ height: '100dvh' }}
-    >
+    <div className="fixed inset-0 flex bg-[#08080A] text-neutral-100 font-sans overflow-hidden">
       {/* Desktop Dark Sidebar */}
       <Sidebar
         currentSection={currentSection}
@@ -1021,10 +1019,7 @@ export default function App() {
       />
 
       {/* Main Content Viewport */}
-      <div
-        className="flex-1 flex flex-col h-screen min-w-0 overflow-hidden"
-        style={{ height: '100dvh' }}
-      >
+      <div className="flex-1 flex flex-col h-full min-h-0 min-w-0 overflow-hidden">
         {/* Top Header */}
         <Header
           currentSection={currentSection}
@@ -1046,7 +1041,7 @@ export default function App() {
             Shared bottom rule (mobile): clears the 56px capsule at bottom-4 (72px
             total height) with minimal breathing room and zero duplicate safe-area
             padding. Desktop keeps lg:pb-0 / lg:pb-8. */}
-        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[5.25rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[5.5rem] lg:pb-8'}`}>
+        <main className={`flex-1 min-h-0 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[5.25rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[5.5rem] lg:pb-8'}`}>
           <AnimatePresence initial={false}>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views

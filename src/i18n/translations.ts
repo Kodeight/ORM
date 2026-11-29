@@ -114,7 +114,7 @@ export const translations = {
         subtitle: 'Pondérations d’attribution, modèles Telegram & diagnostic PWA',
       },
       more: {
-        title: 'Plus',
+        title: 'ODAK Rattrapage',
         subtitle: 'Navigation complète et compte administrateur',
       },
     },
@@ -922,7 +922,7 @@ export const translations = {
         subtitle: 'Allocation weightings, Telegram templates & PWA diagnostics',
       },
       more: {
-        title: 'More',
+        title: 'ODAK Rattrapage',
         subtitle: 'Full navigation and administrator account',
       },
     },
