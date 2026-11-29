@@ -10,6 +10,14 @@
  */
 import express from 'express';
 import {
+  AgentArtifacts,
+  AgentToolContext,
+  executeAgentTool,
+  executePendingAgentAction,
+  ORM_AGENT_TOOL_DECLARATIONS,
+} from './agentTools.ts';
+import {
+  AgentConversationMessage,
   AnalysisSourceInput,
   analyzeRequest,
   checkAIRateLimit,
@@ -19,10 +27,13 @@ import {
   GeminiError,
   GROUP_MATCH_CONFIRM_THRESHOLD,
   parseSearchQuery,
+  runORMAgentTurn,
   suggestGroupMatch,
   summarizeWorkload,
+  transcribeVoiceAudio,
   ValidatedProposalInput,
 } from './geminiService.ts';
+import { AuthenticatedUser } from './auth.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import { evaluateCandidateSlots, DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
 import {
@@ -531,6 +542,182 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
     } catch (err: any) {
       console.error('[ai/match-group] failed:', err?.message);
       return res.status(500).json({ error: 'AI_MATCH_FAILED', message: 'Échec de la suggestion IA.' });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/chat — Multi-step conversational Gemini agent with live
+   * database tool execution, structured makeup proposals, and confirmation-gated writes.
+   */
+  router.post('/agent/chat', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'admin@odak.local', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const userKey = String(authUser.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`agent:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        error: 'AI_RATE_LIMITED',
+        message: 'Trop de requêtes assistant. Réessayez dans un instant.',
+      });
+    }
+
+    const { message, history, activeSessionId, language, stream } = req.body || {};
+    if (typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ error: 'MISSING_MESSAGE', message: 'Veuillez saisir un message.' });
+    }
+
+    const lang: 'fr' | 'en' = language === 'en' ? 'en' : 'fr';
+    const cleanHistory: AgentConversationMessage[] = Array.isArray(history)
+      ? history
+          .filter(
+            (h: unknown): h is AgentConversationMessage =>
+              Boolean(h && typeof h === 'object' && ((h as any).role === 'user' || (h as any).role === 'assistant') && typeof (h as any).text === 'string')
+          )
+          .slice(-14)
+      : [];
+
+    const artifacts: AgentArtifacts = {};
+    const ctx: AgentToolContext = {
+      user: authUser,
+      activeSessionId: typeof activeSessionId === 'string' && activeSessionId.trim() ? activeSessionId.trim() : undefined,
+      language: lang,
+      artifacts,
+    };
+
+    const wantsStream = stream !== false;
+    if (wantsStream) {
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      const writeNdjson = (payload: unknown) => {
+        if (!res.writableEnded) {
+          res.write(`${JSON.stringify(payload)}\n`);
+        }
+      };
+      try {
+        const result = await runORMAgentTurn({
+          message,
+          history: cleanHistory,
+          toolContext: ctx,
+          todayAlgiers: getTodayInAlgiers(),
+          tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+          executeTool: (name, args, c) => executeAgentTool(name, args, c),
+          onEvent: (ev) => writeNdjson(ev),
+        });
+        writeNdjson({ type: 'done', ...result });
+        return res.end();
+      } catch (err: any) {
+        const code = err instanceof GeminiError ? err.code : 'AGENT_FAILED';
+        const msg = err instanceof GeminiError ? err.message : 'Erreur lors de la réponse de l’assistant.';
+        writeNdjson({ type: 'error', error: code, message: msg });
+        return res.end();
+      }
+    }
+
+    try {
+      const result = await runORMAgentTurn({
+        message,
+        history: cleanHistory,
+        toolContext: ctx,
+        todayAlgiers: getTodayInAlgiers(),
+        tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+        executeTool: (name, args, c) => executeAgentTool(name, args, c),
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      const code = err instanceof GeminiError ? err.code : 'AGENT_FAILED';
+      const status = code === 'GEMINI_NOT_CONFIGURED' ? 503 : code === 'GEMINI_RATE_LIMITED' ? 429 : 502;
+      return res.status(status).json({
+        error: code,
+        message: err instanceof GeminiError ? err.message : 'Erreur lors de la réponse de l’assistant.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/prepare-assignment — Builds a confirmation card directly
+   * from an evaluated proposal card (still requires explicit /agent/confirm).
+   */
+  router.post('/agent/prepare-assignment', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'admin@odak.local', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const { items, activeSessionId, language } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'MISSING_ITEMS', message: 'Aucune proposition sélectionnée.' });
+    }
+    try {
+      const ctx: AgentToolContext = {
+        user: authUser,
+        activeSessionId: typeof activeSessionId === 'string' ? activeSessionId : undefined,
+        language: language === 'en' ? 'en' : 'fr',
+        artifacts: {},
+      };
+      const out = await executeAgentTool('propose_makeup_assignments', { items }, ctx);
+      if (!out.ok || !ctx.artifacts.pendingConfirmations?.[0]) {
+        return res.status(422).json({
+          error: out.error || 'PREPARE_FAILED',
+          message: out.summary || 'Impossible de préparer la confirmation.',
+          details: out.data,
+        });
+      }
+      return res.json({ success: true, confirmation: ctx.artifacts.pendingConfirmations[0] });
+    } catch (err: any) {
+      return res.status(500).json({ error: 'PREPARE_FAILED', message: err?.message || 'Erreur serveur.' });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/confirm — Executes or cancels a user-scoped, single-use
+   * pending mutation action after live revalidation.
+   */
+  router.post('/agent/confirm', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'admin@odak.local', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const { confirmationToken, cancel } = req.body || {};
+    if (!confirmationToken || typeof confirmationToken !== 'string') {
+      return res.status(400).json({ error: 'MISSING_TOKEN', message: 'Jeton de confirmation requis.' });
+    }
+    try {
+      const outcome = await executePendingAgentAction(confirmationToken, authUser, { cancel: Boolean(cancel) });
+      return res.status(outcome.status).json(outcome);
+    } catch (err: any) {
+      console.error('[ai/agent/confirm] failed:', err?.message);
+      return res.status(500).json({ ok: false, error: 'CONFIRM_FAILED', message: 'Échec de la confirmation.' });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/transcribe — Server-side voice transcription using gemini-3.5-transcribe.
+   */
+  router.post('/agent/transcribe', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`transcribe:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        error: 'AI_RATE_LIMITED',
+        message: 'Trop de transcriptions vocales. Réessayez dans un instant.',
+      });
+    }
+    const { audioBase64, mimeType, language } = req.body || {};
+    if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+      return res.status(400).json({ error: 'MISSING_AUDIO', message: 'Enregistrement audio requis.' });
+    }
+    try {
+      const out = await transcribeVoiceAudio(audioBase64, String(mimeType || 'audio/webm'), {
+        language: language === 'en' ? 'en' : 'fr',
+      });
+      return res.json({ success: true, ...out });
+    } catch (err: any) {
+      const code = err instanceof GeminiError ? err.code : 'GEMINI_UNAVAILABLE';
+      const status =
+        code === 'GEMINI_NOT_CONFIGURED'
+          ? 503
+          : code === 'GEMINI_BAD_RESPONSE'
+          ? 400
+          : code === 'GEMINI_RATE_LIMITED'
+          ? 429
+          : 502;
+      return res.status(status).json({
+        error: code,
+        message: err instanceof GeminiError ? err.message : 'Transcription vocale indisponible.',
+      });
     }
   });
 

@@ -1,0 +1,1072 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertTriangle,
+  Bot,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Loader2,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  Square,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  AgentArtifactsView,
+  AgentConfirmResponse,
+  AgentMakeupProposalView,
+  AgentPendingConfirmation,
+  AgentToolStep,
+  AIClient,
+} from '../../services/aiClient';
+import { SchoolSession } from '../../types';
+import { useLanguage } from '../../i18n/LanguageContext';
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  steps?: AgentToolStep[];
+  artifacts?: AgentArtifactsView;
+  error?: string;
+  createdAt: number;
+}
+
+interface ConfirmationUiState {
+  status: 'pending' | 'submitting' | 'confirmed' | 'cancelled' | 'error';
+  feedback?: string;
+}
+
+interface ORMAgentChatProps {
+  isOpen: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+  activeSession?: SchoolSession;
+  onMutationsCommitted: (res: AgentConfirmResponse) => void;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('AUDIO_READ_FAILED'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function formatMessageText(text: string): React.ReactNode {
+  const lines = text.split('\n');
+  return lines.map((line, i) => {
+    const trimmed = line.trim();
+    if (!trimmed) return <div key={i} className="h-1.5" />;
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    const rendered = parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return (
+          <strong key={idx} className="font-semibold text-white">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+    return (
+      <p key={i} className="leading-relaxed break-words">
+        {rendered}
+      </p>
+    );
+  });
+}
+
+export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
+  isOpen,
+  onOpen,
+  onClose,
+  activeSession,
+  onMutationsCommitted,
+}) => {
+  const { language, t } = useLanguage();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [liveSteps, setLiveSteps] = useState<AgentToolStep[]>([]);
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [expandedRejections, setExpandedRejections] = useState<Record<string, boolean>>({});
+  const [confirmStates, setConfirmStates] = useState<Record<string, ConfirmationUiState>>({});
+  const [preparingRequestIds, setPreparingRequestIds] = useState<Record<string, boolean>>({});
+
+  // Voice dictation state
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const speechRecRef = useRef<any>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setTimeout(() => {
+        scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    }
+  }, [isOpen, messages.length, liveSteps.length]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  const stopRecordingCleanup = useCallback(() => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopRecordingCleanup();
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {
+        /* ignore */
+      }
+      abortRef.current?.abort();
+    };
+  }, [stopRecordingCleanup]);
+
+  const sendMessage = useCallback(
+    async (rawText?: string) => {
+      const trimmed = (rawText ?? input).trim();
+      if (!trimmed || isSending) return;
+      if (rawText === undefined) setInput('');
+      setVoiceNotice(null);
+
+      const userMsg: ChatMessage = {
+        id: `u-${Date.now().toString(36)}`,
+        role: 'user',
+        text: trimmed,
+        createdAt: Date.now(),
+      };
+
+      const historySnapshot = messages
+        .filter((m) => !m.error && m.text.trim())
+        .slice(-12)
+        .map((m) => ({ role: m.role, text: m.text }));
+
+      setMessages((prev) => [...prev, userMsg]);
+      setLiveSteps([]);
+      setIsSending(true);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const result = await AIClient.streamAgentChat(
+          {
+            message: trimmed,
+            history: historySnapshot,
+            activeSessionId: activeSession?.id,
+            language,
+            signal: controller.signal,
+          },
+          (ev) => {
+            if (ev.type === 'step') {
+              setLiveSteps((prev) => {
+                const idx = prev.findIndex((s) => s.id === ev.step.id);
+                if (idx >= 0) {
+                  const copy = [...prev];
+                  copy[idx] = ev.step;
+                  return copy;
+                }
+                return [...prev, ev.step];
+              });
+            }
+          }
+        );
+
+        const assistantMsg: ChatMessage = {
+          id: `a-${Date.now().toString(36)}`,
+          role: 'assistant',
+          text: result.text,
+          steps: result.toolSteps,
+          artifacts: result.artifacts,
+          createdAt: Date.now(),
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        const msgText =
+          err?.message === 'UNAUTHORIZED'
+            ? t.requests.matchExpired
+            : err?.serverMessage || t.agent.errorGeneric;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `e-${Date.now().toString(36)}`,
+            role: 'assistant',
+            text: msgText,
+            error: err?.message || 'AGENT_FAILED',
+            createdAt: Date.now(),
+          },
+        ]);
+      } finally {
+        setIsSending(false);
+        setLiveSteps([]);
+        abortRef.current = null;
+      }
+    },
+    [input, isSending, messages, activeSession?.id, language, t]
+  );
+
+  const handleResetChat = () => {
+    abortRef.current?.abort();
+    setMessages([]);
+    setLiveSteps([]);
+    setConfirmStates({});
+    setVoiceNotice(null);
+    setIsSending(false);
+  };
+
+  const handleConfirmAction = async (token: string, cancel: boolean) => {
+    const cur = confirmStates[token];
+    if (cur && (cur.status === 'submitting' || cur.status === 'confirmed' || cur.status === 'cancelled')) {
+      return;
+    }
+    setConfirmStates((prev) => ({ ...prev, [token]: { status: 'submitting' } }));
+    try {
+      const res = await AIClient.confirmAgentAction(token, cancel);
+      if (cancel || res.cancelled) {
+        setConfirmStates((prev) => ({
+          ...prev,
+          [token]: { status: 'cancelled', feedback: res.message },
+        }));
+      } else if (res.ok) {
+        setConfirmStates((prev) => ({
+          ...prev,
+          [token]: { status: 'confirmed', feedback: res.message },
+        }));
+        onMutationsCommitted(res);
+      } else {
+        setConfirmStates((prev) => ({
+          ...prev,
+          [token]: { status: 'error', feedback: res.message },
+        }));
+      }
+    } catch (err: any) {
+      setConfirmStates((prev) => ({
+        ...prev,
+        [token]: { status: 'error', feedback: err?.serverMessage || t.agent.errorGeneric },
+      }));
+    }
+  };
+
+  const handlePrepareAssignment = async (
+    msgId: string,
+    items: Array<{ requestId: string; lessonId?: string; slotId?: string; scheduledDate?: string }>
+  ) => {
+    if (items.length === 0) return;
+    const key = items.length === 1 ? items[0].requestId : `bulk:${msgId}`;
+    setPreparingRequestIds((prev) => ({ ...prev, [key]: true }));
+    try {
+      const res = await AIClient.prepareAgentAssignment(items, activeSession?.id, language);
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== msgId) return m;
+          const existing = m.artifacts?.pendingConfirmations || [];
+          return {
+            ...m,
+            artifacts: {
+              ...m.artifacts,
+              pendingConfirmations: [...existing, res.confirmation],
+            },
+          };
+        })
+      );
+    } catch (err: any) {
+      setVoiceNotice(err?.serverMessage || t.agent.errorGeneric);
+    } finally {
+      setPreparingRequestIds((prev) => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const startBrowserSpeechFallback = useCallback(() => {
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceNotice(t.agent.voiceUnsupported);
+      setVoiceState('idle');
+      return;
+    }
+    try {
+      const recognition = new SpeechRec();
+      recognition.lang = language === 'en' ? 'en-US' : 'fr-FR';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      speechRecRef.current = recognition;
+      setVoiceState('recording');
+      setVoiceNotice(t.agent.listening);
+      recognition.onresult = (event: any) => {
+        const transcript = Array.from(event.results || [])
+          .map((r: any) => r?.[0]?.transcript || '')
+          .join(' ')
+          .trim();
+        if (transcript) {
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        }
+        setVoiceNotice(null);
+      };
+      recognition.onerror = (ev: any) => {
+        setVoiceNotice(
+          ev?.error === 'not-allowed' ? t.agent.micPermissionDenied : t.agent.voiceUnsupported
+        );
+        setVoiceState('idle');
+      };
+      recognition.onend = () => {
+        setVoiceState('idle');
+        speechRecRef.current = null;
+      };
+      recognition.start();
+    } catch {
+      setVoiceNotice(t.agent.voiceUnsupported);
+      setVoiceState('idle');
+    }
+  }, [language, t]);
+
+  const handleToggleVoice = async () => {
+    setVoiceNotice(null);
+    if (voiceState === 'transcribing') return;
+
+    if (voiceState === 'recording') {
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          /* ignore */
+        }
+        setVoiceState('idle');
+        return;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      startBrowserSpeechFallback();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const chosenMime = preferredTypes.find((type) => {
+        try {
+          return MediaRecorder.isTypeSupported(type);
+        } catch {
+          return false;
+        }
+      });
+      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+        const chunks = [...audioChunksRef.current];
+        stopRecordingCleanup();
+        if (chunks.length === 0) {
+          setVoiceState('idle');
+          return;
+        }
+        setVoiceState('transcribing');
+        try {
+          const blob = new Blob(chunks, { type: mimeType });
+          const base64 = await blobToBase64(blob);
+          const resp = await AIClient.transcribeAgentAudio(base64, mimeType, language);
+          if (resp.transcript) {
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${resp.transcript}` : resp.transcript));
+            textareaRef.current?.focus();
+          }
+          setVoiceNotice(null);
+        } catch (err: any) {
+          if (err?.message === 'GEMINI_NOT_CONFIGURED') {
+            startBrowserSpeechFallback();
+            return;
+          }
+          setVoiceNotice(err?.serverMessage || t.agent.voiceUnsupported);
+        } finally {
+          setVoiceState('idle');
+        }
+      };
+
+      recorder.start();
+      setVoiceState('recording');
+    } catch (err: any) {
+      stopRecordingCleanup();
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setVoiceNotice(t.agent.micPermissionDenied);
+        setVoiceState('idle');
+        return;
+      }
+      startBrowserSpeechFallback();
+    }
+  };
+
+  const renderProposalCard = (msgId: string, prop: AgentMakeupProposalView) => {
+    const statusStyles: Record<AgentMakeupProposalView['status'], { cls: string; label: string }> = {
+      Suitable: {
+        cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        label: t.agent.statusSuitable,
+      },
+      'Needs review': {
+        cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        label: t.agent.statusNeedsReview,
+      },
+      'No suitable session found': {
+        cls: 'bg-red-500/15 text-red-300 border-red-500/30',
+        label: t.agent.statusNoSuitable,
+      },
+      'Student message unclear': {
+        cls: 'bg-white/10 text-neutral-300 border-white/20',
+        label: t.agent.statusUnclear,
+      },
+    };
+    const badge = statusStyles[prop.status];
+    const rejKey = `${msgId}:${prop.requestId}`;
+    const showRej = Boolean(expandedRejections[rejKey]);
+    const rec = prop.bestCandidate;
+    const isPrepBusy = Boolean(preparingRequestIds[prop.requestId]);
+
+    return (
+      <div
+        key={prop.requestId}
+        className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2 text-xs"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-semibold text-white truncate">{prop.studentName}</div>
+            <div className="text-[11px] text-neutral-400">
+              {prop.level} · {prop.originalGroup || '—'}
+              {prop.resolvedGroup && prop.resolvedGroup !== prop.originalGroup
+                ? ` → ${prop.resolvedGroup}`
+                : ''}
+            </div>
+          </div>
+          <span className={`shrink-0 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${badge.cls}`}>
+            {badge.label}
+          </span>
+        </div>
+
+        <div className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5 text-[11px] text-neutral-300 space-y-0.5">
+          <div>
+            <span className="text-neutral-500">{t.agent.quotedMsg}</span> « {prop.originalStudentMessage || '—'} »
+          </div>
+          <div className="text-neutral-400">
+            <span className="text-neutral-500">{t.agent.missedDate}</span> {prop.missedLesson}
+            {prop.extractedConstraints.missedDates.length > 0
+              ? ` (${prop.extractedConstraints.missedDates.join(', ')})`
+              : ''}
+          </div>
+          {prop.extractedConstraints.hardRequirements.length > 0 && (
+            <div className="text-amber-300">
+              {prop.extractedConstraints.hardRequirements.join(' · ')}
+            </div>
+          )}
+        </div>
+
+        <div className="text-[11px] text-neutral-300 leading-snug">{prop.conflictVerification.summary}</div>
+
+        {rec && (
+          <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-emerald-300">{t.agent.recommended}</span>
+              <span className="text-[10px] text-emerald-200">
+                {rec.date} · {rec.startTime}-{rec.endTime}
+              </span>
+            </div>
+            <div className="text-[11px] text-white font-medium">
+              {rec.groupName} ({rec.level}) — {rec.teacherName}
+            </div>
+            <div className="text-[11px] text-neutral-300">{rec.lessonTitle}</div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[10px] text-neutral-400">
+                {rec.capacityLabel}
+              </span>
+              {prop.status === 'Suitable' && (
+                <button
+                  type="button"
+                  disabled={isPrepBusy}
+                  onClick={() =>
+                    handlePrepareAssignment(msgId, [
+                      {
+                        requestId: prop.requestId,
+                        lessonId: rec.sourceType === 'planning' ? rec.lessonId : undefined,
+                        slotId: rec.sourceType === 'slot' ? rec.slotId : undefined,
+                        scheduledDate: rec.date,
+                      },
+                    ])
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-50 transition-colors min-h-[32px]"
+                >
+                  {isPrepBusy ? t.agent.confirmingBtn : t.agent.prepareAssignBtn}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {prop.alternatives.length > 0 && (
+          <div className="text-[11px] text-neutral-400">
+            <span className="font-medium text-neutral-300">
+              {t.agent.alternatives.replace('{count}', String(prop.alternatives.length))}:{' '}
+            </span>
+            {prop.alternatives
+              .slice(0, 2)
+              .map((a) => `${a.groupName} ${a.date} ${a.startTime}`)
+              .join(' · ')}
+          </div>
+        )}
+
+        {prop.rejectedSummary.length > 0 && (
+          <div>
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedRejections((prev) => ({ ...prev, [rejKey]: !showRej }))
+              }
+              className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-white"
+            >
+              {showRej ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              {t.agent.rejections.replace('{count}', String(prop.rejectedSummary.length))}
+            </button>
+            {showRej && (
+              <ul className="mt-1.5 space-y-1 pl-3 border-l border-white/10 text-[11px] text-neutral-400">
+                {prop.rejectedSummary.map((rej, idx) => (
+                  <li key={idx}>{rej}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderConfirmationCard = (conf: AgentPendingConfirmation) => {
+    const ui = confirmStates[conf.confirmationToken] || { status: 'pending' };
+    return (
+      <div
+        key={conf.confirmationToken}
+        className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2.5 text-xs"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-amber-400" />
+            <span>{conf.title}</span>
+          </div>
+          {ui.status === 'confirmed' && (
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+              {t.agent.confirmedBadge}
+            </span>
+          )}
+          {ui.status === 'cancelled' && (
+            <span className="px-2 py-0.5 rounded-full bg-white/10 text-neutral-300 text-[10px] font-semibold">
+              {t.agent.cancelledBadge}
+            </span>
+          )}
+        </div>
+        <p className="text-[11px] text-neutral-300">{conf.description}</p>
+
+        {conf.warnings.length > 0 && (
+          <div className="rounded-lg bg-red-500/15 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-200 space-y-0.5">
+            {conf.warnings.map((w, i) => (
+              <div key={i} className="flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{w}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <ul className="space-y-1 max-h-36 overflow-y-auto pr-1">
+          {conf.items.map((item) => (
+            <li
+              key={item.id}
+              className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5 flex flex-col gap-0.5"
+            >
+              <span className="font-medium text-white text-[11px]">{item.label}</span>
+              <span className="text-[11px] text-neutral-400">{item.detail}</span>
+            </li>
+          ))}
+        </ul>
+
+        {ui.feedback && (
+          <div
+            className={`text-[11px] font-medium ${
+              ui.status === 'confirmed'
+                ? 'text-emerald-300'
+                : ui.status === 'error'
+                ? 'text-red-300'
+                : 'text-neutral-300'
+            }`}
+          >
+            {ui.feedback}
+          </div>
+        )}
+
+        {(ui.status === 'pending' || ui.status === 'submitting' || ui.status === 'error') && (
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={ui.status === 'submitting'}
+              onClick={() => handleConfirmAction(conf.confirmationToken, true)}
+              className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-neutral-200 text-xs font-medium disabled:opacity-50 min-h-[36px]"
+            >
+              {t.agent.cancelBtn}
+            </button>
+            <button
+              type="button"
+              disabled={ui.status === 'submitting'}
+              onClick={() => handleConfirmAction(conf.confirmationToken, false)}
+              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 min-h-[36px]"
+            >
+              {ui.status === 'submitting' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {t.agent.confirmingBtn}
+                </>
+              ) : (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  {t.agent.confirmBtn}
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderArtifacts = (msgId: string, artifacts?: AgentArtifactsView) => {
+    if (!artifacts) return null;
+    const suitableAssignables = (artifacts.proposals || []).filter(
+      (p) => p.status === 'Suitable' && p.bestCandidate
+    );
+    const bulkPrepKey = `bulk:${msgId}`;
+    const isBulkBusy = Boolean(preparingRequestIds[bulkPrepKey]);
+
+    return (
+      <div className="mt-2.5 space-y-2.5">
+        {artifacts.report && (
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-white">{artifacts.report.title}</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/10 text-neutral-300 font-mono">
+                {artifacts.report.sessionCode}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {artifacts.report.metrics.map((m, idx) => (
+                <div key={idx} className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5">
+                  <div className="text-[10px] text-neutral-400 truncate">{m.label}</div>
+                  <div className="text-xs font-semibold text-white truncate">{String(m.value)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {artifacts.planningResults && artifacts.planningResults.length > 0 && (
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
+            <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-red-400" />
+              {t.agent.planningResultsTitle.replace('{count}', String(artifacts.planningResults.length))}
+            </div>
+            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+              {artifacts.planningResults.map((l) => (
+                <div
+                  key={l.id}
+                  className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5 text-[11px] flex flex-col gap-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white">{l.groupName} ({l.level})</span>
+                    <span className="text-neutral-300 font-mono text-[10px]">
+                      {l.date} {l.startTime}-{l.endTime}
+                    </span>
+                  </div>
+                  <div className="text-neutral-400 flex items-center justify-between gap-2">
+                    <span className="truncate">{l.lessonTitle}</span>
+                    <span className="shrink-0 text-neutral-300">{l.teacherName}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {artifacts.proposals && artifacts.proposals.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-red-400" />
+                {t.agent.proposalsTitle.replace('{count}', String(artifacts.proposals.length))}
+              </span>
+              {suitableAssignables.length > 1 && (
+                <button
+                  type="button"
+                  disabled={isBulkBusy}
+                  onClick={() =>
+                    handlePrepareAssignment(
+                      msgId,
+                      suitableAssignables.map((p) => ({
+                        requestId: p.requestId,
+                        lessonId: p.bestCandidate!.sourceType === 'planning' ? p.bestCandidate!.lessonId : undefined,
+                        slotId: p.bestCandidate!.sourceType === 'slot' ? p.bestCandidate!.slotId : undefined,
+                        scheduledDate: p.bestCandidate!.date,
+                      }))
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-50"
+                >
+                  {isBulkBusy
+                    ? t.agent.confirmingBtn
+                    : t.agent.prepareAllSuitableBtn.replace('{count}', String(suitableAssignables.length))}
+                </button>
+              )}
+            </div>
+            {artifacts.bulkSummary && (
+              <div className="text-[11px] text-neutral-400">
+                {t.agent.bulkCounts
+                  .replace('{suitable}', String(artifacts.bulkSummary.suitable))
+                  .replace('{review}', String(artifacts.bulkSummary.needsReview))
+                  .replace('{none}', String(artifacts.bulkSummary.noSuitable))
+                  .replace('{unclear}', String(artifacts.bulkSummary.unclear))}
+              </div>
+            )}
+            <div className="space-y-2">
+              {artifacts.proposals.map((prop) => renderProposalCard(msgId, prop))}
+            </div>
+          </div>
+        )}
+
+        {artifacts.pendingConfirmations &&
+          artifacts.pendingConfirmations.map((conf) => renderConfirmationCard(conf))}
+      </div>
+    );
+  };
+
+  const panelInner = (
+    <>
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#0B0B0D] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-full bg-red-600/20 border border-red-500/35 flex items-center justify-center shrink-0">
+            <Bot className="w-4.5 h-4.5 text-red-400" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-white truncate">{t.agent.title}</div>
+            <div className="text-[11px] text-neutral-400 truncate flex items-center gap-1.5">
+              <span>{t.agent.sessionContext}</span>
+              <span className="font-mono text-neutral-200">{activeSession?.shortCode || t.agent.noSession}</span>
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={handleResetChat}
+              title={t.agent.resetLabel}
+              aria-label={t.agent.resetLabel}
+              className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title={t.agent.closeLabel}
+            aria-label={t.agent.closeLabel}
+            className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
+          >
+            <X className="w-4.5 h-4.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Messages area */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4 overscroll-contain">
+        {messages.length === 0 ? (
+          <div className="py-6 space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Bot className="w-4 h-4 text-red-400" />
+                {t.agent.welcomeTitle}
+              </div>
+              <p className="text-xs text-neutral-400 leading-relaxed">{t.agent.welcomeDesc}</p>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {[
+                t.agent.promptAnalyze,
+                t.agent.promptPlanning,
+                t.agent.promptReport,
+                t.agent.promptSync,
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => void sendMessage(prompt)}
+                  className="text-left px-3.5 py-2.5 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-xs font-medium text-neutral-200 transition-colors min-h-[44px]"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            const showSteps = Boolean(expandedSteps[msg.id]);
+            return (
+              <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+                <div
+                  className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs ${
+                    isUser
+                      ? 'bg-red-600 text-white rounded-br-sm'
+                      : msg.error
+                      ? 'bg-red-500/15 border border-red-500/30 text-red-200 rounded-bl-sm'
+                      : 'bg-white/[0.05] border border-white/10 text-neutral-200 rounded-bl-sm w-full'
+                  }`}
+                >
+                  {!isUser && msg.steps && msg.steps.length > 0 && (
+                    <div className="mb-2">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !showSteps }))}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-neutral-400 hover:text-white"
+                      >
+                        {showSteps ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                        {t.agent.stepsTitle.replace('{count}', String(msg.steps.length))}
+                      </button>
+                      {showSteps && (
+                        <ul className="mt-1.5 space-y-1 pl-2 border-l border-white/10">
+                          {msg.steps.map((s) => (
+                            <li key={s.id} className="text-[11px] text-neutral-400 flex items-start gap-1.5">
+                              {s.status === 'error' ? (
+                                <XCircle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
+                              )}
+                              <span>
+                                <span className="text-neutral-200">{s.label}</span>
+                                {s.summary ? ` — ${s.summary}` : ''}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-1">{formatMessageText(msg.text)}</div>
+                  {!isUser && renderArtifacts(msg.id, msg.artifacts)}
+                </div>
+              </div>
+            );
+          })
+        )}
+
+        {isSending && (
+          <div className="flex flex-col items-start">
+            <div className="w-full rounded-2xl rounded-bl-sm bg-white/[0.04] border border-white/10 px-3.5 py-2.5 text-xs space-y-2">
+              <div className="flex items-center gap-2 text-neutral-300 font-medium">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />
+                <span>{t.agent.thinking}</span>
+              </div>
+              {liveSteps.length > 0 && (
+                <ul className="space-y-1">
+                  {liveSteps.map((s) => (
+                    <li key={s.id} className="flex items-center gap-2 text-[11px] text-neutral-400">
+                      {s.status === 'running' ? (
+                        <Clock className="w-3 h-3 text-amber-400 animate-pulse shrink-0" />
+                      ) : s.status === 'error' ? (
+                        <XCircle className="w-3 h-3 text-red-400 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      )}
+                      <span className="truncate">{s.label}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div ref={scrollEndRef} />
+      </div>
+
+      {/* Composer */}
+      <div className="border-t border-white/10 bg-[#0B0B0D] px-3 py-2.5 space-y-1.5 shrink-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+        {(voiceNotice || voiceState !== 'idle') && (
+          <div className="text-[11px] text-amber-300 flex items-center gap-1.5 px-1">
+            {voiceState === 'transcribing' ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>{t.agent.transcribing}</span>
+              </>
+            ) : voiceState === 'recording' ? (
+              <>
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                <span>{t.agent.listening}</span>
+              </>
+            ) : (
+              <span>{voiceNotice}</span>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-end gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleVoice()}
+            disabled={voiceState === 'transcribing'}
+            title={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
+            aria-label={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
+            className={`shrink-0 w-11 h-11 rounded-xl border flex items-center justify-center transition-colors ${
+              voiceState === 'recording'
+                ? 'bg-red-600 border-red-500 text-white animate-pulse'
+                : 'bg-white/5 border-white/10 text-neutral-300 hover:text-white hover:bg-white/10'
+            } disabled:opacity-50`}
+          >
+            {voiceState === 'transcribing' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : voiceState === 'recording' ? (
+              <MicOff className="w-4 h-4" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void sendMessage();
+              }
+            }}
+            placeholder={t.agent.inputPlaceholder}
+            className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl border border-white/10 bg-black/40 px-3 py-2.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-red-500"
+          />
+
+          {isSending ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              title={t.agent.stopLabel}
+              aria-label={t.agent.stopLabel}
+              className="shrink-0 w-11 h-11 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors"
+            >
+              <Square className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!input.trim()}
+              onClick={() => void sendMessage()}
+              title={t.agent.sendLabel}
+              aria-label={t.agent.sendLabel}
+              className="shrink-0 w-11 h-11 rounded-xl bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-colors disabled:opacity-40"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
+  const portalBody = (
+    <>
+      {/* Desktop bottom-right floating launcher (hidden on mobile; MobileNav center AI button owns mobile) */}
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={t.agent.openLabel}
+          title={t.agent.openLabel}
+          className="hidden lg:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white shadow-2xl shadow-red-900/40 border border-white/15 items-center justify-center transition-transform hover:scale-105 active:scale-95"
+        >
+          <Bot className="w-6 h-6" />
+        </button>
+      )}
+
+      {/* Desktop docked side/corner assistant panel */}
+      {isOpen && (
+        <aside
+          aria-label={t.agent.title}
+          className="hidden lg:flex fixed bottom-6 right-6 z-50 w-[440px] max-w-[calc(100vw-3rem)] h-[min(680px,calc(100dvh-5.5rem))] flex-col rounded-2xl border border-white/15 bg-[#0B0B0D] shadow-2xl overflow-hidden odak-agent-panel"
+        >
+          {panelInner}
+        </aside>
+      )}
+
+      {/* Mobile full-height keyboard-aware safe-area drawer */}
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.agent.title}
+          className="lg:hidden fixed inset-0 z-50 flex flex-col bg-[#08080A] odak-agent-panel pt-[env(safe-area-inset-top)]"
+        >
+          {panelInner}
+        </div>
+      )}
+    </>
+  );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(portalBody, document.body);
+  }
+  return portalBody;
+};

@@ -909,3 +909,33 @@ html[data-theme="light"] .odak-modal-surface {
 html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
   background: rgba(96, 96, 104, 0.3);
 }
+
+/* Mobile floating capsule navbar & AI Agent light-theme overrides */
+html[data-theme="light"] .odak-mobile-capsule {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.14);
+  box-shadow: 0 12px 32px -8px rgba(24, 24, 27, 0.16);
+}
+html[data-theme="light"] .odak-mobile-ai-btn {
+  --tw-ring-color: #f4f4f5;
+}
+html[data-theme="light"] .odak-mobile-ai-btn.bg-red-600 {
+  color: #ffffff;
+}
+html[data-theme="light"] .odak-mobile-ai-btn.bg-white {
+  background-color: #18181b;
+  color: #ffffff;
+}
+html[data-theme="light"] .odak-mobile-plus-menu {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.14);
+  color: #18181b;
+}
+html[data-theme="light"] .odak-agent-panel {
+  background-color: #ffffff;
+  border-color: rgba(24, 24, 27, 0.14);
+  color: #18181b;
+}
+html[data-theme="light"] .odak-agent-panel strong {
+  color: #18181b;
+}

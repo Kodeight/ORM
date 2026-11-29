@@ -1,0 +1,674 @@
+/**
+ * @file agentSystem.test.ts
+ * Comprehensive verification suite for:
+ * 1. All 18 intelligent makeup-matching scenarios (constraints, preferences, conflicts, compact groups, dates, bulk).
+ * 2. Server-side Agent Tools allowlist, zero SQL/delete guarantee, and user-scoped single-use confirmation gating.
+ * 3. Multi-step Gemini Agent tool-calling orchestration + voice transcription (mocked provider).
+ * 4. Mobile floating capsule navbar, Plus menu, AI trigger, and untouched desktop navbar checks.
+ */
+import fs from 'fs';
+import path from 'path';
+import type { AppDataPayload } from './dataStore.ts';
+import type { AuthenticatedUser } from './auth.ts';
+import {
+  analyzeMakeupRequestsBatch,
+  evaluateMakeupRequestForAgent,
+  parseStudentMakeupConstraints,
+} from './makeupAgentMatching.ts';
+import {
+  AgentToolContext,
+  executeAgentTool,
+  executePendingAgentAction,
+  ORM_AGENT_TOOL_DECLARATIONS,
+  resetPendingAgentActionsForTests,
+} from './agentTools.ts';
+import {
+  runORMAgentTurn,
+  transcribeVoiceAudio,
+  GeminiError,
+} from './geminiService.ts';
+import { DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
+import type { MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../types/index.ts';
+
+export interface AgentSystemTestSummary {
+  passed: number;
+  failed: number;
+  logs: string[];
+}
+
+const ADMIN_USER: AuthenticatedUser = {
+  id: 'u-admin-1',
+  name: 'Coordinator One',
+  email: 'coord1@odak.dz',
+  role: 'Administrateur',
+};
+
+const OTHER_USER: AuthenticatedUser = {
+  id: 'u-admin-2',
+  name: 'Coordinator Two',
+  email: 'coord2@odak.dz',
+  role: 'Administrateur',
+};
+
+const REF_DATE = new Date('2026-11-29T12:00:00Z'); // 2026-11-29 Africa/Algiers
+
+function makeSession(): SchoolSession {
+  return {
+    id: 'sess-dec-2026',
+    name: 'Session Décembre 2026',
+    shortCode: 'DEC26',
+    startDate: '2026-11-28',
+    endDate: '2026-12-30',
+    status: 'ACTIVE',
+    totalStudents: 40,
+    totalRequests: 10,
+    spreadsheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz123456',
+  };
+}
+
+function makeLesson(over: Partial<TimetableSlot>): TimetableSlot {
+  return {
+    id: 'tt-default',
+    schoolSessionId: 'sess-dec-2026',
+    groupId: 'A1A-DEC26',
+    groupName: 'A1A-DEC26',
+    level: 'A1',
+    teacherId: 't-karim',
+    teacherName: 'Karim',
+    dayOfWeek: 1,
+    dayName: 'Lundi',
+    startTime: '18:00',
+    endTime: '20:00',
+    date: '2026-12-07',
+    lessonTitle: 'Lektion 4 : Perfekt',
+    lessonNumber: 4,
+    category: 'Lesson',
+    ...over,
+  };
+}
+
+function makeSlot(over: Partial<MakeUpSlot>): MakeUpSlot {
+  return {
+    id: 'slot-default',
+    schoolSessionId: 'sess-dec-2026',
+    lessonId: 'tt-slot-ref',
+    lessonTitle: 'Lektion 4 : Perfekt',
+    level: 'A1',
+    teacherId: 't-amina',
+    teacherName: 'Amina',
+    date: '2026-12-08',
+    dayOfWeek: 'Mardi',
+    startTime: '18:00',
+    endTime: '20:00',
+    maxCapacity: 5,
+    bookedCount: 1,
+    isActive: true,
+    ...over,
+  };
+}
+
+function makeRequest(over: Partial<MakeUpRequest>): MakeUpRequest {
+  return {
+    id: 'req-1',
+    schoolSessionId: 'sess-dec-2026',
+    studentId: 'stu-1',
+    studentName: 'Yacine Benali',
+    studentPhone: '0555112233',
+    level: 'A1',
+    regularGroupId: 'A1A-DEC26',
+    submittedGroup: 'A1A-DEC26',
+    regularSchedule: 'Lundi & Mercredi 18:00-20:00',
+    regularTeacherId: 't-karim',
+    regularTeacherName: 'Karim',
+    missedLessonNumber: 4,
+    missedLessonTitle: 'Lektion 4 : Perfekt',
+    missedDate: '2026-11-30',
+    missedDateRaw: '30/11',
+    missedDates: ['2026-11-30'],
+    reason: 'Absence médicale',
+    submissionDate: '2026-11-29',
+    status: 'NEW',
+    priority: 'NORMAL',
+    availabilityStatus: 'NOT_CHECKED',
+    zoomStatus: 'MISSING',
+    auditLog: [],
+    ...over,
+  };
+}
+
+function baseFixtureData(): AppDataPayload {
+  const session = makeSession();
+  const timetable: TimetableSlot[] = [
+    // Student's own group A1A-DEC26 (misses Nov 30; ALSO has own class Dec 2 & Dec 7 & Dec 14!)
+    makeLesson({
+      id: 'tt-a1a-nov30',
+      groupId: 'A1A-DEC26',
+      groupName: 'A1A-DEC26',
+      date: '2026-11-30',
+      dayOfWeek: 1,
+      dayName: 'Lundi',
+      teacherName: 'Karim',
+      lessonTitle: 'Lektion 4 : Perfekt',
+      lessonNumber: 4,
+    }),
+    makeLesson({
+      id: 'tt-a1a-dec02',
+      groupId: 'A1A-DEC26',
+      groupName: 'A1A-DEC26',
+      date: '2026-12-02',
+      dayOfWeek: 3,
+      dayName: 'Mercredi',
+      teacherName: 'Karim',
+      lessonTitle: 'Lektion 5 : Dativ',
+      lessonNumber: 5,
+    }),
+    makeLesson({
+      id: 'tt-a1a-dec07',
+      groupId: 'A1A-DEC26',
+      groupName: 'A1A-DEC26',
+      date: '2026-12-07',
+      dayOfWeek: 1,
+      dayName: 'Lundi',
+      teacherName: 'Karim',
+      lessonTitle: 'Lektion 6',
+      lessonNumber: 6,
+    }),
+    // Group B (A1B-DEC26): teaches Lektion 4 on Dec 2 (CONFLICTS with A1A's regular class on Dec 2!),
+    // and teaches Lektion 4 again on Saturday Dec 5 (NO conflict for A1A!) and Monday Dec 14 morning
+    makeLesson({
+      id: 'tt-a1b-dec02',
+      groupId: 'A1B-DEC26',
+      groupName: 'A1B-DEC26',
+      date: '2026-12-02',
+      dayOfWeek: 3,
+      dayName: 'Mercredi',
+      startTime: '14:00',
+      endTime: '16:00',
+      teacherId: 't-salma',
+      teacherName: 'Salma',
+      lessonTitle: 'Lektion 4 : Perfekt',
+      lessonNumber: 4,
+    }),
+    makeLesson({
+      id: 'tt-a1b-dec05',
+      groupId: 'A1B-DEC26',
+      groupName: 'A1B-DEC26',
+      date: '2026-12-05',
+      dayOfWeek: 6,
+      dayName: 'Samedi',
+      startTime: '10:00',
+      endTime: '12:00',
+      teacherId: 't-salma',
+      teacherName: 'Salma',
+      lessonTitle: 'Lektion 4 : Perfekt',
+      lessonNumber: 4,
+    }),
+    // Group C (A1C-DEC26) with Karim on Sunday Dec 6 evening (NO conflict for A1A)
+    makeLesson({
+      id: 'tt-a1c-dec06',
+      groupId: 'A1C-DEC26',
+      groupName: 'A1C-DEC26',
+      date: '2026-12-06',
+      dayOfWeek: 7,
+      dayName: 'Dimanche',
+      startTime: '18:00',
+      endTime: '20:00',
+      teacherId: 't-karim',
+      teacherName: 'Karim',
+      lessonTitle: 'Lektion 4 : Perfekt',
+      lessonNumber: 4,
+    }),
+    // Conflicting teacher lesson on Dec 10 for Amina 18:00-20:00 (to test teacher overlap rule)
+    makeLesson({
+      id: 'tt-amina-busy-dec10',
+      groupId: 'A2A-DEC26',
+      groupName: 'A2A-DEC26',
+      level: 'A2',
+      date: '2026-12-10',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      teacherId: 't-amina',
+      teacherName: 'Amina',
+      lessonTitle: 'Lektion 2',
+      lessonNumber: 2,
+    }),
+  ];
+
+  const slots: MakeUpSlot[] = [
+    // Slot on Dec 10 18:00 with Amina -> TEACHER CONFLICT with tt-amina-busy-dec10!
+    makeSlot({
+      id: 'slot-teacher-conflict',
+      date: '2026-12-10',
+      dayOfWeek: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      teacherName: 'Amina',
+      lessonTitle: 'Lektion 4 : Perfekt',
+    }),
+    // Full slot on Dec 9
+    makeSlot({
+      id: 'slot-full',
+      date: '2026-12-09',
+      dayOfWeek: 'Mercredi',
+      startTime: '10:00',
+      endTime: '12:00',
+      teacherName: 'Nadia',
+      lessonTitle: 'Lektion 4 : Perfekt',
+      maxCapacity: 2,
+      bookedCount: 2,
+    }),
+    // Clean dedicated slot on Tuesday Dec 8 18:00-20:00
+    makeSlot({
+      id: 'slot-tue-dec08',
+      date: '2026-12-08',
+      dayOfWeek: 'Mardi',
+      startTime: '18:00',
+      endTime: '20:00',
+      teacherName: 'Nadia',
+      lessonTitle: 'Lektion 4 : Perfekt',
+      maxCapacity: 4,
+      bookedCount: 1,
+    }),
+  ];
+
+  return {
+    activeSessionId: session.id,
+    schoolSessions: [session],
+    teachers: [
+      { id: 't-karim', fullName: 'Karim', levels: ['A1'], activeSessions: [session.id] },
+      { id: 't-salma', fullName: 'Salma', levels: ['A1'], activeSessions: [session.id] },
+      { id: 't-amina', fullName: 'Amina', levels: ['A1', 'A2'], activeSessions: [session.id] },
+    ],
+    students: [
+      {
+        id: 'stu-1',
+        fullName: 'Yacine Benali',
+        email: 'yacine@odak.dz',
+        phone: '0555112233',
+        level: 'A1',
+        regularGroupId: 'A1A-DEC26',
+        regularSchedule: 'Lundi & Mercredi 18:00-20:00',
+        regularTeacherId: 't-karim',
+        schoolSessionId: session.id,
+      },
+    ],
+    timetable,
+    slots,
+    requests: [],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
+  const logs: string[] = [];
+  let passed = 0;
+  let failed = 0;
+
+  function check(name: string, cond: boolean, detail = '') {
+    if (cond) {
+      passed += 1;
+      logs.push(`PASS: ${name}`);
+    } else {
+      failed += 1;
+      logs.push(`FAIL: ${name}${detail ? ` — ${detail}` : ''}`);
+    }
+  }
+
+  resetPendingAgentActionsForTests();
+  const data = baseFixtureData();
+  const session = data.schoolSessions[0];
+
+  // =========================================================================
+  // PART A: 18 Intelligent Makeup Matching Scenarios
+  // =========================================================================
+
+  // 1. Valid request finds eligible candidates and ranks Karim's Sunday Dec 6 class or Group B Dec 5
+  const s1 = evaluateMakeupRequestForAgent(makeRequest({ id: 's1' }), data, { referenceDate: REF_DATE });
+  check('1. Valid request returns Suitable with candidate', s1.status === 'Suitable' && Boolean(s1.bestCandidate));
+
+  // 2. Bare date ("le 29" / "29") resolves dynamically to current Algiers month (2026-11-29)
+  const c2 = parseStudentMakeupConstraints({ missedDateRaw: 'le 29', missedDate: '', reason: '', level: 'A1', missedLessonTitle: '', missedLessonNumber: 0 }, [], [], REF_DATE);
+  check('2. Bare date "le 29" resolves to 2026-11-29', c2.interpretedMissedDates.includes('2026-11-29'), JSON.stringify(c2.interpretedMissedDates));
+
+  // 3. Compact group code "A1A/DEC26" resolves to "A1A-DEC26"
+  const s3 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's3', submittedGroup: 'A1A/DEC26', regularGroupId: 'A1A/DEC26' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('3. Compact group code A1A/DEC26 resolves to A1A-DEC26', s3.resolvedGroup === 'A1A-DEC26', s3.resolvedGroup || '');
+
+  // 4. Rule 2 CRITICAL: Student missed Nov 30, own group (A1A-DEC26) has regular lesson on Dec 2 ->
+  //    candidate A1B-DEC26 on Dec 2 MUST BE REJECTED, and Dec 5 (Sat) / Dec 6 (Sun) / Dec 8 (Tue) remain eligible!
+  const s4 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's4', submittedGroup: 'A1A/DEC26', reason: 'with Group B please' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  const dec02Rejected = s4.rejectedSummary.some(
+    (msg) => msg.includes('2026-12-02') && msg.toLowerCase().includes('groupe')
+  );
+  check(
+    '4. Own-group same-date conflict (Dec 2) rejected and selects Group B Dec 5 instead',
+    dec02Rejected && s4.bestCandidate?.date === '2026-12-05',
+    `rec=${s4.bestCandidate?.date}; rej=${JSON.stringify(s4.rejectedSummary)}`
+  );
+
+  // 5. Rule 3 CRITICAL: Teacher overlap conflict (Amina on Dec 10 18:00-20:00) rejected
+  const aminaRejected = s1.rejectedSummary.some(
+    (msg) => msg.includes('2026-12-10') && msg.toLowerCase().includes('enseignant')
+  );
+  check('5. Teacher double-booking on Dec 10 rejected', aminaRejected, JSON.stringify(s1.rejectedSummary));
+
+  // 6. Rule 1: Student's missed lesson occurrence itself (tt-a1a-nov30) is never proposed
+  const missedProposed = [s1.bestCandidate, ...s1.alternatives]
+    .filter(Boolean)
+    .some((c) => c!.lessonId === 'tt-a1a-nov30');
+  check('6. Missed occurrence itself never proposed', !missedProposed);
+
+  // 7. Hard constraint "seulement le lundi" when no other group offers Lektion 4 on a Monday (except A1A's own Dec 7!) -> No suitable session found
+  const s7 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's7', missedDateRaw: '30/11 — seulement le lundi' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('7. Hard constraint "seulement le lundi" strictly enforced -> No suitable session found', s7.status === 'No suitable session found');
+
+  // 8. Hard exclusion "pas mardi" excludes Dec 8 Tuesday dedicated slot
+  const s8 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's8', missedDateRaw: '30/11', reason: 'pas le mardi s’il vous plaît' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  const tueChosen = [s8.bestCandidate, ...s8.alternatives]
+    .filter(Boolean)
+    .some((c) => c!.date === '2026-12-08');
+  check('8. Forbidden weekday "pas le mardi" excludes Dec 8 Tuesday', !tueChosen);
+
+  // 9. Hard after-date constraint ("uniquement après le 7 décembre") excludes Dec 5 & Dec 6, picks Dec 8
+  const s9 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's9', missedDateRaw: '30/11', reason: 'uniquement après le 7 décembre' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('9. Hard after-date picks Dec 8 (excludes Dec 5/6)', s9.bestCandidate?.date === '2026-12-08', s9.bestCandidate?.date || '');
+
+  // 10. Soft preference ("would prefer Thursday") keeps Friday/Saturday/Sunday fallback when Thursday unavailable
+  const s10 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's10', missedDateRaw: '30/11', reason: 'I would prefer Thursday if possible' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('10. Soft preference preserves Suitable fallback when preferred day unavailable', s10.status === 'Suitable' && Boolean(s10.bestCandidate));
+
+  // 11. Group preference "with Group B" boosts A1B-DEC26 Dec 5 above same-teacher Karim Dec 6
+  const s11 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's11', missedDateRaw: '30/11', reason: 'with Group B if possible' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('11. Group preference "with Group B" ranks A1B-DEC26 Dec 5 #1', s11.bestCandidate?.groupName === 'A1B-DEC26', s11.bestCandidate?.groupName || '');
+
+  // 12. Teacher preference "avec Karim" ranks Karim Dec 6 #1
+  const s12 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's12', missedDateRaw: '30/11', reason: 'de préférence avec Karim' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('12. Teacher preference "avec Karim" ranks Karim #1', s12.bestCandidate?.teacherName === 'Karim', s12.bestCandidate?.teacherName || '');
+
+  // 13. Contradiction ("seulement lundi" + "pas lundi") -> Student message unclear
+  const s13 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's13', missedDateRaw: '30/11 — seulement lundi mais pas lundi' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('13. Contradictory weekdays -> Student message unclear', s13.status === 'Student message unclear', s13.status);
+
+  // 14. Vague/uninterpretable message with no clear missed date/lesson -> Student message unclear
+  const s14 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's14', missedDate: '', missedDateRaw: 'comme vous voulez merci', missedDates: [], missedLessonNumber: 0, missedLessonTitle: '', reason: 'je sais pas trop' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('14. Vague message -> Student message unclear', s14.status === 'Student message unclear', s14.status);
+
+  // 15. Full capacity slot (slot-full, Dec 9) is excluded with capacity reason
+  const fullExcluded = s1.rejectedSummary.some(
+    (msg) => msg.includes('2026-12-09') && msg.toLowerCase().includes('complèt')
+  );
+  check('15. Full capacity slot rejected cleanly', fullExcluded, JSON.stringify(s1.rejectedSummary));
+
+  // 16. Incompatible level (B2 request against A1-only candidates) -> No suitable session found
+  const s16 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's16', level: 'B2', submittedGroup: 'B2A-DEC26', regularGroupId: 'B2A-DEC26', missedDateRaw: '30/11' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('16. Incompatible level / no B2 group -> Needs review or No suitable session found', s16.status === 'Needs review' || s16.status === 'No suitable session found');
+
+  // 17. Unverified group -> Needs review with explanation & verbatim quote preserved
+  const s17 = evaluateMakeupRequestForAgent(
+    makeRequest({ id: 's17', submittedGroup: 'GROUPE INCONNU XYZ', regularGroupId: 'GROUPE INCONNU XYZ', missedDateRaw: '30/11' }),
+    data,
+    { referenceDate: REF_DATE }
+  );
+  check('17. Unresolved group -> Needs review with quoted message', s17.status === 'Needs review' && s17.originalStudentMessage.includes('30/11'));
+
+  // 18. Bulk batch evaluation aggregates all outcomes faithfully
+  data.requests = [
+    makeRequest({ id: 'req-ok', studentName: 'Amine', submittedGroup: 'A1A/DEC26', missedDateRaw: '30/11' }),
+    makeRequest({ id: 'req-none', studentName: 'Lina', submittedGroup: 'A1A/DEC26', missedDateRaw: '30/11 — seulement le lundi' }),
+    makeRequest({ id: 'req-unclear', studentName: 'Sami', missedDate: '', missedDateRaw: 'n’importe quand', missedDates: [], missedLessonNumber: 0, missedLessonTitle: '', reason: 'aucune idée' }),
+    makeRequest({ id: 'req-rev', studentName: 'Meriem', submittedGroup: 'MYSTERE', regularGroupId: 'MYSTERE', missedDateRaw: '30/11' }),
+  ];
+  const batch = analyzeMakeupRequestsBatch(data, { sessionId: session.id, onlyUntreated: false, referenceDate: REF_DATE });
+  check(
+    '18. Bulk batch summary counts match exact per-request statuses',
+    batch.counts.total === 4 &&
+      batch.counts.suitable === 1 &&
+      batch.counts.noSuitable === 1 &&
+      batch.counts.unclear === 1 &&
+      batch.counts.needsReview === 1,
+    JSON.stringify(batch.counts)
+  );
+
+  // =========================================================================
+  // PART B: Agent Tool Registry Security & Confirmation-Gated Mutations
+  // =========================================================================
+
+  const toolNames = ORM_AGENT_TOOL_DECLARATIONS.map((d) => d.name || '');
+  check(
+    'Security: Zero delete/drop/truncate/reset/sql tools registered',
+    !toolNames.some((n) => /delete|drop|truncate|reset|sql|query_db|migrate/i.test(n)) &&
+      toolNames.includes('analyze_makeup_requests') &&
+      toolNames.includes('propose_makeup_assignments')
+  );
+
+  const ctx: AgentToolContext = {
+    user: ADMIN_USER,
+    activeSessionId: session.id,
+    language: 'fr',
+    referenceDate: REF_DATE,
+    artifacts: {},
+  };
+
+  // Read tool populates report artifact without mutating
+  const ov = await executeAgentTool('get_workspace_overview', {}, ctx, data);
+  check('Read tool get_workspace_overview populates report artifact', ov.ok && Boolean(ctx.artifacts.report?.metrics.length));
+
+  // Search planning finds Group B Saturday lesson
+  const sp = await executeAgentTool('search_planning', { group: 'A1B', weekday: 'Samedi' }, ctx, data);
+  check('Search planning finds Group B Saturday lesson', sp.ok && Boolean(ctx.artifacts.planningResults?.some((l) => l.id === 'tt-a1b-dec05')));
+
+  // Conflict check confirms Dec 2 conflicts for A1A-DEC26 and Amina 18:00 Dec 10 conflicts for teacher
+  const ccGroup = await executeAgentTool('check_schedule_conflicts', { date: '2026-12-02', groupName: 'A1A-DEC26' }, ctx, data);
+  const ccTeacher = await executeAgentTool('check_schedule_conflicts', { date: '2026-12-10', startTime: '18:00', endTime: '20:00', teacherName: 'Amina' }, ctx, data);
+  check(
+    'Conflict check detects both regular group same-date conflict and teacher overlap',
+    (ccGroup.data as any)?.hasGroupConflict === true && (ccTeacher.data as any)?.hasTeacherConflict === true
+  );
+
+  // Mutation proposal creates confirmation token WITHOUT modifying state
+  const propRes = await executeAgentTool(
+    'propose_makeup_assignments',
+    { items: [{ requestId: 'req-ok', lessonId: 'tt-a1b-dec05', scheduledDate: '2026-12-05' }] },
+    ctx,
+    data
+  );
+  const confToken = ctx.artifacts.pendingConfirmations?.[0]?.confirmationToken || '';
+  check(
+    'Mutation proposal generates token and leaves request status NEW before confirm',
+    propRes.ok && Boolean(confToken) && data.requests.find((r) => r.id === 'req-ok')?.status === 'NEW'
+  );
+
+  // Wrong user cannot confirm another user's token
+  const wrongUserOut = await executePendingAgentAction(confToken, OTHER_USER);
+  check('Wrong user receives 403 FORBIDDEN_CONFIRMATION', wrongUserOut.status === 403 && wrongUserOut.error === 'FORBIDDEN_CONFIRMATION');
+
+  // Unknown token returns 404
+  const missingOut = await executePendingAgentAction('act-nonexistent', ADMIN_USER);
+  check('Unknown confirmation token returns 404', missingOut.status === 404);
+
+  // In-memory store adapter for isolated confirm execution (ZERO real DB touch)
+  let inMem = structuredClone(data);
+  const memStore = {
+    get: async () => inMem,
+    save: async (patch: Partial<AppDataPayload>) => {
+      inMem = { ...inMem, ...patch };
+      return inMem;
+    },
+  };
+
+  // Correct user confirms -> saves APPROVED + updates request in memory store
+  const confirmOk = await executePendingAgentAction(confToken, ADMIN_USER, {
+    referenceDate: REF_DATE,
+    store: memStore,
+  });
+  check(
+    'Authorized user confirm commits APPROVED makeup assignment after revalidation',
+    confirmOk.ok && confirmOk.status === 200 && inMem.requests.find((r) => r.id === 'req-ok')?.status === 'APPROVED'
+  );
+
+  // Duplicate confirm returns duplicate: true without re-executing
+  const dupOut = await executePendingAgentAction(confToken, ADMIN_USER, {
+    referenceDate: REF_DATE,
+    store: memStore,
+  });
+  check(
+    'Duplicate confirmation is blocked cleanly with duplicate: true',
+    dupOut.ok && dupOut.results?.[0]?.duplicate === true
+  );
+
+  // Cancel flow prevents mutation
+  const propSync = await executeAgentTool('propose_sheets_sync', { schoolSessionId: session.id }, ctx, data);
+  const syncToken = ctx.artifacts.pendingConfirmations?.[1]?.confirmationToken || '';
+  const cancelOut = await executePendingAgentAction(syncToken, ADMIN_USER, { cancel: true });
+  check('Cancel pending action marks cancelled without syncing', propSync.ok && cancelOut.ok && cancelOut.cancelled === true);
+
+  // Planning lesson update optimistic lock & commit
+  const propTt = await executeAgentTool(
+    'propose_planning_lesson_update',
+    { lessonId: 'tt-a1b-dec05', schoolSessionId: session.id, startTime: '11:00', endTime: '13:00' },
+    ctx,
+    inMem
+  );
+  const ttToken = ctx.artifacts.pendingConfirmations?.[2]?.confirmationToken || '';
+  const ttCommit = await executePendingAgentAction(ttToken, ADMIN_USER, { store: memStore });
+  check(
+    'Planning lesson update confirmation updates startTime cleanly',
+    propTt.ok && ttCommit.ok && ttCommit.updatedLesson?.startTime === '11:00'
+  );
+
+  // =========================================================================
+  // PART C: Multi-Step Gemini Agent Orchestration & Voice Transcription
+  // =========================================================================
+
+  let turnCall = 0;
+  const agentTurn = await runORMAgentTurn({
+    message: 'Analyse les demandes en attente',
+    history: [],
+    toolContext: {
+      user: ADMIN_USER,
+      activeSessionId: session.id,
+      language: 'fr',
+      referenceDate: REF_DATE,
+      artifacts: {},
+    },
+    todayAlgiers: '2026-11-29',
+    tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+    executeTool: (name, args, c) => executeAgentTool(name, args, c, data),
+    agentGenerate: async () => {
+      turnCall += 1;
+      if (turnCall === 1) {
+        return {
+          functionCalls: [{ id: 'fc-1', name: 'analyze_makeup_requests', args: { onlyUntreated: true } }],
+        };
+      }
+      return {
+        text: 'Analyse terminée : 1 demande éligible, 1 aucun créneau, 1 message imprécis, 1 à vérifier.',
+      };
+    },
+  });
+  check(
+    'Multi-step runORMAgentTurn executes tool loop and returns final grounded response + proposals',
+    turnCall === 2 &&
+      agentTurn.toolSteps.length === 1 &&
+      agentTurn.toolSteps[0].status === 'done' &&
+      (agentTurn.artifacts.proposals?.length || 0) === 4
+  );
+
+  // Voice transcription validation & mocked gemini-3.5-transcribe call
+  const voiceOk = await transcribeVoiceAudio(Buffer.from('fake-webm-bytes').toString('base64'), 'audio/webm;codecs=opus', {
+    generate: async (args) => {
+      check('Voice transcription targets gemini-3.5-transcribe', args.model === 'gemini-3.5-transcribe');
+      return 'Analyse les demandes du groupe A1A';
+    },
+  });
+  check('Voice transcription returns cleaned transcript', voiceOk.transcript === 'Analyse les demandes du groupe A1A');
+
+  let badMimeCaught = false;
+  try {
+    await transcribeVoiceAudio('YWJj', 'image/png', { generate: async () => 'x' });
+  } catch (err) {
+    badMimeCaught = err instanceof GeminiError && err.code === 'GEMINI_BAD_RESPONSE';
+  }
+  check('Voice transcription rejects non-audio MIME types', badMimeCaught);
+
+  // =========================================================================
+  // PART D: Mobile Redesign + Untouched Desktop + Prohibited Token Safety
+  // =========================================================================
+
+  const srcRoot = path.resolve(process.cwd(), 'src');
+  if (fs.existsSync(srcRoot)) {
+    const headerSrc = fs.readFileSync(path.join(srcRoot, 'components/layout/Header.tsx'), 'utf-8');
+    const sidebarSrc = fs.readFileSync(path.join(srcRoot, 'components/layout/Sidebar.tsx'), 'utf-8');
+    const mobileNavSrc = fs.readFileSync(path.join(srcRoot, 'components/layout/MobileNav.tsx'), 'utf-8');
+    const chatSrc = fs.readFileSync(path.join(srcRoot, 'components/ai/ORMAgentChat.tsx'), 'utf-8');
+
+    check(
+      'Desktop Header and Sidebar remain untouched (zero AI chat modal/trigger coupling inside desktop topbar)',
+      !headerSrc.includes('ORMAgentChat') &&
+        !headerSrc.includes('onToggleAgent') &&
+        !sidebarSrc.includes('onToggleAgent') &&
+        headerSrc.includes('DesktopSessionDropdown')
+    );
+    check(
+      'MobileNav has rounded floating pill bar, 5 items, centered circular AI trigger, and Plus menu',
+      mobileNavSrc.includes('rounded-full') &&
+        mobileNavSrc.includes('grid-cols-5') &&
+        mobileNavSrc.includes('onToggleAgent') &&
+        mobileNavSrc.includes('role="menu"')
+    );
+    check(
+      'UI .tsx files contain zero forbidden tokens (Sparkles, gemini-, GEMINI_API_KEY, pink)',
+      !/Sparkles|gemini-|GEMINI_API_KEY|pink/i.test(mobileNavSrc + chatSrc)
+    );
+  }
+
+  return { passed, failed, logs };
+}

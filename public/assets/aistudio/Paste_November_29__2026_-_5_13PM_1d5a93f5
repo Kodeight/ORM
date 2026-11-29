@@ -1,0 +1,1085 @@
+ORM — AI AGENT INTEGRATION & MOBILE NAVBAR REDESIGN
+
+Full Implementation Master Prompt
+
+Your task is to implement a complete AI Agent integration inside ORM and redesign the mobile bottom navigation bar.
+
+This is not just a UI task. The AI must be a functional assistant capable of retrieving real application data, analyzing it, using authorized tools, and executing actual operations through ORM’s existing backend.
+
+The mobile navbar must also be redesigned to look and feel like a modern native mobile application, using the attached screenshot as the visual reference for its shape, spacing, proportions, and navigation layout.
+
+⸻
+
+PART 1 — ABSOLUTE DATABASE SAFETY
+
+ORM contains important existing data. There is no verified backup available.
+
+Treat the current database as production data that must be preserved.
+
+Strictly forbidden
+
+NEVER:
+
+* Delete existing database records.
+* Delete students, requests, sessions, planning entries, or other data.
+* Reset, wipe, truncate, recreate, or drop the database or tables.
+* Run destructive migrations.
+* Reset Prisma.
+* Perform destructive database pushes.
+* Run seed operations that overwrite or duplicate existing data.
+* Overwrite existing records blindly.
+* Perform uncontrolled bulk modifications.
+* Change database credentials, connection strings, or database targets.
+* Use production data to conduct risky tests.
+* Modify unrelated records as part of a requested operation.
+
+Do not execute destructive commands such as:
+
+* prisma migrate reset
+* prisma db push --force-reset
+* TRUNCATE
+* DROP
+* Any equivalent destructive operation.
+
+Database protection must be architectural
+
+Do not rely exclusively on a system prompt telling the AI not to damage data.
+
+The AI agent must:
+
+* Have no direct database access.
+* Have no unrestricted Prisma access.
+* Have no SQL execution capability.
+* Have no unrestricted backend function access.
+* Have no deletion tools.
+* Have access only to explicitly registered and permission-controlled tools.
+
+Every backend operation must independently validate its inputs and permissions.
+
+For any modification:
+
+1. Retrieve the target record.
+2. Verify its identity.
+3. Read its current state.
+4. Validate the intended modification.
+5. Check relevant conflicts and dependencies.
+6. Execute only the requested operation.
+7. Verify the result.
+8. Report exactly what changed.
+
+If a schema modification or potentially risky database operation is necessary, STOP and explain it before proceeding.
+
+Preserve all existing IDs, relationships, records, statuses, historical information, requests, students, planning data, and session data.
+
+⸻
+
+PART 2 — BUILD A REAL AI AGENT, NOT A BASIC CHATBOT
+
+2.1 Core objective
+
+Integrate a genuinely functional AI agent into ORM.
+
+The agent must be capable of understanding natural-language instructions, retrieving information, selecting appropriate tools, executing multi-step workflows, analyzing results, and performing authorized actions.
+
+It should not merely answer questions with text or tell the user to navigate to another page and perform the task manually.
+
+The agent should act as an operational assistant inside ORM.
+
+2.2 AI provider
+
+Reuse ORM’s existing Gemini integration, API configuration, and available infrastructure wherever possible.
+
+Do not unnecessarily introduce:
+
+* A new AI provider.
+* Additional paid services.
+* Duplicate API infrastructure.
+* Unnecessary API keys.
+* Unnecessary backend services.
+
+Investigate the current Gemini integration before implementing anything.
+
+Use Gemini’s tool/function calling capabilities where appropriate.
+
+2.3 Agent architecture
+
+Implement a secure tool-based architecture similar to:
+
+ORM
+│
+├── AI CHAT INTERFACE
+│
+├── GEMINI AGENT
+│   ├── Intent understanding
+│   ├── Conversation context
+│   ├── Task reasoning
+│   ├── Tool selection
+│   └── Result interpretation
+│
+├── RESTRICTED TOOL REGISTRY
+│   ├── Planning tools
+│   ├── Makeup request tools
+│   ├── Synchronization tools
+│   ├── Search tools
+│   ├── Reporting tools
+│   └── Other authorized ORM capabilities
+│
+├── SECURITY & VALIDATION
+│   ├── Permissions
+│   ├── Input validation
+│   ├── Conflict checking
+│   ├── Confirmation requirements
+│   ├── Execution protection
+│   └── Logging
+│
+└── EXISTING ORM BACKEND
+    ├── Services
+    ├── APIs
+    ├── Database
+    ├── Planning
+    ├── Requests
+    └── Integrations
+
+Gemini decides what needs to happen.
+
+ORM’s backend decides whether it is permitted, valid, safe, and executable.
+
+The AI must never bypass existing ORM business logic.
+
+⸻
+
+PART 3 — AGENT CAPABILITIES
+
+The agent should be modular and extensible.
+
+3.1 Planning
+
+The agent should be able to:
+
+* Search planning entries.
+* Retrieve planning details.
+* Search by level, group, teacher, lesson, date, or session where applicable.
+* Retrieve a group’s schedule.
+* Retrieve a teacher’s schedule.
+* Identify planned lessons.
+* Find available sessions.
+* Detect group conflicts.
+* Detect teacher conflicts.
+* Suggest alternative dates.
+* Modify authorized planning entries.
+* Verify planning changes.
+
+Examples:
+
+* “Show me Group A’s planning for next week.”
+* “What lessons does Karim have tomorrow?”
+* “Find the closest session for this makeup.”
+* “Move lesson 4 for Group B to December 5.”
+* “Check if this date is available before modifying the planning.”
+
+The agent must use real ORM planning data.
+
+It must never invent groups, teachers, dates, lesson numbers, or sessions.
+
+3.2 Makeup requests
+
+The agent should be able to:
+
+* Retrieve makeup requests.
+* Search requests.
+* Analyze student messages.
+* Identify missed lessons.
+* Understand the student’s written request.
+* Search for replacement sessions.
+* Check scheduling conflicts.
+* Rank candidate sessions.
+* Generate makeup proposals.
+* Identify requests that have no suitable match.
+* Execute approved makeup operations using existing ORM functionality.
+* Verify completed operations.
+
+Detailed makeup matching requirements are described in PART 4.
+
+3.3 Synchronization
+
+The agent should be able to use the existing synchronization functionality.
+
+It should:
+
+* Check synchronization status.
+* Determine whether synchronization is necessary.
+* Execute the existing synchronization operation when authorized.
+* Inspect results.
+* Identify failures.
+* Report successful, failed, skipped, and incomplete operations.
+* Explain synchronization errors.
+* Avoid duplicate operations.
+
+Do not rebuild or duplicate the synchronization system.
+
+Before executing a synchronization, inspect the existing workflow and understand what records it can modify.
+
+Never use real synchronization operations merely as a test.
+
+3.4 Data search
+
+The agent should be able to search authorized ORM information, including:
+
+* Students.
+* Groups.
+* Levels.
+* Teachers.
+* Planning entries.
+* Makeup requests.
+* Sessions.
+* Relevant existing records.
+
+Use actual database information.
+
+Respect existing application permissions.
+
+3.5 Reporting and analysis
+
+Allow the agent to generate reports and answer questions based on real data.
+
+Examples:
+
+* Makeup request counts.
+* Pending requests.
+* Processed requests.
+* Requests by level.
+* Requests by group.
+* Planning summaries.
+* Teacher workloads.
+* Scheduling conflicts.
+* Synchronization reports.
+* Data inconsistencies.
+* Relevant statistics.
+
+Do not fabricate numbers.
+
+⸻
+
+PART 4 — INTELLIGENT MAKEUP REQUEST MATCHING
+
+This functionality must work with ORM’s existing makeup request structure.
+
+Do not create additional student form fields.
+
+Do not redesign the student submission form.
+
+4.1 Use existing request data
+
+Work with the actual available request information, including:
+
+* Student.
+* Level.
+* Group.
+* Missed lesson.
+* Date du cours manqué.
+
+The most important field for understanding the student’s request is:
+
+Date du cours manqué
+
+The agent must read the actual text inside this field.
+
+It must not assume this field contains only a date or a simple value.
+
+Students may explain their request, their availability, their preferences, or additional circumstances within this field.
+
+The AI must interpret the original text intelligently.
+
+Do not create imaginary fields such as preferred teacher, preferred day, or preferred group.
+
+Extract such information only if the student actually mentions it in their message.
+
+4.2 Analyze the student message
+
+For each request:
+
+1. Retrieve the actual request.
+2. Read Date du cours manqué.
+3. Interpret the student’s message.
+4. Identify any explicit scheduling requirements.
+5. Identify any preferences.
+6. Identify the missed lesson.
+7. Identify the original missed lesson date using actual data.
+8. Resolve the student’s level and group.
+9. Search the real ORM planning.
+
+The AI must distinguish between a requirement and a preference.
+
+Examples:
+
+* “I can only attend on Monday.” → Hard constraint.
+* “I would prefer Monday.” → Preference.
+* “I would like to attend with Group B.” → Group preference.
+* “I want to catch up with Karim.” → Teacher preference.
+* “Any group is fine.” → No group restriction.
+* No additional information → Perform normal session matching.
+
+Preserve the original student message.
+
+Do not silently ignore relevant information.
+
+If the message is ambiguous or contradictory, flag it for review rather than inventing an interpretation.
+
+4.3 Find the closest valid makeup session
+
+The agent must search the actual ORM planning for the closest compatible session relative to the original missed lesson.
+
+The goal is:
+
+Find the closest suitable session, not simply the closest date.
+
+Candidates must be evaluated based on:
+
+1. Scheduling validity.
+2. Conflict safety.
+3. Compatibility with the missed lesson.
+4. Level compatibility.
+5. Existing planning.
+6. Student’s explicit requirements.
+7. Student’s expressed preferences.
+8. Date proximity.
+
+The closest date is a ranking criterion, not permission to create a conflict.
+
+4.4 Mandatory date and conflict rules
+
+Rule 1 — Never use the missed lesson’s original date
+
+The makeup must not be scheduled on the same date as the original missed lesson.
+
+Rule 2 — Check the student’s original group
+
+Before proposing any candidate date, check the student’s original group’s actual planning.
+
+If the group already has a lesson scheduled on the candidate date, reject that candidate date.
+
+Example:
+
+* Missed lesson: November 30.
+* Candidate makeup: December 2.
+* Student’s original group already has a lesson on December 2.
+
+December 2 must be rejected for that student.
+
+Do not schedule a student for a makeup on a date that conflicts with their own group’s scheduled lesson.
+
+Rule 3 — Teacher availability
+
+Check the candidate teacher’s actual planning.
+
+Reject any candidate that creates a teacher conflict.
+
+Rule 4 — Group availability
+
+Verify that the candidate session is compatible with the group and does not violate relevant planning restrictions.
+
+Rule 5 — Lesson compatibility
+
+The makeup must be appropriate for the missed lesson and the student’s level.
+
+Do not select an arbitrary session merely because its date is close.
+
+Rule 6 — Real sessions only
+
+Every candidate must exist in the actual planning.
+
+Never generate fictional sessions or times.
+
+4.5 Candidate search and ranking
+
+Search nearby sessions first.
+
+If the nearest candidate is invalid, continue searching farther.
+
+The system should:
+
+* Prefer the closest valid session.
+* Respect explicit student requirements.
+* Prioritize preferences when possible.
+* Check the student’s own group planning.
+* Check teacher conflicts.
+* Check group conflicts.
+* Verify lesson compatibility.
+* Rank candidates by suitability and date proximity.
+* Return alternative valid sessions where useful.
+
+If the student’s requested teacher, group, day, or time cannot be accommodated, explain that instead of silently ignoring it.
+
+If no valid candidate exists:
+
+No suitable makeup session found.
+
+Provide the reason and optionally show the closest rejected candidates with explanations.
+
+Do not force an assignment.
+
+4.6 Bulk analysis
+
+The agent must support analyzing multiple written makeup requests simultaneously.
+
+Example:
+
+Analyze all makeup requests and find the closest suitable sessions. Read each student’s message and respect any conditions they mention. Make sure nobody is scheduled on a date when their original group already has a lesson. Give me the complete list before making any changes.
+
+The agent should:
+
+1. Retrieve the relevant requests.
+2. Read each student’s message.
+3. Identify the missed lesson and original date.
+4. Identify level and group.
+5. Search actual planning.
+6. Generate candidate sessions.
+7. Check all relevant conflicts.
+8. Rank candidates.
+9. Generate a consolidated list.
+10. Identify requests without suitable matches.
+11. Present the results for review.
+12. Execute only approved changes.
+13. Revalidate before execution.
+14. Verify all executed operations.
+
+4.7 Proposal format
+
+Each makeup proposal should include, where available:
+
+* Student.
+* Level.
+* Original group.
+* Missed lesson.
+* Original missed date.
+* Original student message.
+* Extracted requirements/preferences.
+* Proposed makeup date.
+* Proposed time.
+* Proposed group.
+* Proposed teacher.
+* Actual session/lesson information.
+* Reason for selecting the session.
+* Conflict verification.
+* Alternative candidates.
+* Proposal status.
+
+Possible statuses:
+
+* Suitable
+* Needs review
+* No suitable session found
+* Student message unclear
+
+Present multiple requests in a clear consolidated table or organized list.
+
+4.8 Confirmation and execution
+
+When multiple makeup sessions are proposed:
+
+* Present the entire list first.
+* Clearly distinguish valid proposals from uncertain matches.
+* Allow the user to review.
+* Require confirmation before bulk execution.
+* Recheck conflicts immediately before execution.
+* Execute only approved assignments.
+* Verify resulting records.
+* Report success and failure separately.
+
+Never silently skip failed operations.
+
+Never report that a request was processed unless the backend confirms it.
+
+⸻
+
+PART 5 — REAL AGENT EXECUTION
+
+The agent must be capable of carrying out tasks, not just generating plans.
+
+Task execution workflow
+
+For a request:
+
+User instruction
+      ↓
+Understand the task
+      ↓
+Determine required information
+      ↓
+Select authorized tools
+      ↓
+Retrieve actual data
+      ↓
+Analyze and validate
+      ↓
+Check conflicts and safety
+      ↓
+Execute if permitted
+      ↓
+Verify actual result
+      ↓
+Report to user
+
+The agent should be able to execute multi-step workflows without asking the user to manually perform each intermediate step.
+
+Confirmation requirements
+
+Read operations
+
+Search, retrieve, inspect, count, summarize, compare, and analyze operations can generally execute directly.
+
+Controlled operations
+
+Operations such as:
+
+* Creating makeup assignments.
+* Modifying planning.
+* Editing records.
+* Bulk processing.
+* Synchronization.
+
+Must follow existing ORM authorization and validation and require confirmation where appropriate.
+
+Restricted operations
+
+Deletion, destructive database operations, resets, uncontrolled bulk changes, and other unsafe operations must not be available to the AI.
+
+⸻
+
+PART 6 — CHATBOT UI
+
+Create a modern, polished ORM chatbot interface.
+
+Requirements
+
+* User messages.
+* AI messages.
+* Conversational history.
+* Follow-up context.
+* Text input.
+* Loading states.
+* Streaming response if supported.
+* Tool execution indicators.
+* Multi-step task progress.
+* Structured reports.
+* Planning results.
+* Makeup proposals.
+* Confirmation interfaces.
+* Error states.
+* Responsive layout.
+* Close and reopen behavior.
+* Conversation context preservation when navigating.
+
+The chat must feel like a native ORM feature.
+
+Do not create a decorative chatbot that has no real backend capabilities.
+
+Voice input
+
+Investigate whether the current Gemini integration supports the required audio capabilities.
+
+If supported, implement voice input appropriately.
+
+If direct audio input is unavailable:
+
+* Use a suitable speech-to-text implementation.
+* Transcribe the user’s speech.
+* Send the transcription through the existing agent.
+* Show the recognized text.
+* Support French, English, Arabic, and mixed-language input as far as the implementation allows.
+
+Do not falsely claim support for direct audio processing if the selected model/API does not support it.
+
+Avoid unnecessarily expensive infrastructure.
+
+⸻
+
+PART 7 — MOBILE NAVBAR REDESIGN
+
+IMPORTANT
+
+The attached screenshot is the design reference.
+
+The screenshot is intended to guide the navbar’s:
+
+* Rounded geometry.
+* Container proportions.
+* Navigation spacing.
+* Icon placement.
+* Touch-friendly sizing.
+* Active-state appearance.
+* Overall native-app feel.
+
+Do not copy the screenshot’s colors, branding, or visual theme blindly.
+
+Use ORM’s existing navbar style and design language.
+
+7.1 Scope
+
+Redesign the mobile navbar only.
+
+The desktop/PC navbar must remain completely untouched.
+
+Do not modify:
+
+* Desktop navbar layout.
+* Desktop navbar styling.
+* Desktop icons.
+* Desktop spacing.
+* Desktop navigation behavior.
+* Desktop navigation structure.
+* Desktop breakpoints unnecessarily.
+
+Keep desktop navbar visually and functionally identical to its current implementation.
+
+Isolate mobile navbar styles and behavior to prevent desktop regressions.
+
+7.2 Visual direction
+
+The current mobile navbar is too rectangular.
+
+Redesign it into a modern, rounded mobile navigation component inspired by the attached screenshot.
+
+The navbar should have:
+
+* A wide rounded container.
+* Fully rounded ends or strongly rounded corners.
+* Smooth, consistent geometry.
+* Comfortable spacing between navigation items.
+* Properly centered icons.
+* Comfortable touch targets.
+* Standard native-app-like proportions.
+* Appropriate spacing around the navbar.
+* A clean, balanced appearance.
+* A restrained active state.
+* No unnecessary decoration.
+
+Keep the existing visual style
+
+Do not introduce a new visual system.
+
+Do not add Liquid Glass.
+
+Do not add a new blur-heavy design.
+
+Do not redesign the entire ORM mobile UI.
+
+Keep the existing navbar’s colors, visual language, and general style where possible.
+
+The primary change should be the navbar’s shape, layout, spacing, and hierarchy.
+
+The result should feel like a standard modern mobile application navbar rather than a rectangular website navigation bar.
+
+7.3 Five primary navbar items
+
+The mobile navbar must contain exactly five primary items:
+
+┌─────────────────────────────────────────────────────────────┐
+│                                                         │
+│  HOME       REQUESTS        AI        PLANNING       +   │
+│   🏠          📋           ✦            📅           +   │
+│                                                         │
+└─────────────────────────────────────────────────────────────┘
+
+The actual icons must use ORM’s existing icon library and appropriate existing assets.
+
+The layout:
+
+Position	Item	Action
+1 — Left	Dashboard / Home	Navigate to dashboard
+2 — Left-center	Demandes / Requests	Navigate to requests
+3 — Center	AI Chatbot	Open AI assistant
+4 — Right-center	Plannings	Navigate to planning
+5 — Right	Plus	Open additional destinations
+
+All five items must be evenly and naturally positioned, with the AI button occupying the exact visual center.
+
+7.4 Center AI button
+
+The AI chatbot must be the centerpiece of the mobile navbar.
+
+Requirements:
+
+* Exactly centered.
+* Larger than the other navbar icons.
+* Circular shape.
+* Rounded circle background.
+* Visually distinct from regular navigation icons.
+* Balanced size.
+* Comfortable touch target.
+* Modern mobile-app style.
+* Subtle emphasis.
+* No oversized floating element that disrupts the navbar proportions.
+
+The chatbot button should feel like a central action integrated into the navbar, not an unrelated floating button.
+
+It must open the chatbot directly.
+
+It must not behave like a regular route navigation item.
+
+Use an appropriate AI/chat icon.
+
+The larger center button must not cause the navbar to become distorted, excessively tall, or unbalanced.
+
+7.5 Primary navigation items
+
+Dashboard
+
+Navigate to the existing dashboard/home route.
+
+Demandes
+
+Navigate to the existing requests page.
+
+AI Assistant
+
+Open the ORM AI chat interface.
+
+Plannings
+
+Navigate to the existing planning page.
+
+Plus
+
+Open an additional navigation menu containing the destinations currently available in the mobile navigation but removed from the primary five-item layout.
+
+The Plus menu should reuse existing routes and navigation destinations.
+
+Do not invent routes.
+
+Do not remove existing functionality.
+
+The Plus menu must be accessible, touch-friendly, responsive, and positioned correctly so that it is not clipped by the navbar or screen edges.
+
+7.6 Remove the redundant navbar item
+
+Remove the redundant mobile primary-navbar icon/item identified in the existing implementation and move its destination into the Plus menu, together with other secondary destinations where appropriate.
+
+Do not remove its underlying page or functionality.
+
+It must remain accessible through the Plus menu.
+
+Inspect the existing navigation before deciding exactly which destination should be relocated.
+
+7.7 Spacing and proportions
+
+The navbar should follow standard native mobile navigation proportions.
+
+* Proper horizontal padding.
+* Balanced space between items.
+* No icons crowded together.
+* No excessive empty gaps.
+* Consistent standard icon sizes.
+* Larger central chatbot icon.
+* Comfortable distance from the screen edges.
+* Appropriate bottom spacing.
+* Proper iPhone safe-area handling.
+* Touch-friendly targets.
+* Avoid unnecessary labels if they make the bar crowded.
+* If labels are already part of ORM’s existing mobile design, preserve or adapt them carefully.
+
+The navbar should feel like one cohesive component.
+
+7.8 Active states
+
+Use subtle active-state feedback.
+
+Avoid bulky rectangular active highlights.
+
+Use the existing ORM visual style to implement an understated indicator, background, color change, or other appropriate treatment.
+
+Transitions should be smooth and restrained.
+
+Do not cause layout shifts when changing tabs.
+
+7.9 Mobile responsiveness
+
+The redesigned navbar must work across different mobile widths.
+
+Verify:
+
+* Narrow phones.
+* Standard iPhones.
+* Larger mobile screens.
+* Safe areas.
+* Portrait orientation.
+* Different screen sizes.
+* Touch interactions.
+* Navbar height.
+* Page content overlap.
+* Plus menu positioning.
+* Chat opening and closing.
+* Keyboard behavior.
+
+The navbar must not obscure important page content.
+
+Do not make the navbar unnecessarily tall.
+
+⸻
+
+PART 8 — DESKTOP AI BUTTON
+
+On desktop and PC:
+
+* Keep the existing desktop navbar untouched.
+* Add a floating AI assistant button near the bottom-right corner.
+* Make it circular.
+* Make it visually identifiable as the AI assistant.
+* Avoid obstructing existing controls.
+* Clicking it should open a chat panel.
+* Closing it should not navigate away from the current page.
+* Preserve the conversation when reopening it where possible.
+
+Desktop AI access and mobile AI access must open the same assistant and use the same agent backend.
+
+Only the trigger placement and responsive chat presentation should differ.
+
+⸻
+
+PART 9 — MOBILE CHAT EXPERIENCE
+
+When the user taps the center chatbot button:
+
+Open a mobile-optimized AI interface.
+
+Prefer a comfortable full-screen chat experience or full-height panel rather than a cramped desktop popup.
+
+Requirements:
+
+* Proper safe-area handling.
+* Accessible close/back control.
+* Text input positioned correctly.
+* Keyboard-aware layout.
+* Smooth opening/closing.
+* No navbar overlap.
+* No accidental navigation.
+* Preserve conversation context.
+* Display tool progress.
+* Display structured results.
+* Display confirmation actions.
+* Handle long messages and long reports properly.
+
+The chat interface must be responsive and usable on actual mobile devices.
+
+⸻
+
+PART 10 — IMPLEMENTATION PROCESS
+
+Before changing code, thoroughly inspect the existing ORM project.
+
+Identify:
+
+1. Frontend architecture.
+2. Backend architecture.
+3. Routing.
+4. Current desktop navbar.
+5. Current mobile navbar.
+6. Navbar responsive breakpoints.
+7. Existing icon library.
+8. Current Gemini integration.
+9. Existing AI configuration.
+10. Existing planning services.
+11. Existing makeup request logic.
+12. Existing synchronization system.
+13. Existing APIs.
+14. Authentication and permissions.
+15. Actual request field names and structure.
+16. Existing business logic that can be reused.
+
+Do not guess filenames, routes, schemas, APIs, or database structures.
+
+Implementation principles
+
+* Reuse existing functionality.
+* Reuse existing backend business logic.
+* Do not duplicate services unnecessarily.
+* Do not rewrite unrelated components.
+* Do not refactor unrelated systems.
+* Keep AI tools modular.
+* Keep permission checks server-side.
+* Keep mobile navbar styles isolated.
+* Preserve desktop navbar.
+* Preserve existing routes.
+* Preserve all existing functionality.
+* Avoid unnecessary dependencies.
+* Avoid destructive operations.
+
+Implement the actual functionality—not merely the interface.
+
+⸻
+
+PART 11 — TESTING
+
+11.1 AI agent
+
+Test:
+
+* Simple questions.
+* Search operations.
+* Planning retrieval.
+* Teacher schedule retrieval.
+* Makeup request retrieval.
+* Student message interpretation.
+* Makeup candidate matching.
+* Conflict detection.
+* Multi-request analysis.
+* Synchronization.
+* Multi-step tasks.
+* Follow-up messages.
+* Ambiguous requests.
+* Tool failures.
+* Confirmation flows.
+* Permission restrictions.
+* Duplicate operation prevention.
+
+11.2 Makeup matching
+
+Test:
+
+1. Closest candidate is valid.
+2. Candidate is on the original missed date.
+3. Candidate conflicts with the student’s original group.
+4. Candidate teacher has a conflict.
+5. Student mentions another group in their message.
+6. Student mentions a teacher.
+7. Student mentions a specific weekday.
+8. Student states a hard scheduling requirement.
+9. Student expresses a preference.
+10. Student has no preferences.
+11. No valid candidate exists.
+12. Multiple requests are processed.
+13. Multiple valid candidates exist.
+14. A nonexistent planning session is rejected.
+15. Ambiguous student messages are flagged.
+16. Bulk proposals are generated correctly.
+17. Execution is confirmed.
+18. Data is revalidated before execution.
+
+11.3 Mobile navbar
+
+Test:
+
+* Exactly five primary items.
+* Dashboard works.
+* Requests works.
+* AI button is centered.
+* AI button is larger.
+* AI button is circular.
+* AI chat opens correctly.
+* Planning navigation works.
+* Plus menu opens.
+* Plus menu contains relocated destinations.
+* No existing destination is lost.
+* Rounded navbar geometry.
+* Correct proportions.
+* Correct spacing.
+* Safe-area support.
+* Touch interactions.
+* Active states.
+* Responsive behavior.
+* No clipping.
+* No overlap with page content.
+* No layout shifts.
+
+11.4 Desktop regression
+
+Verify that the desktop navbar remains unchanged.
+
+Compare its:
+
+* Layout.
+* Appearance.
+* Spacing.
+* Icons.
+* Routes.
+* Interactions.
+* Breakpoints.
+
+Do not accidentally apply mobile navbar styles to desktop.
+
+⸻
+
+PART 12 — FINAL REPORT
+
+After implementation, provide a concise but accurate report.
+
+AI Agent
+
+* Capabilities implemented.
+* Tools created.
+* Tools reused.
+* Operations the agent can execute.
+* Confirmation behavior.
+
+Makeup Matching
+
+* How Date du cours manqué is analyzed.
+* How candidate sessions are found.
+* How conflicts are checked.
+* How candidates are ranked.
+* How proposals are presented.
+* How no-match scenarios are handled.
+
+Mobile Navbar
+
+* New layout.
+* Five primary items.
+* Center AI button.
+* Plus menu.
+* Rounded design.
+* Spacing and responsiveness.
+
+Desktop Navbar
+
+Explicitly confirm that desktop navbar was not modified.
+
+Database Safety
+
+Report:
+
+* Whether any database operations were executed.
+* Whether any existing records were modified.
+* Whether destructive operations were performed.
+
+Files Modified
+
+List every file actually modified and explain why.
+
+Tests
+
+List actual tests performed, results, and remaining limitations.
+
+Do not claim that functionality works unless it has actually been implemented and verified.
+
+⸻
+
+FINAL EXECUTION REQUIREMENT
+
+Do not stop after creating a chatbot UI.
+
+Do not create fake AI responses.
+
+Do not simulate tool execution.
+
+Do not merely propose a plan.
+
+Implement the actual AI agent integration using ORM’s existing infrastructure, connect the necessary authorized tools, implement the intelligent makeup matching workflow, redesign the mobile navbar according to the supplied reference, and test the result.
+
+The desktop/PC navbar must remain untouched.
+
+The existing database must remain protected.
+
+If a requested operation cannot be implemented safely or is unsupported by the existing architecture, explain the limitation clearly rather than faking it.
+
+Priority order:
+
+1. Database safety.
+2. Correct integration with existing ORM backend.
+3. Real AI tool execution.
+4. Correct makeup request analysis and conflict-free matching.
+5. Secure execution and confirmation.
+6. Functional chatbot interface.
+7. Mobile navbar redesign matching the supplied rounded native-app reference.
+8. Preserve every existing navigation destination.
+9. Preserve the desktop navbar completely.
+10. Avoid unrelated changes and regressions.

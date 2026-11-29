@@ -26,6 +26,7 @@ import { runRequestsRenderTests } from './src/components/requests/requestsRender
 import { runSecurityAsyncTests, runSecurityTests } from './src/server/security.test.ts';
 import { runRoutingTests } from './src/services/routing.test.ts';
 import { runHistoryUtilsTests } from './src/services/historyUtils.test.ts';
+import { runAgentSystemTests } from './src/server/agentSystem.test.ts';
 
 async function main() {
   console.log('--- Running ODAK Rattrapage Scheduling Invariant Test Suite ---');
@@ -208,8 +209,14 @@ async function main() {
     console.log(log);
   }
 
-  const totalPassed = schedResults.passed + authResults.passed + profileResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + sheetsSyncResults.passed + planningResults.passed + jsxResults.passed + previewResults.passed + formatResults.passed + healthResults.passed + dashResults.passed + contactResults.passed + themeResults.passed + treatmentResults.passed + taskResults.passed + renderResults.passed + secResults.passed + secAsyncResults.passed + routingResults.passed + historyResults.passed;
-  const totalFailed = schedResults.failed + authResults.failed + profileResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + sheetsSyncResults.failed + planningResults.failed + jsxResults.failed + previewResults.failed + formatResults.failed + healthResults.failed + dashResults.failed + contactResults.failed + themeResults.failed + treatmentResults.failed + taskResults.failed + renderResults.failed + secResults.failed + secAsyncResults.failed + routingResults.failed + historyResults.failed;
+  console.log('\n--- Running ODAK AI Agent, Matching & Mobile Redesign Tests ---');
+  const agentResults = await runAgentSystemTests();
+  for (const log of agentResults.logs) {
+    console.log(log);
+  }
+
+  const totalPassed = schedResults.passed + authResults.passed + profileResults.passed + timetableResults.passed + sessionResults.passed + integrityResults.passed + geminiResults.passed + apiResults.passed + sheetsResults.passed + calResults.passed + calIntResults.passed + backoffResults.passed + logoResults.passed + mobileResults.passed + sheetsRouteResults.passed + sheetsSyncResults.passed + planningResults.passed + jsxResults.passed + previewResults.passed + formatResults.passed + healthResults.passed + dashResults.passed + contactResults.passed + themeResults.passed + treatmentResults.passed + taskResults.passed + renderResults.passed + secResults.passed + secAsyncResults.passed + routingResults.passed + historyResults.passed + agentResults.passed;
+  const totalFailed = schedResults.failed + authResults.failed + profileResults.failed + timetableResults.failed + sessionResults.failed + integrityResults.failed + geminiResults.failed + apiResults.failed + sheetsResults.failed + calResults.failed + calIntResults.failed + backoffResults.failed + logoResults.failed + mobileResults.failed + sheetsRouteResults.failed + sheetsSyncResults.failed + planningResults.failed + jsxResults.failed + previewResults.failed + formatResults.failed + healthResults.failed + dashResults.failed + contactResults.failed + themeResults.failed + treatmentResults.failed + taskResults.failed + renderResults.failed + secResults.failed + secAsyncResults.failed + routingResults.failed + historyResults.failed + agentResults.failed;
 
   console.log(`\nFinal Test Results: ${totalPassed} passed, ${totalFailed} failed.`);
   if (totalFailed > 0) {

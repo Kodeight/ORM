@@ -15,6 +15,8 @@ import { TeachersView } from './components/people/TeachersView';
 import { ImportView } from './components/imports/ImportView';
 import { SettingsView } from './components/settings/SettingsView';
 import { LoginView } from './components/auth/LoginView';
+import { ORMAgentChat } from './components/ai/ORMAgentChat';
+import { AgentConfirmResponse } from './services/aiClient';
 import {
   ExceptionItem,
   MakeUpRequest,
@@ -56,6 +58,7 @@ export default function App() {
   const [requests, setRequests] = useState<MakeUpRequest[]>([]);
   const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
   const [schedulingConfig, setSchedulingConfig] = useState<SchedulingRuleConfig>(DEFAULT_SCHEDULING_CONFIG);
+  const [isAgentOpen, setIsAgentOpen] = useState(false);
 
   // Navigation State — synced with the address bar (real page URLs).
   const [currentSection, setCurrentSection] = useState<NavSection>(() =>
@@ -178,6 +181,24 @@ export default function App() {
   const showToast = (text: string, type: 'success' | 'info' | 'error' = 'success') => {
     setToastMessage({ text, type });
     setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  const handleAgentMutationsCommitted = (res: AgentConfirmResponse) => {
+    if (res.updatedRequests && res.updatedRequests.length > 0) {
+      const byId = new Map(res.updatedRequests.map((r) => [r.id, r]));
+      setRequests((prev) => prev.map((r) => byId.get(r.id) || r));
+    }
+    if (res.updatedSlots && res.updatedSlots.length > 0) {
+      setSlots(res.updatedSlots);
+    }
+    if (res.updatedLesson) {
+      const updatedLesson = res.updatedLesson;
+      setTimetable((prev) => prev.map((l) => (l.id === updatedLesson.id ? updatedLesson : l)));
+    }
+    if (res.message) {
+      showToast(res.message, res.ok ? 'success' : 'error');
+    }
+    void loadPersistedData();
   };
 
   // Top-bar synchronise action: invokes the SAME authenticated backend sync
@@ -1022,10 +1043,9 @@ export default function App() {
         <OfflineIndicator />
 
         {/* Dynamic Main Workspace Content.
-            Shared bottom rule (mobile): 56px nav (h-14) + bottom safe-area
-            + 16px breathing room, so the last action scrolls fully above
-            the fixed navigation. Desktop keeps its own spacing. */}
-        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[3.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(3.5rem+1rem)] lg:pb-8'}`}>
+            Shared bottom rule (mobile): clears the floating capsule navbar
+            + bottom safe-area + breathing room. Desktop keeps lg:pb-0 / lg:pb-8. */}
+        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8'}`}>
           <AnimatePresence initial={false}>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views
@@ -1212,12 +1232,23 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (dedicated More page — no desktop sidebar) */}
+      {/* Mobile Bottom Navigation (floating rounded capsule with centered AI trigger) */}
       <MobileNav
         currentSection={currentSection}
         onSelectSection={navigate}
         pendingRequestsCount={pendingRequestsCount}
         exceptionsCount={exceptionsCount}
+        isAgentOpen={isAgentOpen}
+        onToggleAgent={() => setIsAgentOpen((v) => !v)}
+      />
+
+      {/* Unified ORM Operations AI Assistant (shared state across desktop panel & mobile drawer) */}
+      <ORMAgentChat
+        isOpen={isAgentOpen}
+        onOpen={() => setIsAgentOpen(true)}
+        onClose={() => setIsAgentOpen(false)}
+        activeSession={activeSession}
+        onMutationsCommitted={handleAgentMutationsCommitted}
       />
 
       {/* Toast Notification */}

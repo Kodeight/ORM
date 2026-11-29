@@ -1,0 +1,1402 @@
+/**
+ * @file agentTools.ts
+ * Explicit, allowlisted server-side tool registry for ORM's Gemini AI Agent.
+ *
+ * Security & DB Integrity Contract:
+ * - Zero raw SQL, zero direct ORM schema/migration calls, zero delete/drop/reset tools.
+ * - Read & analysis tools execute immediately against real persistent records via
+ *   existing domain helpers.
+ * - State-modifying tools NEVER auto-commit inside a model turn: they validate inputs
+ *   & conflicts, create a user-scoped, single-use confirmation action with a preview,
+ *   and only execute upon explicit user confirmation via `executePendingAgentAction`,
+ *   which revalidates live records immediately prior to saving.
+ */
+
+import { Type, type FunctionDeclaration } from '@google/genai';
+import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { AuthenticatedUser } from './auth.ts';
+import { getTodayInAlgiers } from '../services/sessionService.ts';
+import {
+  applyLessonUpdateToState,
+  categorizeRequest,
+  distinctGroups,
+  distinctTeachers,
+  filterPlanningLessons,
+  isAwaitingTreatment,
+  LessonUpdateError,
+  levelsCompatible,
+} from '../services/planningManage.ts';
+import { computeIntelligenceCounts } from '../services/aiAnalysisUtils.ts';
+import {
+  rangesOverlap,
+  validatePlanningConfirm,
+  validateTreatmentConfirm,
+} from './treatmentRoutes.ts';
+import {
+  AgentMakeupProposal,
+  analyzeMakeupRequestsBatch,
+  BulkMakeupProposalReport,
+  evaluateMakeupRequestForAgent,
+} from './makeupAgentMatching.ts';
+import { resolveManualSyncTargets, stampSyncStatus, syncSessionFromSheet } from './sheetsSync.ts';
+import { MakeUpRequest, MakeUpSlot, TimetableSlot } from '../types/index.ts';
+
+if (typeof window !== 'undefined') {
+  throw new Error('FATAL: src/server/agentTools.ts is server-only.');
+}
+
+// ---------------------------------------------------------------------------
+// Public Agent Artifacts & Pending Confirmation Contracts
+// ---------------------------------------------------------------------------
+
+export type PendingActionKind =
+  | 'ASSIGN_MAKEUPS'
+  | 'PLANNING_LESSON_UPDATE'
+  | 'SYNC_SHEETS';
+
+export interface PendingConfirmationSummary {
+  confirmationToken: string;
+  kind: PendingActionKind;
+  title: string;
+  description: string;
+  warnings: string[];
+  items: Array<{
+    id: string;
+    label: string;
+    detail: string;
+  }>;
+  expiresAt: string;
+}
+
+export interface AgentArtifacts {
+  proposals?: AgentMakeupProposal[];
+  bulkSummary?: BulkMakeupProposalReport['counts'];
+  planningResults?: Array<{
+    id: string;
+    date: string;
+    dayName: string;
+    startTime: string;
+    endTime: string;
+    groupName: string;
+    level: string;
+    teacherName: string;
+    lessonTitle: string;
+  }>;
+  report?: {
+    title: string;
+    sessionCode: string;
+    metrics: Array<{ label: string; value: string | number }>;
+  };
+  pendingConfirmations?: PendingConfirmationSummary[];
+}
+
+export interface AgentToolContext {
+  user: AuthenticatedUser;
+  activeSessionId?: string;
+  language: 'fr' | 'en';
+  referenceDate?: Date;
+  /** Mutable bag populated with structured artifacts for the UI response. */
+  artifacts: AgentArtifacts;
+}
+
+export interface ToolExecutionResult {
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+  summary: string;
+}
+
+// ---------------------------------------------------------------------------
+// In-Memory User-Scoped Pending Confirmation Store (single-use + TTL)
+// ---------------------------------------------------------------------------
+
+interface StoredPendingAction {
+  token: string;
+  userEmail: string;
+  kind: PendingActionKind;
+  status: 'PENDING' | 'EXECUTING' | 'EXECUTED' | 'CANCELLED';
+  createdAtMs: number;
+  expiresAtMs: number;
+  summary: PendingConfirmationSummary;
+  payload:
+    | {
+        kind: 'ASSIGN_MAKEUPS';
+        items: Array<{
+          requestId: string;
+          decision: 'scheduled' | 'rejected';
+          lessonId?: string;
+          slotId?: string;
+          scheduledDate?: string;
+        }>;
+      }
+    | {
+        kind: 'PLANNING_LESSON_UPDATE';
+        lessonId: string;
+        schoolSessionId: string;
+        baseUpdatedAt?: string;
+        patch: Record<string, string>;
+      }
+    | {
+        kind: 'SYNC_SHEETS';
+        sessionIds: string[];
+      };
+}
+
+const PENDING_ACTION_TTL_MS = 15 * 60 * 1000;
+const pendingActions = new Map<string, StoredPendingAction>();
+
+function pruneExpiredPendingActions() {
+  const now = Date.now();
+  for (const [k, v] of pendingActions.entries()) {
+    if (v.expiresAtMs <= now || (v.status !== 'PENDING' && now - v.createdAtMs > PENDING_ACTION_TTL_MS)) {
+      pendingActions.delete(k);
+    }
+  }
+}
+
+function registerPendingAction(
+  userEmail: string,
+  kind: PendingActionKind,
+  title: string,
+  description: string,
+  warnings: string[],
+  items: Array<{ id: string; label: string; detail: string }>,
+  payload: StoredPendingAction['payload']
+): PendingConfirmationSummary {
+  pruneExpiredPendingActions();
+  const now = Date.now();
+  const token = `act-${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const expiresAtMs = now + PENDING_ACTION_TTL_MS;
+  const summary: PendingConfirmationSummary = {
+    confirmationToken: token,
+    kind,
+    title,
+    description,
+    warnings,
+    items,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+  };
+  pendingActions.set(token, {
+    token,
+    userEmail: userEmail.toLowerCase(),
+    kind,
+    status: 'PENDING',
+    createdAtMs: now,
+    expiresAtMs,
+    summary,
+    payload,
+  });
+  return summary;
+}
+
+export function resetPendingAgentActionsForTests(): void {
+  pendingActions.clear();
+}
+
+export function getPendingActionForTests(token: string) {
+  return pendingActions.get(token) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Gemini FunctionDeclarations (allowlisted tools only)
+// ---------------------------------------------------------------------------
+
+export const ORM_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'get_workspace_overview',
+    description:
+      'Get real counts, status breakdown, level distribution, teacher count, and active session info from the ORM database. Always call this before stating numbers or analytics.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING, description: 'Optional schoolSessionId. Defaults to active session.' },
+      },
+    },
+  },
+  {
+    name: 'list_sessions',
+    description:
+      'List all school sessions in ORM with codes, dates, statuses, and spreadsheet sync status.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'search_planning',
+    description:
+      'Search real planning/timetable lessons by session, level (A1/A2/B1/B2), group, teacher, lesson title/number, weekday, date range, or free-text query.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING, description: 'School session ID (optional, defaults to active session).' },
+        level: { type: Type.STRING, description: 'Level filter such as A1, A2, B1, B2.' },
+        group: { type: Type.STRING, description: 'Exact or partial group name.' },
+        teacher: { type: Type.STRING, description: 'Teacher name filter.' },
+        dateFrom: { type: Type.STRING, description: 'Start date ISO YYYY-MM-DD.' },
+        dateTo: { type: Type.STRING, description: 'End date ISO YYYY-MM-DD.' },
+        weekday: { type: Type.STRING, description: 'French or English weekday name (e.g. Lundi, Monday).' },
+        query: { type: Type.STRING, description: 'Keywords (lesson number/title, teacher, group, time).' },
+        limit: { type: Type.NUMBER, description: 'Max lessons to return (default 20, max 40).' },
+      },
+    },
+  },
+  {
+    name: 'check_schedule_conflicts',
+    description:
+      'Check if a group already has a lesson on a given date OR if a teacher already teaches an overlapping lesson on that date/time.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING },
+        date: { type: Type.STRING, description: 'Target ISO date YYYY-MM-DD.' },
+        startTime: { type: Type.STRING, description: 'Start time HH:MM (optional for full-day group check).' },
+        endTime: { type: Type.STRING, description: 'End time HH:MM.' },
+        groupName: { type: Type.STRING, description: 'Student or target group name to check.' },
+        teacherName: { type: Type.STRING, description: 'Teacher name to check for double-booking.' },
+      },
+      required: ['date'],
+    },
+  },
+  {
+    name: 'search_requests',
+    description:
+      'Search makeup requests in ORM by student name, ID, level, group, status, or untreated state. Returns real stored fields including verbatim Date du cours manqué (`missedDateRaw`).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING },
+        query: { type: Type.STRING, description: 'Search text across student name, ID, group, lesson, or message.' },
+        level: { type: Type.STRING },
+        status: { type: Type.STRING },
+        onlyUntreated: { type: Type.BOOLEAN, description: 'True to return only untreated/pending requests.' },
+        limit: { type: Type.NUMBER, description: 'Max results (default 20, max 50).' },
+      },
+    },
+  },
+  {
+    name: 'search_students',
+    description: 'Search students across the student directory and requests.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING },
+        query: { type: Type.STRING },
+        level: { type: Type.STRING },
+        limit: { type: Type.NUMBER },
+      },
+    },
+  },
+  {
+    name: 'analyze_makeup_requests',
+    description:
+      'Run the full intelligent makeup-matching engine for one request ID, multiple request IDs, or pending untreated requests in the session. Parses student messages (`missedDateRaw` + `reason`) for dates, hard constraints, and preferences, checks all Planning and MakeUpSlot candidates, enforces original-group same-date conflict & teacher conflict rules, and returns structured proposals with rejection reasons.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING },
+        requestIds: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Optional list of specific request IDs to analyze.',
+        },
+        onlyUntreated: { type: Type.BOOLEAN, description: 'Analyze untreated requests when requestIds omitted (default true).' },
+        limit: { type: Type.NUMBER, description: 'Max requests to evaluate in bulk (default 15, max 50).' },
+      },
+    },
+  },
+  {
+    name: 'get_sync_status',
+    description: 'Check Google Sheets automatic/manual sync status and recent sync runs per session.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'propose_makeup_assignments',
+    description:
+      'Prepare a confirmation proposal to assign validated makeup sessions (or reject requests) for one or more students. NEVER modifies the database immediately — generates a confirmation card requiring explicit user confirmation.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        items: {
+          type: Type.ARRAY,
+          description: 'Up to 50 validated assignment items.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              requestId: { type: Type.STRING },
+              decision: { type: Type.STRING, description: 'scheduled or rejected (default scheduled).' },
+              lessonId: { type: Type.STRING, description: 'Real Planning lesson ID when assigning a planning lesson.' },
+              slotId: { type: Type.STRING, description: 'Real MakeUpSlot ID when assigning a dedicated slot.' },
+              scheduledDate: { type: Type.STRING, description: 'ISO YYYY-MM-DD date.' },
+            },
+            required: ['requestId'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'propose_planning_lesson_update',
+    description:
+      'Prepare a confirmation proposal to modify an existing Planning lesson (date, startTime, endTime, teacherName, lessonTitle, or category). Validates conflicts first and requires explicit user confirmation before writing.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        lessonId: { type: Type.STRING, description: 'ID of the existing TimetableSlot lesson.' },
+        schoolSessionId: { type: Type.STRING },
+        date: { type: Type.STRING, description: 'New YYYY-MM-DD date (optional).' },
+        startTime: { type: Type.STRING, description: 'New HH:MM start time (optional).' },
+        endTime: { type: Type.STRING, description: 'New HH:MM end time (optional).' },
+        teacherName: { type: Type.STRING, description: 'New teacher name (optional).' },
+        lessonTitle: { type: Type.STRING, description: 'New lesson title (optional).' },
+        category: { type: Type.STRING, description: 'New category (optional).' },
+      },
+      required: ['lessonId'],
+    },
+  },
+  {
+    name: 'propose_sheets_sync',
+    description:
+      'Prepare a confirmation proposal to trigger a read-only Google Sheets sync for a configured school session. Requires explicit user confirmation before connecting to Google Sheets.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        schoolSessionId: { type: Type.STRING, description: 'Session ID to sync (defaults to active session).' },
+      },
+    },
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Tool Handlers
+// ---------------------------------------------------------------------------
+
+function resolveSessionScope(data: AppDataPayload, requestedSessionId: unknown, fallbackActiveId?: string) {
+  const id = typeof requestedSessionId === 'string' && requestedSessionId.trim()
+    ? requestedSessionId.trim()
+    : fallbackActiveId || data.activeSessionId || data.schoolSessions[0]?.id || '';
+  const session = data.schoolSessions.find((s) => s.id === id) || data.schoolSessions[0];
+  return { sessionId: session?.id || id, session };
+}
+
+export async function executeAgentTool(
+  toolName: string,
+  rawArgs: Record<string, unknown>,
+  ctx: AgentToolContext,
+  dataOverride?: AppDataPayload
+): Promise<ToolExecutionResult> {
+  const data = dataOverride || (await getAppDataAsync(`agent-tool-${toolName}`));
+  const todayISO = getTodayInAlgiers(ctx.referenceDate);
+
+  switch (toolName) {
+    case 'get_workspace_overview': {
+      const { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const scopedReqs = data.requests.filter((r) => !sessionId || r.schoolSessionId === sessionId);
+      const scopedLessons = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
+      const scopedSlots = data.slots.filter((s) => !sessionId || s.schoolSessionId === sessionId);
+      const intel = computeIntelligenceCounts(data.requests, sessionId || undefined);
+
+      let untreated = 0;
+      let plannedToday = 0;
+      let plannedOther = 0;
+      let rejected = 0;
+      let needsReview = 0;
+      const byLevel: Record<string, number> = {};
+      for (const r of scopedReqs) {
+        const cat = categorizeRequest(r, scopedLessons, todayISO);
+        if (cat === 'UNTREATED') untreated += 1;
+        else if (cat === 'PLANNED_TODAY') plannedToday += 1;
+        else if (cat === 'PLANNED_OTHER') plannedOther += 1;
+        else if (cat === 'REJECTED') rejected += 1;
+        else if (cat === 'NEEDS_REVIEW') needsReview += 1;
+        const lv = (r.level || 'N/A').toUpperCase();
+        byLevel[lv] = (byLevel[lv] || 0) + 1;
+      }
+
+      const metrics = [
+        { label: 'Session active', value: session ? `${session.shortCode} (${session.name})` : 'Aucune' },
+        { label: 'Total demandes', value: scopedReqs.length },
+        { label: 'Non traitées', value: untreated },
+        { label: 'Programmées aujourd’hui', value: plannedToday },
+        { label: 'Programmées autre jour', value: plannedOther },
+        { label: 'Rejetées', value: rejected },
+        { label: 'À vérifier', value: needsReview },
+        { label: 'Cours Planning', value: scopedLessons.length },
+        { label: 'Groupes Planning', value: distinctGroups(scopedLessons).length },
+        { label: 'Enseignants Planning', value: distinctTeachers(scopedLessons).length },
+        { label: 'Créneaux rattrapage', value: scopedSlots.length },
+      ];
+      ctx.artifacts.report = {
+        title: `Rapport d'activité — ${session?.shortCode || 'ORM'}`,
+        sessionCode: session?.shortCode || '—',
+        metrics,
+      };
+      return {
+        ok: true,
+        summary: `Vue d'ensemble ${session?.shortCode || ''} : ${scopedReqs.length} demandes (${untreated} non traitées, ${needsReview} à vérifier).`,
+        data: {
+          todayAlgiers: todayISO,
+          session: session
+            ? { id: session.id, name: session.name, shortCode: session.shortCode, startDate: session.startDate, endDate: session.endDate, status: session.status }
+            : null,
+          counts: {
+            totalRequests: scopedReqs.length,
+            untreated,
+            plannedToday,
+            plannedOther,
+            rejected,
+            needsReview,
+            awaitingTreatmentQueue: scopedReqs.filter(isAwaitingTreatment).length,
+            intel,
+            byLevel,
+            planningLessons: scopedLessons.length,
+            planningGroups: distinctGroups(scopedLessons),
+            planningTeachers: distinctTeachers(scopedLessons),
+            makeupSlots: scopedSlots.length,
+          },
+        },
+      };
+    }
+
+    case 'list_sessions': {
+      const sessions = data.schoolSessions.map((s) => ({
+        id: s.id,
+        name: s.name,
+        shortCode: s.shortCode,
+        startDate: s.startDate,
+        endDate: s.endDate,
+        status: s.status,
+        spreadsheetConfigured: Boolean(s.spreadsheetId?.trim()),
+        lastSyncedAt: s.lastSyncedAt || null,
+        lastSyncResult: s.lastSyncResult || null,
+        requestCount: data.requests.filter((r) => r.schoolSessionId === s.id).length,
+        planningLessonCount: data.timetable.filter((t) => t.schoolSessionId === s.id).length,
+      }));
+      return {
+        ok: true,
+        summary: `${sessions.length} session(s) trouvée(s).`,
+        data: { activeSessionId: data.activeSessionId, sessions },
+      };
+    }
+
+    case 'search_planning': {
+      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const limit = Math.min(Math.max(Number(rawArgs.limit) || 20, 1), 40);
+      let lessons = filterPlanningLessons(data.timetable, {
+        schoolSessionId: sessionId || undefined,
+        level: typeof rawArgs.level === 'string' && rawArgs.level.trim() ? rawArgs.level.trim() : undefined,
+        dateFrom: typeof rawArgs.dateFrom === 'string' && rawArgs.dateFrom.trim() ? rawArgs.dateFrom.trim() : undefined,
+        dateTo: typeof rawArgs.dateTo === 'string' && rawArgs.dateTo.trim() ? rawArgs.dateTo.trim() : undefined,
+        query: typeof rawArgs.query === 'string' ? rawArgs.query.trim() : undefined,
+      });
+
+      if (typeof rawArgs.group === 'string' && rawArgs.group.trim()) {
+        const gq = rawArgs.group.trim().toLowerCase();
+        lessons = lessons.filter((l) => (l.groupName || '').toLowerCase().includes(gq));
+      }
+      if (typeof rawArgs.teacher === 'string' && rawArgs.teacher.trim()) {
+        const tq = rawArgs.teacher.trim().toLowerCase();
+        lessons = lessons.filter((l) => (l.teacherName || '').toLowerCase().includes(tq));
+      }
+      if (typeof rawArgs.weekday === 'string' && rawArgs.weekday.trim()) {
+        const wq = rawArgs.weekday.trim().toLowerCase();
+        lessons = lessons.filter((l) => (l.dayName || '').toLowerCase().includes(wq));
+      }
+
+      lessons.sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.startTime.localeCompare(b.startTime));
+      const slice = lessons.slice(0, limit).map((l) => ({
+        id: l.id,
+        date: l.date || '',
+        dayName: l.dayName,
+        startTime: l.startTime,
+        endTime: l.endTime,
+        groupName: l.groupName,
+        level: l.level,
+        teacherName: l.teacherName,
+        lessonTitle: l.lessonTitle || '',
+        category: l.category || '',
+        capacity:
+          typeof l.currentCapacity === 'number' && typeof l.maxCapacity === 'number'
+            ? `${l.currentCapacity}/${l.maxCapacity}`
+            : 'N/A',
+      }));
+      ctx.artifacts.planningResults = slice;
+      return {
+        ok: true,
+        summary: `${lessons.length} séance(s) Planning trouvée(s) (${slice.length} affichée(s)).`,
+        data: { totalMatches: lessons.length, lessons: slice },
+      };
+    }
+
+    case 'check_schedule_conflicts': {
+      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const date = typeof rawArgs.date === 'string' ? rawArgs.date.trim() : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return { ok: false, error: 'INVALID_DATE', summary: 'Date invalide (format AAAA-MM-JJ requis).' };
+      }
+      const startTime = typeof rawArgs.startTime === 'string' ? rawArgs.startTime.trim() : '';
+      const endTime = typeof rawArgs.endTime === 'string' ? rawArgs.endTime.trim() : '';
+      const groupName = typeof rawArgs.groupName === 'string' ? rawArgs.groupName.trim() : '';
+      const teacherName = typeof rawArgs.teacherName === 'string' ? rawArgs.teacherName.trim() : '';
+      const excludeLessonId = typeof rawArgs.excludeLessonId === 'string' ? rawArgs.excludeLessonId.trim() : '';
+
+      const scoped = data.timetable.filter(
+        (t) => (!sessionId || t.schoolSessionId === sessionId) && t.date === date && t.id !== excludeLessonId
+      );
+
+      const groupConflicts = groupName
+        ? scoped.filter((t) => (t.groupName || '').toLowerCase() === groupName.toLowerCase())
+        : [];
+      const teacherConflicts = teacherName
+        ? scoped.filter((t) => {
+            const tn = (t.teacherName || '').toLowerCase();
+            const qn = teacherName.toLowerCase();
+            if (!tn || tn === 'non assigné' || (!tn.includes(qn) && !qn.includes(tn))) return false;
+            if (!startTime) return true;
+            return rangesOverlap(startTime, endTime, t.startTime, t.endTime);
+          })
+        : [];
+
+      return {
+        ok: true,
+        summary: `Vérification conflits le ${date} : ${groupConflicts.length} conflit(s) groupe, ${teacherConflicts.length} conflit(s) enseignant.`,
+        data: {
+          date,
+          hasGroupConflict: groupConflicts.length > 0,
+          groupConflicts: groupConflicts.map((l) => ({
+            id: l.id,
+            groupName: l.groupName,
+            startTime: l.startTime,
+            endTime: l.endTime,
+            teacherName: l.teacherName,
+            lessonTitle: l.lessonTitle || '',
+          })),
+          hasTeacherConflict: teacherConflicts.length > 0,
+          teacherConflicts: teacherConflicts.map((l) => ({
+            id: l.id,
+            groupName: l.groupName,
+            startTime: l.startTime,
+            endTime: l.endTime,
+            teacherName: l.teacherName,
+            lessonTitle: l.lessonTitle || '',
+          })),
+        },
+      };
+    }
+
+    case 'search_requests': {
+      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const limit = Math.min(Math.max(Number(rawArgs.limit) || 20, 1), 50);
+      const q = typeof rawArgs.query === 'string' ? rawArgs.query.trim().toLowerCase() : '';
+      const levelFilter = typeof rawArgs.level === 'string' ? rawArgs.level.trim().toUpperCase() : '';
+      const statusFilter = typeof rawArgs.status === 'string' ? rawArgs.status.trim().toUpperCase() : '';
+      const onlyUntreated = rawArgs.onlyUntreated === true;
+
+      let reqs = data.requests.filter((r) => !sessionId || r.schoolSessionId === sessionId);
+      if (levelFilter) {
+        reqs = reqs.filter((r) => levelsCompatible(r.level, levelFilter));
+      }
+      if (statusFilter) {
+        reqs = reqs.filter((r) => (r.status || '').toUpperCase() === statusFilter);
+      }
+      if (onlyUntreated) {
+        reqs = reqs.filter(
+          (r) =>
+            (r.status === 'NEW' || r.status === 'READY_FOR_REVIEW' || r.status === 'NEEDS_REVIEW' || r.status === 'AWAITING_STUDENT') &&
+            isAwaitingTreatment(r)
+        );
+      }
+      if (q) {
+        reqs = reqs.filter((r) => {
+          const hay = [
+            r.id,
+            r.studentName,
+            r.regularGroupId,
+            r.submittedGroup || '',
+            r.level,
+            r.missedLessonTitle,
+            r.missedDate,
+            r.missedDateRaw || '',
+            r.reason,
+          ]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        });
+      }
+
+      const slice = reqs.slice(0, limit).map((r) => ({
+        id: r.id,
+        studentName: r.studentName,
+        level: r.level,
+        group: r.groupCorrection?.resolvedGroup || r.submittedGroup || r.regularGroupId || '',
+        submittedGroup: r.submittedGroup || r.regularGroupId || '',
+        missedLessonTitle: r.missedLessonTitle,
+        missedLessonNumber: r.missedLessonNumber,
+        missedDate: r.missedDate,
+        missedDateRaw: r.missedDateRaw || '',
+        reason: r.reason || '',
+        status: r.status,
+        sourceStatus: r.sourceStatus || null,
+        scheduledDate: r.scheduledDate || null,
+        confirmedLesson: r.confirmedLesson || null,
+      }));
+      return {
+        ok: true,
+        summary: `${reqs.length} demande(s) trouvée(s) (${slice.length} retournée(s)).`,
+        data: { totalMatches: reqs.length, requests: slice },
+      };
+    }
+
+    case 'search_students': {
+      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const limit = Math.min(Math.max(Number(rawArgs.limit) || 20, 1), 40);
+      const q = typeof rawArgs.query === 'string' ? rawArgs.query.trim().toLowerCase() : '';
+      const levelFilter = typeof rawArgs.level === 'string' ? rawArgs.level.trim().toUpperCase() : '';
+
+      const byName = new Map<
+        string,
+        { fullName: string; level: string; group: string; requestCount: number; requestIds: string[] }
+      >();
+      for (const s of data.students) {
+        if (sessionId && s.schoolSessionId !== sessionId) continue;
+        byName.set(s.fullName.toLowerCase(), {
+          fullName: s.fullName,
+          level: s.level,
+          group: s.regularGroupId,
+          requestCount: 0,
+          requestIds: [],
+        });
+      }
+      for (const r of data.requests) {
+        if (sessionId && r.schoolSessionId !== sessionId) continue;
+        const k = (r.studentName || '').trim().toLowerCase();
+        if (!k) continue;
+        const cur = byName.get(k);
+        if (cur) {
+          cur.requestCount += 1;
+          cur.requestIds.push(r.id);
+        } else {
+          byName.set(k, {
+            fullName: r.studentName,
+            level: r.level,
+            group: r.groupCorrection?.resolvedGroup || r.submittedGroup || r.regularGroupId || '',
+            requestCount: 1,
+            requestIds: [r.id],
+          });
+        }
+      }
+      let list = [...byName.values()];
+      if (levelFilter) list = list.filter((s) => levelsCompatible(s.level, levelFilter));
+      if (q) {
+        list = list.filter(
+          (s) => s.fullName.toLowerCase().includes(q) || s.group.toLowerCase().includes(q)
+        );
+      }
+      const slice = list.slice(0, limit);
+      return {
+        ok: true,
+        summary: `${list.length} élève(s) trouvé(s).`,
+        data: { totalMatches: list.length, students: slice },
+      };
+    }
+
+    case 'analyze_makeup_requests': {
+      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const requestIds = Array.isArray(rawArgs.requestIds)
+        ? rawArgs.requestIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+        : undefined;
+      const report = analyzeMakeupRequestsBatch(data, {
+        sessionId: sessionId || undefined,
+        requestIds,
+        onlyUntreated: rawArgs.onlyUntreated !== false,
+        limit: typeof rawArgs.limit === 'number' ? rawArgs.limit : 15,
+        referenceDate: ctx.referenceDate,
+        lang: ctx.language,
+      });
+      ctx.artifacts.proposals = report.proposals;
+      ctx.artifacts.bulkSummary = report.counts;
+      return {
+        ok: true,
+        summary: `Analyse de ${report.counts.total} demande(s) : ${report.counts.suitable} adaptée(s), ${report.counts.needsReview} à vérifier, ${report.counts.noSuitable} sans séance, ${report.counts.unclear} message ambigu.`,
+        data: report,
+      };
+    }
+
+    case 'get_sync_status': {
+      const sessions = (data.schoolSessions || []).map((s) => ({
+        id: s.id,
+        shortCode: s.shortCode,
+        name: s.name,
+        spreadsheetConfigured: Boolean(s.spreadsheetId?.trim()),
+        lastSyncedAt: s.lastSyncedAt || null,
+        lastSyncResult: s.lastSyncResult || null,
+        recentRuns: (s.syncHistory || []).slice(-3),
+      }));
+      return {
+        ok: true,
+        summary: `Statut sync pour ${sessions.length} session(s) (cron: ${Boolean(process.env.CRON_SECRET?.trim())}).`,
+        data: {
+          cronConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+          sessions,
+        },
+      };
+    }
+
+    case 'propose_makeup_assignments': {
+      const rawItems = Array.isArray(rawArgs.items) ? rawArgs.items : [];
+      if (rawItems.length === 0) {
+        return { ok: false, error: 'MISSING_ITEMS', summary: 'Aucune affectation fournie à proposer.' };
+      }
+      if (rawItems.length > 50) {
+        return { ok: false, error: 'TOO_MANY_ITEMS', summary: 'Maximum 50 demandes par proposition.' };
+      }
+
+      const validItems: Array<{
+        requestId: string;
+        decision: 'scheduled' | 'rejected';
+        lessonId?: string;
+        slotId?: string;
+        scheduledDate?: string;
+      }> = [];
+      const previewItems: Array<{ id: string; label: string; detail: string }> = [];
+      const warnings: string[] = [];
+
+      for (const raw of rawItems) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rObj = raw as Record<string, unknown>;
+        const requestId = typeof rObj.requestId === 'string' ? rObj.requestId.trim() : '';
+        const decision: 'scheduled' | 'rejected' = rObj.decision === 'rejected' ? 'rejected' : 'scheduled';
+        const lessonId = typeof rObj.lessonId === 'string' ? rObj.lessonId.trim() : undefined;
+        const slotId = typeof rObj.slotId === 'string' ? rObj.slotId.trim() : undefined;
+        const scheduledDate = typeof rObj.scheduledDate === 'string' ? rObj.scheduledDate.trim() : undefined;
+
+        const target = data.requests.find((r) => r.id === requestId);
+        if (!target) {
+          warnings.push(`Demande ${requestId || '?'} introuvable — ignorée.`);
+          continue;
+        }
+        const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
+        if (!session) {
+          warnings.push(`Session de ${target.studentName} introuvable — ignorée.`);
+          continue;
+        }
+
+        if (decision === 'rejected') {
+          const check = validateTreatmentConfirm(target, data.slots, 'rejected', slotId, scheduledDate);
+          if (!check.ok) {
+            warnings.push(`${target.studentName}: ${check.message}`);
+            continue;
+          }
+          validItems.push({ requestId, decision: 'rejected' });
+          previewItems.push({
+            id: requestId,
+            label: `${target.studentName} (${target.level})`,
+            detail: 'Rejeter la demande',
+          });
+          continue;
+        }
+
+        if (lessonId) {
+          const check = validatePlanningConfirm(target, data.timetable, lessonId, session, todayISO);
+          if (!check.ok) {
+            warnings.push(`${target.studentName}: ${check.message}`);
+            continue;
+          }
+          const lesson = data.timetable.find((l) => l.id === lessonId)!;
+          // Also check strict makeup rules via evaluateMakeupRequestForAgent
+          const prop = evaluateMakeupRequestForAgent(target, data, {
+            referenceDate: ctx.referenceDate,
+            lang: ctx.language,
+          });
+          const sameCandidate =
+            (prop.bestCandidate?.lessonId === lessonId) ||
+            prop.alternatives.some((a) => a.lessonId === lessonId);
+          if (!sameCandidate && prop.status === 'No suitable session found') {
+            warnings.push(`${target.studentName}: conflit ou contrainte détectée pour ${lesson.groupName} le ${lesson.date}.`);
+          }
+          validItems.push({ requestId, decision: 'scheduled', lessonId, scheduledDate: check.scheduledDate });
+          previewItems.push({
+            id: requestId,
+            label: `${target.studentName} (${target.level})`,
+            detail: `Séance Planning ${lesson.groupName} · ${lesson.date} ${lesson.startTime}-${lesson.endTime} (${lesson.teacherName})`,
+          });
+        } else if (slotId) {
+          const check = validateTreatmentConfirm(target, data.slots, 'scheduled', slotId, scheduledDate, todayISO);
+          if (!check.ok) {
+            warnings.push(`${target.studentName}: ${check.message}`);
+            continue;
+          }
+          const slot = data.slots.find((s) => s.id === slotId)!;
+          validItems.push({ requestId, decision: 'scheduled', slotId, scheduledDate: check.scheduledDate });
+          previewItems.push({
+            id: requestId,
+            label: `${target.studentName} (${target.level})`,
+            detail: `Créneau rattrapage ${slot.lessonTitle} · ${check.scheduledDate} ${slot.startTime}-${slot.endTime} (${slot.teacherName})`,
+          });
+        } else {
+          warnings.push(`${target.studentName}: aucun identifiant de séance (lessonId ou slotId) fourni.`);
+        }
+      }
+
+      if (validItems.length === 0) {
+        return {
+          ok: false,
+          error: 'NO_VALID_ASSIGNMENTS',
+          summary: `Aucune affectation valide à confirmer (${warnings.join(' | ')}).`,
+          data: { warnings },
+        };
+      }
+
+      const conf = registerPendingAction(
+        ctx.user.email,
+        'ASSIGN_MAKEUPS',
+        `Confirmer ${validItems.length} attribution(s) de rattrapage`,
+        `Cette action enregistrera ${validItems.length} décision(s) de traitement après revalidation des conflits et capacités.`,
+        warnings,
+        previewItems,
+        { kind: 'ASSIGN_MAKEUPS', items: validItems }
+      );
+      ctx.artifacts.pendingConfirmations = [...(ctx.artifacts.pendingConfirmations || []), conf];
+      return {
+        ok: true,
+        summary: `Proposition d'attribution préparée pour ${validItems.length} élève(s). En attente de confirmation explicite.`,
+        data: conf,
+      };
+    }
+
+    case 'propose_planning_lesson_update': {
+      const lessonId = typeof rawArgs.lessonId === 'string' ? rawArgs.lessonId.trim() : '';
+      if (!lessonId) {
+        return { ok: false, error: 'MISSING_LESSON_ID', summary: 'lessonId requis pour modifier un cours.' };
+      }
+      const existing = data.timetable.find((t) => t.id === lessonId);
+      if (!existing) {
+        return { ok: false, error: 'LESSON_NOT_FOUND', summary: `Leçon ${lessonId} introuvable dans le Planning.` };
+      }
+      const sessionId =
+        typeof rawArgs.schoolSessionId === 'string' && rawArgs.schoolSessionId.trim()
+          ? rawArgs.schoolSessionId.trim()
+          : existing.schoolSessionId;
+
+      const patch: Record<string, string> = {};
+      for (const k of ['date', 'startTime', 'endTime', 'teacherName', 'lessonTitle', 'category'] as const) {
+        if (typeof rawArgs[k] === 'string' && (rawArgs[k] as string).trim()) {
+          patch[k] = (rawArgs[k] as string).trim();
+        }
+      }
+
+      try {
+        const dryRun = applyLessonUpdateToState(data.timetable, {
+          lessonId,
+          schoolSessionId: sessionId,
+          baseUpdatedAt: existing.updatedAt,
+          patch,
+          performedBy: ctx.user.email,
+        });
+
+        // Check group & teacher conflicts at target date/time
+        const warnings: string[] = [];
+        const nextL = dryRun.lesson;
+        if (nextL.date) {
+          const sameDateOthers = data.timetable.filter(
+            (o) => o.schoolSessionId === sessionId && o.id !== lessonId && o.date === nextL.date
+          );
+          const groupClash = sameDateOthers.find(
+            (o) => (o.groupName || '').toLowerCase() === (nextL.groupName || '').toLowerCase() &&
+              rangesOverlap(nextL.startTime, nextL.endTime, o.startTime, o.endTime)
+          );
+          if (groupClash) {
+            warnings.push(
+              `Attention conflit groupe : ${nextL.groupName} a déjà « ${groupClash.lessonTitle} » le ${nextL.date} (${groupClash.startTime}-${groupClash.endTime}).`
+            );
+          }
+          if (nextL.teacherName && nextL.teacherName !== 'Non assigné') {
+            const teacherClash = sameDateOthers.find(
+              (o) =>
+                (o.teacherName || '').toLowerCase() === nextL.teacherName.toLowerCase() &&
+                rangesOverlap(nextL.startTime, nextL.endTime, o.startTime, o.endTime)
+            );
+            if (teacherClash) {
+              warnings.push(
+                `Attention conflit enseignant : ${nextL.teacherName} enseigne déjà ${teacherClash.groupName} le ${nextL.date} (${teacherClash.startTime}-${teacherClash.endTime}).`
+              );
+            }
+          }
+        }
+
+        const changesSummary = Object.entries(patch)
+          .map(([k, v]) => `${k} → ${v}`)
+          .join(', ');
+
+        const conf = registerPendingAction(
+          ctx.user.email,
+          'PLANNING_LESSON_UPDATE',
+          `Modifier le cours ${existing.groupName} (${existing.lessonTitle || existing.id})`,
+          `Changements proposés : ${changesSummary}.`,
+          warnings,
+          [
+            {
+              id: lessonId,
+              label: `${existing.groupName} · ${existing.date || '—'} ${existing.startTime}`,
+              detail: `Nouveau : ${nextL.date || '—'} ${nextL.startTime}-${nextL.endTime} · ${nextL.teacherName} · ${nextL.lessonTitle || ''}`,
+            },
+          ],
+          {
+            kind: 'PLANNING_LESSON_UPDATE',
+            lessonId,
+            schoolSessionId: sessionId,
+            baseUpdatedAt: existing.updatedAt,
+            patch,
+          }
+        );
+        ctx.artifacts.pendingConfirmations = [...(ctx.artifacts.pendingConfirmations || []), conf];
+        return {
+          ok: true,
+          summary: `Modification Planning préparée pour ${existing.groupName}. Confirmation utilisateur requise.`,
+          data: conf,
+        };
+      } catch (err: any) {
+        return {
+          ok: false,
+          error: err instanceof LessonUpdateError ? err.code : 'INVALID_PATCH',
+          summary: err?.message || 'Modification Planning invalide.',
+        };
+      }
+    }
+
+    case 'propose_sheets_sync': {
+      const { sessionId } = resolveSessionScope(data, rawArgs.schoolSessionId, ctx.activeSessionId);
+      const resolved = resolveManualSyncTargets(
+        (data.schoolSessions || []).map((s) => ({
+          id: s.id,
+          shortCode: s.shortCode,
+          spreadsheetId: s.spreadsheetId,
+        })),
+        {
+          schoolSessionId: sessionId || undefined,
+          activeSessionId: data.activeSessionId,
+        }
+      );
+      if (!resolved.ok) {
+        return { ok: false, error: resolved.error, summary: resolved.message };
+      }
+
+      const conf = registerPendingAction(
+        ctx.user.email,
+        'SYNC_SHEETS',
+        'Synchroniser depuis Google Sheets (lecture seule)',
+        `Importera les nouvelles demandes et actualisera les lignes de ${resolved.sessions.map((s) => s.shortCode).join(', ')} sans modifier le tableur Google.`,
+        [],
+        resolved.sessions.map((s) => ({
+          id: s.id,
+          label: s.shortCode,
+          detail: 'Synchronisation lecture seule depuis le tableur configuré',
+        })),
+        {
+          kind: 'SYNC_SHEETS',
+          sessionIds: resolved.sessions.map((s) => s.id),
+        }
+      );
+      ctx.artifacts.pendingConfirmations = [...(ctx.artifacts.pendingConfirmations || []), conf];
+      return {
+        ok: true,
+        summary: `Synchronisation Google Sheets prête pour ${resolved.sessions.map((s) => s.shortCode).join(', ')}. En attente de confirmation.`,
+        data: conf,
+      };
+    }
+
+    default:
+      return {
+        ok: false,
+        error: 'UNKNOWN_TOOL',
+        summary: `Outil « ${toolName} » non autorisé ou inexistant.`,
+      };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Explicit Confirmation Executor (Revalidates Live State Immediately Before Commit)
+// ---------------------------------------------------------------------------
+
+export interface ConfirmExecutionOutcome {
+  ok: boolean;
+  status: number;
+  error?: string;
+  cancelled?: boolean;
+  message: string;
+  kind?: PendingActionKind;
+  results?: Array<{ id: string; ok: boolean; duplicate?: boolean; message: string }>;
+  updatedRequests?: MakeUpRequest[];
+  updatedSlots?: MakeUpSlot[];
+  updatedLesson?: TimetableSlot;
+}
+
+export async function executePendingAgentAction(
+  confirmationToken: string,
+  user: AuthenticatedUser,
+  opts?: {
+    cancel?: boolean;
+    referenceDate?: Date;
+    syncRunner?: typeof syncSessionFromSheet;
+    store?: {
+      get: (opId: string) => Promise<AppDataPayload>;
+      save: (patch: Partial<AppDataPayload>, opId: string) => Promise<AppDataPayload>;
+    };
+  }
+): Promise<ConfirmExecutionOutcome> {
+  pruneExpiredPendingActions();
+  const action = pendingActions.get(confirmationToken);
+  if (!action) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'CONFIRMATION_NOT_FOUND',
+      message: 'Cette confirmation a expiré ou n’existe plus.',
+    };
+  }
+  if (action.userEmail !== user.email.toLowerCase()) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'FORBIDDEN_CONFIRMATION',
+      message: 'Cette action appartient à un autre utilisateur.',
+    };
+  }
+  if (action.status === 'EXECUTED') {
+    return {
+      ok: true,
+      status: 200,
+      kind: action.kind,
+      message: 'Cette action a déjà été exécutée.',
+      results: [{ id: action.token, ok: true, duplicate: true, message: 'Déjà exécutée.' }],
+    };
+  }
+  if (action.status === 'EXECUTING') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'EXECUTION_IN_PROGRESS',
+      message: 'Exécution déjà en cours — patientez un instant.',
+    };
+  }
+  if (action.status === 'CANCELLED') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'ACTION_CANCELLED',
+      cancelled: true,
+      message: 'Cette action a été annulée.',
+    };
+  }
+  if (opts?.cancel) {
+    action.status = 'CANCELLED';
+    return {
+      ok: true,
+      status: 200,
+      kind: action.kind,
+      cancelled: true,
+      message: 'Action annulée. Aucune donnée modifiée.',
+    };
+  }
+
+  action.status = 'EXECUTING';
+  const todayISO = getTodayInAlgiers(opts?.referenceDate);
+  const performedBy = `${user.email} (Assistant ORM)`;
+  const loadStore = opts?.store?.get || getAppDataAsync;
+  const saveStore = opts?.store?.save || saveAppDataAsync;
+
+  try {
+    if (action.payload.kind === 'PLANNING_LESSON_UPDATE') {
+      const p = action.payload;
+      const opId = `agt-ttu-${Date.now().toString(36)}`;
+      const liveData = await loadStore(opId);
+      try {
+        const out = applyLessonUpdateToState(liveData.timetable, {
+          lessonId: p.lessonId,
+          schoolSessionId: p.schoolSessionId,
+          baseUpdatedAt: p.baseUpdatedAt,
+          patch: p.patch,
+          performedBy,
+        });
+        const saved = await saveStore({ timetable: out.timetable }, opId);
+        const verified = saved.timetable.find((l) => l.id === p.lessonId) || out.lesson;
+        action.status = 'EXECUTED';
+        return {
+          ok: true,
+          status: 200,
+          kind: 'PLANNING_LESSON_UPDATE',
+          message: `Leçon ${verified.groupName} mise à jour (${verified.date} ${verified.startTime}-${verified.endTime}).`,
+          updatedLesson: verified,
+          results: [{ id: p.lessonId, ok: true, message: 'Modification enregistrée.' }],
+        };
+      } catch (err: any) {
+        action.status = 'PENDING';
+        return {
+          ok: false,
+          status: err instanceof LessonUpdateError && err.code === 'STALE_CONFLICT' ? 409 : 422,
+          error: err instanceof LessonUpdateError ? err.code : 'LESSON_UPDATE_FAILED',
+          message: err?.message || 'Échec de la mise à jour du cours.',
+        };
+      }
+    }
+
+    if (action.payload.kind === 'ASSIGN_MAKEUPS') {
+      const items = action.payload.items;
+      const results: Array<{ id: string; ok: boolean; duplicate?: boolean; message: string }> = [];
+      const updatedRequests: MakeUpRequest[] = [];
+      let latestSlots: MakeUpSlot[] | undefined;
+
+      for (const item of items) {
+        const opId = `agt-mk-${Date.now().toString(36)}-${results.length}`;
+        const liveData = await loadStore(opId);
+        const target = liveData.requests.find((r) => r.id === item.requestId);
+        if (!target) {
+          results.push({ id: item.requestId, ok: false, message: 'Demande introuvable lors de la revalidation.' });
+          continue;
+        }
+        const session = liveData.schoolSessions.find((s) => s.id === target.schoolSessionId);
+
+        if (item.decision === 'rejected') {
+          const check = validateTreatmentConfirm(target, liveData.slots, 'rejected');
+          if (!check.ok) {
+            results.push({ id: item.requestId, ok: false, message: check.message || 'Revalidation refusée.' });
+            continue;
+          }
+          if (check.duplicate) {
+            results.push({ id: item.requestId, ok: true, duplicate: true, message: 'Déjà rejetée.' });
+            continue;
+          }
+          const prevSlotId = target.confirmedSlotId;
+          const nextSlots = prevSlotId
+            ? liveData.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+            : liveData.slots;
+          const updated: MakeUpRequest = {
+            ...target,
+            status: 'CANCELLED',
+            sourceStatus: 'rejected',
+            confirmedSlotId: undefined,
+            confirmedLesson: undefined,
+            auditLog: [
+              {
+                id: `aud-${Date.now().toString(36)}`,
+                timestamp: new Date().toLocaleString(),
+                atISO: new Date().toISOString(),
+                action: 'TREATMENT_DECISION',
+                performedBy,
+                details: 'Demande rejetée via Assistant ORM après confirmation utilisateur.',
+              },
+              ...target.auditLog,
+            ],
+          };
+          const saved = await saveStore(
+            { requests: liveData.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
+            opId
+          );
+          updatedRequests.push(saved.requests.find((r) => r.id === target.id)!);
+          latestSlots = saved.slots;
+          results.push({ id: item.requestId, ok: true, message: `${target.studentName} : rejet enregistré.` });
+          continue;
+        }
+
+        if (item.lessonId) {
+          if (!session) {
+            results.push({ id: item.requestId, ok: false, message: 'Session scolaire introuvable.' });
+            continue;
+          }
+          const check = validatePlanningConfirm(target, liveData.timetable, item.lessonId, session, todayISO);
+          if (!check.ok) {
+            results.push({ id: item.requestId, ok: false, message: check.message || 'Leçon non valide.' });
+            continue;
+          }
+          if (check.duplicate) {
+            results.push({ id: item.requestId, ok: true, duplicate: true, message: 'Déjà attribuée à cette leçon.' });
+            continue;
+          }
+          const lesson = liveData.timetable.find((l) => l.id === check.lessonId)!;
+          const dayScope = check.scheduledDate === todayISO ? 'planned_today' : 'planned_other_day';
+          const prevSlotId = target.confirmedSlotId;
+          const nextSlots = prevSlotId
+            ? liveData.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+            : liveData.slots;
+          const updated: MakeUpRequest = {
+            ...target,
+            status: 'APPROVED',
+            sourceStatus: dayScope,
+            scheduledDate: check.scheduledDate,
+            proposedSlotId: undefined,
+            confirmedSlotId: undefined,
+            confirmedLesson: {
+              lessonId: lesson.id,
+              date: lesson.date || check.scheduledDate || '',
+              dayName: lesson.dayName,
+              startTime: lesson.startTime,
+              endTime: lesson.endTime,
+              groupName: lesson.groupName,
+              teacherName: lesson.teacherName,
+              lessonTitle: lesson.lessonTitle || '',
+            },
+            availabilityStatus: 'BOOKING_APPROVED',
+            auditLog: [
+              {
+                id: `aud-${Date.now().toString(36)}`,
+                timestamp: new Date().toLocaleString(),
+                atISO: new Date().toISOString(),
+                action: 'TREATMENT_DECISION',
+                performedBy,
+                details: `Rattrapage attribué le ${check.scheduledDate} — ${lesson.groupName} ${lesson.startTime} (${lesson.teacherName}) via Assistant ORM.`,
+              },
+              ...target.auditLog,
+            ],
+          };
+          const saved = await saveStore(
+            { requests: liveData.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
+            opId
+          );
+          updatedRequests.push(saved.requests.find((r) => r.id === target.id)!);
+          latestSlots = saved.slots;
+          results.push({
+            id: item.requestId,
+            ok: true,
+            message: `${target.studentName} → ${lesson.groupName} (${lesson.date} ${lesson.startTime}) confirmé.`,
+          });
+          continue;
+        }
+
+        if (item.slotId) {
+          const check = validateTreatmentConfirm(
+            target,
+            liveData.slots,
+            'scheduled',
+            item.slotId,
+            item.scheduledDate,
+            todayISO
+          );
+          if (!check.ok) {
+            results.push({ id: item.requestId, ok: false, message: check.message || 'Créneau invalide.' });
+            continue;
+          }
+          if (check.duplicate) {
+            results.push({ id: item.requestId, ok: true, duplicate: true, message: 'Déjà attribuée à ce créneau.' });
+            continue;
+          }
+          const slot = liveData.slots.find((s) => s.id === check.slotId)!;
+          const dayScope = check.scheduledDate === todayISO ? 'planned_today' : 'planned_other_day';
+          const prevSlotId = target.confirmedSlotId;
+          const nextSlots = liveData.slots.map((s) => {
+            if (s.id === slot.id && s.id !== prevSlotId) return { ...s, bookedCount: s.bookedCount + 1 };
+            if (prevSlotId && s.id === prevSlotId) return { ...s, bookedCount: Math.max(0, s.bookedCount - 1) };
+            return s;
+          });
+          const updated: MakeUpRequest = {
+            ...target,
+            status: 'APPROVED',
+            sourceStatus: dayScope,
+            scheduledDate: check.scheduledDate,
+            proposedSlotId: slot.id,
+            confirmedSlotId: slot.id,
+            confirmedLesson: undefined,
+            availabilityStatus: 'BOOKING_APPROVED',
+            auditLog: [
+              {
+                id: `aud-${Date.now().toString(36)}`,
+                timestamp: new Date().toLocaleString(),
+                atISO: new Date().toISOString(),
+                action: 'TREATMENT_DECISION',
+                performedBy,
+                details: `Rattrapage attribué le ${check.scheduledDate} — créneau ${slot.lessonTitle} ${slot.startTime} (${slot.teacherName}) via Assistant ORM.`,
+              },
+              ...target.auditLog,
+            ],
+          };
+          const saved = await saveStore(
+            { requests: liveData.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
+            opId
+          );
+          updatedRequests.push(saved.requests.find((r) => r.id === target.id)!);
+          latestSlots = saved.slots;
+          results.push({
+            id: item.requestId,
+            ok: true,
+            message: `${target.studentName} → ${slot.lessonTitle} (${check.scheduledDate}) confirmé.`,
+          });
+        }
+      }
+
+      action.status = 'EXECUTED';
+      const okCount = results.filter((r) => r.ok).length;
+      const failCount = results.length - okCount;
+      return {
+        ok: okCount > 0 || failCount === 0,
+        status: 200,
+        kind: 'ASSIGN_MAKEUPS',
+        message:
+          failCount === 0
+            ? `${okCount} attribution(s) enregistrée(s) avec succès.`
+            : `${okCount} réussie(s), ${failCount} en échec.`,
+        results,
+        updatedRequests,
+        updatedSlots: latestSlots,
+      };
+    }
+
+    if (action.payload.kind === 'SYNC_SHEETS') {
+      const liveData = await loadStore(`agt-sync-${Date.now().toString(36)}`);
+      const runSync = opts?.syncRunner || syncSessionFromSheet;
+      const syncResults = [];
+      for (const sid of action.payload.sessionIds) {
+        const s = liveData.schoolSessions.find((sess) => sess.id === sid);
+        if (!s || !s.spreadsheetId) continue;
+        syncResults.push(
+          await runSync({
+            id: s.id,
+            shortCode: s.shortCode,
+            spreadsheetId: s.spreadsheetId,
+            worksheetName: '',
+          })
+        );
+      }
+      if (syncResults.length > 0 && !opts?.syncRunner) {
+        await stampSyncStatus(syncResults);
+      }
+      action.status = 'EXECUTED';
+      return {
+        ok: true,
+        status: 200,
+        kind: 'SYNC_SHEETS',
+        message:
+          syncResults.length === 0
+            ? 'Aucune session configurée à synchroniser.'
+            : syncResults
+                .map(
+                  (r) =>
+                    `${r.shortCode}: ${r.outcome} (${r.fresh} nouvelle(s), ${r.refreshed} actualisée(s), ${r.conflicts} conflit(s))`
+                )
+                .join(' · '),
+        results: syncResults.map((r) => ({
+          id: r.sessionId,
+          ok: r.outcome === 'synced',
+          message:
+            r.outcome === 'synced'
+              ? `${r.fresh} nouvelle(s), ${r.refreshed} actualisée(s), ${r.unchanged} inchangée(s)`
+              : `Échec (${r.errorCode || r.skipReason || 'SYNC_FAILED'})`,
+        })),
+      };
+    }
+
+    action.status = 'EXECUTED';
+    return { ok: false, status: 400, error: 'UNSUPPORTED_ACTION', message: 'Action inconnue.' };
+  } catch (err: any) {
+    action.status = 'PENDING';
+    return {
+      ok: false,
+      status: 500,
+      error: 'EXECUTION_FAILED',
+      message: err?.message || 'Échec de l’exécution de l’action confirmée.',
+    };
+  }
+}

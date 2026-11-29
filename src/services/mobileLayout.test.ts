@@ -70,18 +70,22 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       css.includes('html[data-theme="light"] .odak-session-menu')
   );
 
-  // 3. Shared bottom rule = nav height (h-14 = 3.5rem) with symmetrical top/bottom spacing (pb-0).
+  // 3. Floating rounded capsule mobile navbar (5 primary items + Plus menu + AI trigger).
   check(
-    'Bottom nav is h-14 with fixed positioning and matching top/bottom padding',
+    'Bottom nav is a fixed floating rounded capsule with 5-column grid',
     mobileNav.includes('h-14') &&
       mobileNav.includes('fixed') &&
-      mobileNav.includes('pb-0')
+      mobileNav.includes('rounded-full') &&
+      mobileNav.includes('grid-cols-5') &&
+      mobileNav.includes('onToggleAgent') &&
+      mobileNav.includes("target: 'slots'")
   );
   check(
-    'Main content clears nav + breathing room on mobile',
-    app.includes('pb-[calc(3.5rem+1rem)]') &&
-      app.includes('pb-[3.5rem]') &&
-      app.includes('lg:pb-8')
+    'Main content clears floating capsule nav + safe area on mobile while desktop stays intact',
+    app.includes('pb-[calc(5.5rem+env(safe-area-inset-bottom))]') &&
+      app.includes('pb-[calc(5.25rem+env(safe-area-inset-bottom))]') &&
+      app.includes('lg:pb-8') &&
+      app.includes('lg:pb-0')
   );
 
   // 4. Dynamic viewport heights with fallback.
@@ -104,8 +108,8 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       manifest.background_color === '#08080A' && manifest.theme_color === '#08080A'
     );
     check(
-      'Bottom nav paints the shell colour',
-      mobileNav.includes('bg-[#08080A]')
+      'Bottom nav uses the approved dark ORM surface colour',
+      mobileNav.includes('bg-[#0B0B0D]') && mobileNav.includes('odak-mobile-capsule')
     );
     check(
       'Root background fills the viewport with the shell colour',

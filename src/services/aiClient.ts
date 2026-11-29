@@ -4,7 +4,7 @@
  * No keys, no secrets — all AI calls go through authenticated /api/ai routes.
  */
 import { getAuthHeaders } from './apiClient.ts';
-import { MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
+import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import { RequestIntelligenceCounts } from './aiAnalysisUtils.ts';
 
 async function postAI<T>(path: string, body: unknown): Promise<T> {
@@ -151,4 +151,265 @@ export class AIClient {
     }
     return json;
   }
+
+  static async streamAgentChat(
+    params: {
+      message: string;
+      history: AgentHistoryItem[];
+      activeSessionId?: string;
+      language: 'fr' | 'en';
+      signal?: AbortSignal;
+    },
+    onEvent: (ev: AgentStreamEvent) => void
+  ): Promise<AgentTurnResult> {
+    const res = await fetch('/api/ai/agent/chat', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      signal: params.signal,
+      body: JSON.stringify({
+        message: params.message,
+        history: params.history,
+        activeSessionId: params.activeSessionId,
+        language: params.language,
+        stream: true,
+      }),
+    });
+
+    if (res.status === 401) throw new Error('UNAUTHORIZED');
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      const err = new Error(errJson?.error || 'AGENT_FAILED');
+      (err as any).serverMessage = errJson?.message;
+      throw err;
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.body || contentType.includes('application/json')) {
+      const json = await res.json();
+      if (json?.error) {
+        const err = new Error(json.error);
+        (err as any).serverMessage = json.message;
+        throw err;
+      }
+      return json as AgentTurnResult;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: AgentTurnResult | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        let parsed: any;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (parsed.type === 'step') {
+          onEvent({ type: 'step', step: parsed.step });
+        } else if (parsed.type === 'token') {
+          onEvent({ type: 'token', text: parsed.text || '' });
+        } else if (parsed.type === 'error') {
+          const err = new Error(parsed.error || 'AGENT_FAILED');
+          (err as any).serverMessage = parsed.message;
+          throw err;
+        } else if (parsed.type === 'done') {
+          finalResult = {
+            text: parsed.text || '',
+            model: parsed.model || '',
+            toolSteps: Array.isArray(parsed.toolSteps) ? parsed.toolSteps : [],
+            artifacts: parsed.artifacts || {},
+          };
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      try {
+        const parsed = JSON.parse(buffer.trim());
+        if (parsed.type === 'done') {
+          finalResult = {
+            text: parsed.text || '',
+            model: parsed.model || '',
+            toolSteps: Array.isArray(parsed.toolSteps) ? parsed.toolSteps : [],
+            artifacts: parsed.artifacts || {},
+          };
+        } else if (parsed.type === 'error') {
+          const err = new Error(parsed.error || 'AGENT_FAILED');
+          (err as any).serverMessage = parsed.message;
+          throw err;
+        }
+      } catch {
+        /* ignore trailing incomplete JSON */
+      }
+    }
+
+    if (!finalResult) {
+      throw new Error('AGENT_INCOMPLETE_STREAM');
+    }
+    return finalResult;
+  }
+
+  static prepareAgentAssignment(
+    items: Array<{ requestId: string; decision?: 'scheduled' | 'rejected'; lessonId?: string; slotId?: string; scheduledDate?: string }>,
+    activeSessionId?: string,
+    language: 'fr' | 'en' = 'fr'
+  ): Promise<{ success: boolean; confirmation: AgentPendingConfirmation }> {
+    return postAI<{ success: boolean; confirmation: AgentPendingConfirmation }>('/agent/prepare-assignment', {
+      items,
+      activeSessionId,
+      language,
+    });
+  }
+
+  static confirmAgentAction(confirmationToken: string, cancel = false): Promise<AgentConfirmResponse> {
+    return postAI<AgentConfirmResponse>('/agent/confirm', { confirmationToken, cancel });
+  }
+
+  static transcribeAgentAudio(
+    audioBase64: string,
+    mimeType: string,
+    language: 'fr' | 'en' = 'fr'
+  ): Promise<{ success: boolean; transcript: string; model: string }> {
+    return postAI<{ success: boolean; transcript: string; model: string }>('/agent/transcribe', {
+      audioBase64,
+      mimeType,
+      language,
+    });
+  }
+}
+
+export interface AgentHistoryItem {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AgentToolStep {
+  id: string;
+  toolName: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+}
+
+export interface AgentMakeupCandidateView {
+  sourceType: 'planning' | 'slot';
+  lessonId?: string;
+  slotId?: string;
+  date: string;
+  dayName: string;
+  startTime: string;
+  endTime: string;
+  groupName: string;
+  teacherName: string;
+  lessonTitle: string;
+  level: string;
+  capacityLabel: string;
+  capacityVerified: boolean;
+  matchedPreferences: string[];
+  score: number;
+}
+
+export interface AgentMakeupProposalView {
+  requestId: string;
+  studentName: string;
+  level: string;
+  originalGroup: string;
+  resolvedGroup: string | null;
+  groupResolutionState: string;
+  missedLesson: string;
+  missedLessonResolved: boolean;
+  originalMissedDate: string;
+  originalStudentMessage: string;
+  extractedConstraints: {
+    missedDates: string[];
+    hardRequirements: string[];
+    preferences: string[];
+    ambiguityNotes: string[];
+  };
+  status: 'Suitable' | 'Needs review' | 'No suitable session found' | 'Student message unclear';
+  bestCandidate: AgentMakeupCandidateView | null;
+  alternatives: AgentMakeupCandidateView[];
+  conflictVerification: {
+    ownGroupChecked: boolean;
+    ownGroupConflictFree: boolean;
+    teacherConflictFree: boolean;
+    missedOccurrenceExcluded: boolean;
+    capacityStatus: 'verified' | 'unverified' | 'full';
+    summary: string;
+  };
+  rejectedSummary: string[];
+  reason: string;
+}
+
+export interface AgentPendingConfirmation {
+  confirmationToken: string;
+  kind: 'ASSIGN_MAKEUPS' | 'PLANNING_LESSON_UPDATE' | 'SYNC_SHEETS';
+  title: string;
+  description: string;
+  warnings: string[];
+  items: Array<{ id: string; label: string; detail: string }>;
+  expiresAt: string;
+}
+
+export interface AgentArtifactsView {
+  proposals?: AgentMakeupProposalView[];
+  bulkSummary?: {
+    total: number;
+    suitable: number;
+    needsReview: number;
+    noSuitable: number;
+    unclear: number;
+  };
+  planningResults?: Array<{
+    id: string;
+    date: string;
+    dayName: string;
+    startTime: string;
+    endTime: string;
+    groupName: string;
+    level: string;
+    teacherName: string;
+    lessonTitle: string;
+  }>;
+  report?: {
+    title: string;
+    sessionCode: string;
+    metrics: Array<{ label: string; value: string | number }>;
+  };
+  pendingConfirmations?: AgentPendingConfirmation[];
+}
+
+export interface AgentTurnResult {
+  text: string;
+  model: string;
+  toolSteps: AgentToolStep[];
+  artifacts: AgentArtifactsView;
+}
+
+export type AgentStreamEvent =
+  | { type: 'step'; step: AgentToolStep }
+  | { type: 'token'; text: string };
+
+export interface AgentConfirmResponse {
+  ok: boolean;
+  status: number;
+  kind?: string;
+  cancelled?: boolean;
+  message: string;
+  error?: string;
+  results?: Array<{ id: string; ok: boolean; duplicate?: boolean; message: string }>;
+  updatedRequests?: MakeUpRequest[];
+  updatedSlots?: MakeUpSlot[];
+  updatedLesson?: import('../types/index.ts').TimetableSlot;
 }
