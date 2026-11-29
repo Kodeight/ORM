@@ -670,5 +670,277 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     );
   }
 
+  // =========================================================================
+  // PART E: React Hook-Order & Error #310 Regression Tests
+  // =========================================================================
+  {
+    class NodeMock {
+      nodeType: number;
+      nodeName: string;
+      tagName?: string;
+      childNodes: any[] = [];
+      parentNode: any = null;
+      style: Record<string, any> = {
+        setProperty() {},
+        getPropertyValue: () => '',
+        getPropertyPriority: () => '',
+        removeProperty() {},
+      };
+      dataset: Record<string, any> = {};
+      attributes: Record<string, string> = {};
+      className = '';
+      textContent = '';
+      nodeValue = '';
+      value = '';
+      eventListeners: Record<string, Function[]> = {};
+      classList = { add() {}, remove() {}, contains: () => false };
+      constructor(type: number, name: string) {
+        this.nodeType = type;
+        this.nodeName = name;
+        if (type === 1) this.tagName = name.toUpperCase();
+      }
+      get children() {
+        return this.childNodes.filter((c) => c.nodeType === 1);
+      }
+      get options() {
+        return this.childNodes.filter((c) => c.tagName === 'OPTION');
+      }
+      get selected() {
+        return false;
+      }
+      set selected(_v: any) {}
+      get ownerDocument() {
+        return (globalThis as any).document;
+      }
+      get firstChild() {
+        return this.childNodes[0] || null;
+      }
+      get lastChild() {
+        return this.childNodes[this.childNodes.length - 1] || null;
+      }
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.childNodes.indexOf(this);
+        return this.parentNode.childNodes[i + 1] || null;
+      }
+      appendChild(c: any) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = this;
+        this.childNodes.push(c);
+        return c;
+      }
+      append(...nodes: any[]) {
+        for (const n of nodes) if (typeof n !== 'string') this.appendChild(n);
+      }
+      prepend(...nodes: any[]) {
+        for (const n of [...nodes].reverse()) if (typeof n !== 'string') this.insertBefore(n, this.firstChild);
+      }
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      }
+      insertBefore(c: any, ref: any) {
+        if (!ref) return this.appendChild(c);
+        if (c.parentNode) c.parentNode.removeChild(c);
+        const i = this.childNodes.indexOf(ref);
+        c.parentNode = this;
+        if (i >= 0) this.childNodes.splice(i, 0, c);
+        else this.childNodes.push(c);
+        return c;
+      }
+      removeChild(c: any) {
+        const i = this.childNodes.indexOf(c);
+        if (i >= 0) {
+          this.childNodes.splice(i, 1);
+          c.parentNode = null;
+        }
+        return c;
+      }
+      setAttribute(k: string, v: any) {
+        this.attributes[k] = String(v);
+      }
+      removeAttribute(k: string) {
+        delete this.attributes[k];
+      }
+      getAttribute(k: string) {
+        return this.attributes[k] ?? null;
+      }
+      addEventListener(t: string, fn: Function) {
+        (this.eventListeners[t] ||= []).push(fn);
+      }
+      removeEventListener(t: string, fn: Function) {
+        if (this.eventListeners[t]) {
+          this.eventListeners[t] = this.eventListeners[t].filter((f) => f !== fn);
+        }
+      }
+      contains(n: any) {
+        return n === this;
+      }
+      getBoundingClientRect() {
+        return { top: 0, bottom: 40, left: 0, right: 200, width: 200, height: 40 };
+      }
+      getClientRects() {
+        return [];
+      }
+      focus() {}
+      scrollIntoView() {}
+    }
+
+    const prevWindow = (globalThis as any).window;
+    const prevDocument = (globalThis as any).document;
+    const prevActEnv = (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
+    const prevErr = console.error;
+    const capturedErrors: string[] = [];
+
+    const winMock: any = {
+      location: { pathname: '/dashboard', search: '' },
+      history: { pushState() {} },
+      innerWidth: 1280,
+      innerHeight: 800,
+      HTMLIFrameElement: function HTMLIFrameElement() {},
+      getComputedStyle: () => ({ getPropertyValue: () => '', getPropertyPriority: () => '' }),
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    };
+    const bodyMock = new NodeMock(1, 'body');
+    const docMock: any = {
+      nodeType: 9,
+      defaultView: winMock,
+      body: bodyMock,
+      activeElement: null,
+      documentElement: new NodeMock(1, 'html'),
+      createElement: (t: string) => new NodeMock(1, t),
+      createElementNS: (_ns: string, t: string) => new NodeMock(1, t),
+      createTextNode: (t: string) => {
+        const n = new NodeMock(3, '#text');
+        n.nodeValue = t;
+        return n;
+      },
+      createComment: (t: string) => {
+        const n = new NodeMock(8, '#comment');
+        n.nodeValue = t;
+        return n;
+      },
+      getElementById: () => null,
+      querySelector: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      (globalThis as any).window = winMock;
+      (globalThis as any).document = docMock;
+      (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+      console.error = (...args: any[]) => {
+        capturedErrors.push(args.map((a) => String((a as any)?.message || a)).join(' '));
+      };
+
+      const React = (await import('react')).default;
+      const { createRoot } = await import('react-dom/client');
+      const { LanguageProvider } = await import('../i18n/LanguageContext.tsx');
+      const { ErrorBoundary } = await import('../components/layout/ErrorBoundary.tsx');
+      const { Header } = await import('../components/layout/Header.tsx');
+      const { MobileNav } = await import('../components/layout/MobileNav.tsx');
+      const { ORMAgentChat } = await import('../components/ai/ORMAgentChat.tsx');
+
+      const s1: SchoolSession = {
+        id: 'sess-hook-1',
+        name: 'Décembre 2026',
+        shortCode: 'DEC-26',
+        startDate: '2026-12-01',
+        endDate: '2026-12-31',
+        status: 'UPCOMING',
+        spreadsheetId: '',
+        worksheetName: '',
+        connectionStatus: 'CONNECTED',
+      };
+
+      // Header transitions: empty sessions [] -> [s1] -> [] -> [s1] (previously threw React Error #310!)
+      const cHeader = docMock.createElement('div');
+      const rHeader = createRoot(cHeader as any);
+      for (const list of [[], [s1], [], [s1]]) {
+        await React.act(async () => {
+          rHeader.render(
+            React.createElement(
+              ErrorBoundary,
+              null,
+              React.createElement(
+                LanguageProvider,
+                null,
+                React.createElement(Header, {
+                  currentSection: 'dashboard',
+                  sessions: list,
+                  activeSessionId: list[0]?.id || '',
+                  onSelectSession: () => {},
+                })
+              )
+            )
+          );
+        });
+      }
+      await React.act(async () => {
+        rHeader.unmount();
+      });
+
+      // MobileNav + ORMAgentChat transitions across sections and open/close states
+      const cMobileAndChat = docMock.createElement('div');
+      const rMobileAndChat = createRoot(cMobileAndChat as any);
+      for (const state of [
+        { sec: 'dashboard' as const, open: false, sess: undefined },
+        { sec: 'requests' as const, open: true, sess: s1 },
+        { sec: 'timetable' as const, open: true, sess: s1 },
+        { sec: 'slots' as const, open: false, sess: s1 },
+      ]) {
+        await React.act(async () => {
+          rMobileAndChat.render(
+            React.createElement(
+              ErrorBoundary,
+              null,
+              React.createElement(
+                LanguageProvider,
+                null,
+                React.createElement(
+                  React.Fragment,
+                  null,
+                  React.createElement(MobileNav, {
+                    currentSection: state.sec,
+                    onSelectSection: () => {},
+                    pendingRequestsCount: 2,
+                    exceptionsCount: 1,
+                    isAgentOpen: state.open,
+                    onToggleAgent: () => {},
+                  }),
+                  React.createElement(ORMAgentChat, {
+                    isOpen: state.open,
+                    onOpen: () => {},
+                    onClose: () => {},
+                    activeSession: state.sess,
+                    onMutationsCommitted: () => {},
+                  })
+                )
+              )
+            )
+          );
+        });
+      }
+      await React.act(async () => {
+        rMobileAndChat.unmount();
+      });
+
+      const hookErrors = capturedErrors.filter((msg) =>
+        /ErrorBoundary|hooks|310|Minified React error/i.test(msg)
+      );
+      check(
+        'React multi-render hook stability passes across Header (empty->loaded sessions), MobileNav, and ORMAgentChat without Error #310',
+        hookErrors.length === 0
+      );
+    } finally {
+      console.error = prevErr;
+      (globalThis as any).window = prevWindow;
+      (globalThis as any).document = prevDocument;
+      (globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
+  }
+
   return { passed, failed, logs };
 }

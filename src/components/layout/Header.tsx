@@ -117,6 +117,58 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = Re
   const [activeIndex, setActiveIndex] = useState(-1);
   const [position, setPosition] = useState<DropdownPosition | null>(null);
 
+  const closeMenu = (restoreFocus = false) => {
+    setOpen(false);
+    setActiveIndex(-1);
+    if (restoreFocus) buttonRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    if (sessions.length === 0) {
+      setOpen(false);
+      setActiveIndex(-1);
+      return;
+    }
+
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      closeMenu();
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && (menuRef.current?.contains(target) || rootRef.current?.contains(target))) return;
+      closeMenu();
+    };
+    const onResize = () => closeMenu();
+
+    document.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [open, sessions.length]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0 || sessions.length === 0) return;
+    const listEl = listRef.current;
+    const optEl = document.getElementById(optionId(activeIndex));
+    if (!listEl || !optEl) return;
+    const optTop = optEl.offsetTop;
+    const optBottom = optTop + optEl.offsetHeight;
+    const viewTop = listEl.scrollTop;
+    const viewBottom = viewTop + listEl.clientHeight;
+    if (optTop < viewTop) {
+      listEl.scrollTop = optTop;
+    } else if (optBottom > viewBottom) {
+      listEl.scrollTop = optBottom - listEl.clientHeight;
+    }
+  }, [open, activeIndex, sessions.length]);
+
   if (sessions.length === 0) return null;
 
   const selectedIndex = sessions.findIndex((s) => s.id === activeSessionId);
@@ -164,12 +216,6 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = Re
             : 0;
     setActiveIndex(nextIdx);
     setOpen(true);
-  };
-
-  const closeMenu = (restoreFocus = false) => {
-    setOpen(false);
-    setActiveIndex(-1);
-    if (restoreFocus) buttonRef.current?.focus();
   };
 
   const selectSession = (id: string) => {
@@ -225,47 +271,6 @@ const DesktopSessionDropdown: React.FC<Omit<SessionPillProps, 'fullWidth'>> = Re
         break;
     }
   };
-
-  useEffect(() => {
-    if (!open) return;
-
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      closeMenu();
-    };
-    const onScroll = (event: Event) => {
-      const target = event.target as Node | null;
-      if (target && (menuRef.current?.contains(target) || rootRef.current?.contains(target))) return;
-      closeMenu();
-    };
-    const onResize = () => closeMenu();
-
-    document.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onResize);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || activeIndex < 0) return;
-    const listEl = listRef.current;
-    const optEl = document.getElementById(optionId(activeIndex));
-    if (!listEl || !optEl) return;
-    const optTop = optEl.offsetTop;
-    const optBottom = optTop + optEl.offsetHeight;
-    const viewTop = listEl.scrollTop;
-    const viewBottom = viewTop + listEl.clientHeight;
-    if (optTop < viewTop) {
-      listEl.scrollTop = optTop;
-    } else if (optBottom > viewBottom) {
-      listEl.scrollTop = optBottom - listEl.clientHeight;
-    }
-  }, [open, activeIndex]);
 
   const popover =
     open && position
