@@ -943,7 +943,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       </div>
 
       {/* Composer */}
-      <div className="border-t border-white/10 bg-[#0B0B0D] px-3 py-2.5 space-y-1.5 shrink-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+      <div className="border-t border-white/10 bg-[#0B0B0D] px-3 py-2.5 space-y-1.5 shrink-0 pb-[10px]">
         {(voiceNotice || voiceState !== 'idle') && (
           <div className="text-[11px] text-amber-300 flex items-center gap-1.5 px-1">
             {voiceState === 'transcribing' ? (
@@ -962,7 +962,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           </div>
         )}
 
-        <div className="flex items-end gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => void handleToggleVoice()}
@@ -984,19 +984,19 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             )}
           </button>
 
-          <textarea
-            ref={textareaRef}
-            rows={1}
+          <input
+            ref={textareaRef as any}
+            type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter') {
                 e.preventDefault();
                 void sendMessage();
               }
             }}
             placeholder={t.agent.inputPlaceholder}
-            className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl border border-white/10 bg-black/40 px-3 py-2.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-red-500"
+            className="flex-1 h-11 truncate rounded-xl border border-white/10 bg-black/40 px-3 text-xs text-white placeholder:text-neutral-500 placeholder:truncate focus:outline-none focus:ring-1 focus:ring-red-500"
           />
 
           {isSending ? (
