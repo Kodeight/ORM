@@ -1045,7 +1045,7 @@ export default function App() {
         {/* Dynamic Main Workspace Content.
             Shared bottom rule (mobile): clears the floating capsule navbar
             + bottom safe-area + breathing room. Desktop keeps lg:pb-0 / lg:pb-8. */}
-        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8'}`}>
+        <main className={`flex-1 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[calc(3.75rem+env(safe-area-inset-bottom))] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-8'}`}>
           <AnimatePresence initial={false}>
             {/* Route-level diagonal reveal: the incoming view sweeps in from
                 the top-left via a slanted clip-path while cross-fading. Views

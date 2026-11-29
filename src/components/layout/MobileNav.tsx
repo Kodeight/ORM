@@ -153,7 +153,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
       {/* Floating Rounded Capsule Mobile Navbar (5 primary items) */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-40 rounded-full bg-[#0B0B0D] border border-white/12 shadow-2xl px-1.5 odak-mobile-capsule"
+        className="lg:hidden fixed bottom-[env(safe-area-inset-bottom)] inset-x-3 z-40 rounded-full bg-[#0B0B0D] border border-white/12 shadow-2xl px-1.5 odak-mobile-capsule"
       >
         <div className="grid grid-cols-5 h-14 items-center">
           {/* 1. Dashboard & 2. Demandes */}
