@@ -785,5 +785,163 @@ export function runTreatmentTests(): TreatmentTestSummary {
       resolvedInvalid.invalidDate === true
   );
 
+  // -- DEC26 B1D bare-day resolution + zero "Conflit x373" regression ----------
+  check(
+    'baseLevel normalizes DEC26 group-derived levels (B1D, A2D, B1 (Déc))',
+    baseLevel('B1D') === 'b1' && baseLevel('A2D') === 'a2' && baseLevel('B1 (Déc)') === 'b1'
+  );
+
+  const nov30Ref = new Date('2026-11-30T12:00:00Z');
+  const decSession = {
+    id: 'sess-dec26',
+    name: 'Décembre 2026',
+    shortCode: 'DEC26',
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+    status: 'UPCOMING' as any,
+    totalStudents: 0,
+    totalRequests: 0,
+  };
+  const decPlanning = [
+    {
+      id: 'tt-b1d-03',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'grp-b1d',
+      groupName: 'B1D-DEC26',
+      level: 'B1.1',
+      teacherId: 't-b1',
+      teacherName: 'Herr Sami',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-03',
+      lessonTitle: 'Lektion 3',
+      lessonNumber: 3,
+      category: 'Lesson',
+    },
+    {
+      id: 'tt-b1d-31',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'grp-b1d',
+      groupName: 'B1D-DEC26',
+      level: 'B1.1',
+      teacherId: 't-b1',
+      teacherName: 'Herr Sami',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-31',
+      lessonTitle: 'Lektion 11',
+      lessonNumber: 11,
+      category: 'Lesson',
+    },
+    // Same-level future lesson with DIFFERENT lesson number (should never trigger Conflit xN)
+    {
+      id: 'tt-b1a-03-other-lesson',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'grp-b1a',
+      groupName: 'B1A-DEC26',
+      level: 'B1.1',
+      teacherId: 't-b1a',
+      teacherName: 'Frau Ines',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-03',
+      lessonTitle: 'Lektion 9',
+      lessonNumber: 9,
+      category: 'Lesson',
+    },
+    // 15 overlapping cross-level (A1/A2/B2) rows on Dec 3 & Dec 31 at 18:00
+    ...Array.from({ length: 15 }, (_, idx) => ({
+      id: `tt-other-lvl-${idx}`,
+      schoolSessionId: 'sess-dec26',
+      groupId: `grp-other-${idx}`,
+      groupName: `${idx % 3 === 0 ? 'A1A' : idx % 3 === 1 ? 'A2B' : 'B2C'}-${idx}`,
+      level: idx % 3 === 0 ? 'A1.1' : idx % 3 === 1 ? 'A2.1' : 'B2.1',
+      teacherId: `t-o-${idx}`,
+      teacherName: `Prof ${idx}`,
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: idx % 2 === 0 ? '2026-12-03' : '2026-12-31',
+      lessonTitle: 'Lektion 3',
+      lessonNumber: 3,
+      category: 'Lesson',
+    })),
+  ];
+
+  const decLe3 = resolveMissedLesson(
+    baseRequest({ level: 'B1D', missedDate: 'le 3', missedDateRaw: 'le 3', missedLessonTitle: '' }),
+    decPlanning,
+    ['B1D-DEC26'],
+    nov30Ref,
+    decSession
+  );
+  const decLe31 = resolveMissedLesson(
+    baseRequest({ level: 'B1D', missedDate: 'le 31', missedDateRaw: 'le 31', missedLessonTitle: '' }),
+    decPlanning,
+    ['B1D-DEC26'],
+    nov30Ref,
+    decSession
+  );
+  check(
+    'resolveMissedLesson resolves "le 3" and "le 31" in DEC26 even when current Algiers date is Nov 30',
+    decLe3.found === true &&
+      decLe3.date === '2026-12-03' &&
+      decLe3.lessonTitle === 'Lektion 3' &&
+      decLe31.found === true &&
+      decLe31.date === '2026-12-31' &&
+      decLe31.lessonTitle === 'Lektion 11'
+  );
+
+  const decSnap: AppDataPayload = {
+    activeSessionId: 'sess-dec26',
+    schoolSessions: [decSession],
+    teachers: [],
+    students: [],
+    timetable: decPlanning as any,
+    slots: [],
+    requests: [
+      baseRequest({
+        id: 'REQ-DEC-B1D',
+        schoolSessionId: 'sess-dec26',
+        level: 'B1D',
+        regularGroupId: 'B1D decembre',
+        submittedGroup: 'B1D decembre',
+        missedDate: 'le 3',
+        missedDateRaw: 'le 3',
+        missedLessonTitle: 'Lektion 3',
+        missedLessonNumber: 3,
+      }),
+    ],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: '2026-11-30T12:00:00Z',
+  };
+
+  const decOutcome = computeRecommendationForRequest(decSnap, 'REQ-DEC-B1D', { referenceDate: nov30Ref });
+  const decExplainText = (decOutcome.ok ? decOutcome.payload.noSessionExplanation || [] : []).join(' | ');
+  check(
+    'DEC26 zero-result explanation filters cross-level & wrong-lesson rows (no Conflit x15 or Niveau incompatible spam)',
+    decOutcome.ok === true &&
+      !/Conflit/i.test(decExplainText) &&
+      !/Niveau incompatible/i.test(decExplainText) &&
+      decExplainText.includes('Lektion 3')
+  );
+
+  const frAgent = (translations.fr as any).agent || {};
+  const enAgent = (translations.en as any).agent || {};
+  for (const key of ['copyMsg', 'copiedMsg', 'retryMsg', 'editMsg', 'detailsLabel', 'hideDetailsLabel', 'editingNotice', 'cancelEdit']) {
+    check(
+      `agent.${key} exists in both FR and EN`,
+      typeof frAgent[key] === 'string' && frAgent[key].length > 0 && typeof enAgent[key] === 'string' && enAgent[key].length > 0
+    );
+  }
+
   return { passed, failed, logs };
 }

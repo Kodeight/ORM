@@ -117,12 +117,47 @@ export function runThemeAuditTests(): ThemeAuditSummary {
     'Chart CSS variables defined for both themes',
     /--chart-grid/.test(css) &&
       /--chart-tip-bg/.test(css) &&
+      /--chart-tip-shadow/.test(css) &&
       /html\[data-theme="light"\][\s\S]*--chart-tick/.test(css)
   );
   check(
     'Dashboard chart reads theme variables, not hardcoded dark colors',
     /var\(--chart-grid\)/.test(readSrc('components/dashboard/DashboardView.tsx')) &&
-      /var\(--chart-tip-bg\)/.test(readSrc('components/dashboard/DashboardView.tsx'))
+      /var\(--chart-tip-bg\)/.test(readSrc('components/dashboard/DashboardView.tsx')) &&
+      /var\(--chart-tip-shadow\)/.test(readSrc('components/dashboard/DashboardView.tsx'))
+  );
+
+  // Strict light-mode elevation & surface isolation (dark mode untouched).
+  const lightElevationNeeded = [
+    '.odak-liquid-host',
+    '.odak-segmented-track',
+    '.odak-segmented-active',
+    '.odak-level-track',
+    '.odak-level-all-active',
+    '.bg-black\\/50',
+    '.bg-black\\/40',
+    '.bg-black\\/30',
+    '.bg-\\[\\#141418\\]',
+    '.bg-white\\/15',
+    '.border-white\\/15',
+    '.shadow-lg',
+    '.shadow-2xl',
+    '.text-red-300',
+  ];
+  const missingLightElevation = lightElevationNeeded.filter(
+    (sel) => !css.includes(`html[data-theme="light"] ${sel}`)
+  );
+  check(
+    'Light mode isolates LiquidGlass, segmented tracks, dark overlays, and subtle shadows',
+    missingLightElevation.length === 0,
+    missingLightElevation.join(', ')
+  );
+  check(
+    'Light mode defines subtle card & popover shadow tokens without touching :root dark mode',
+    /html\[data-theme="light"\][\s\S]*--shadow-card:\s*0 1px 2px rgba\(15, 23, 42, 0\.04\), 0 1px 3px rgba\(15, 23, 42, 0\.03\)/.test(css) &&
+      /html\[data-theme="light"\][\s\S]*--shadow-popover:\s*0 4px 12px rgba\(15, 23, 42, 0\.06\)/.test(css) &&
+      /:root\s*\{[\s\S]*--chart-tip-shadow:\s*0 10px 25px rgba\(0, 0, 0, 0\.5\)/.test(css) &&
+      /\.odak-stage\s*\{\s*position:\s*relative;\s*background-color:\s*#08080a;/m.test(css)
   );
 
   // Sidebar geometry + logo untouched by the theme work.

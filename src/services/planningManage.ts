@@ -669,6 +669,17 @@ export function levelsCompatible(a: string, b: string): boolean {
   const x = norm(a);
   const y = norm(b);
   if (!x || !y) return false;
+  const parseCefr = (v: string) => {
+    const m = /^([abc][12])(?:\.(\d+))?(?:[^0-9.]|$)/.exec(v);
+    return m ? { base: m[1], sub: m[2] || '' } : null;
+  };
+  const cx = parseCefr(x);
+  const cy = parseCefr(y);
+  if (cx && cy) {
+    if (cx.base !== cy.base) return false;
+    if (cx.sub && cy.sub) return cx.sub === cy.sub;
+    return true;
+  }
   return x === y || x.startsWith(`${y}.`) || y.startsWith(`${x}.`);
 }
 

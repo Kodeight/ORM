@@ -8,9 +8,12 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
+  ListFilter,
   Loader2,
   Mic,
   MicOff,
+  Pencil,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -102,10 +105,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [liveSteps, setLiveSteps] = useState<AgentToolStep[]>([]);
+  const [progressLabel, setProgressLabel] = useState<string>('');
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [expandedRejections, setExpandedRejections] = useState<Record<string, boolean>>({});
   const [confirmStates, setConfirmStates] = useState<Record<string, ConfirmationUiState>>({});
   const [preparingRequestIds, setPreparingRequestIds] = useState<Record<string, boolean>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [contextMenuMsgId, setContextMenuMsgId] = useState<string | null>(null);
+  const [pressingUserMsgId, setPressingUserMsgId] = useState<string | null>(null);
 
   // Voice dictation state
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
@@ -118,6 +126,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -125,18 +136,22 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, 60);
     }
-  }, [isOpen, messages.length, liveSteps.length]);
+  }, [isOpen, messages.length, liveSteps.length, progressLabel]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (contextMenuMsgId) {
+          setContextMenuMsgId(null);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, contextMenuMsgId]);
 
   const stopRecordingCleanup = useCallback(() => {
     if (mediaStreamRef.current) {
@@ -150,6 +165,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   useEffect(() => {
     return () => {
       stopRecordingCleanup();
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       try {
         speechRecRef.current?.stop?.();
       } catch {
@@ -159,27 +176,71 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     };
   }, [stopRecordingCleanup]);
 
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchOriginRef.current = null;
+    setPressingUserMsgId(null);
+  }, []);
+
+  const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    } catch {
+      /* ignore clipboard denial in headless/sandbox */
+    }
+    setCopiedMsgId(msgId);
+    setContextMenuMsgId(null);
+    if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+    copyResetTimerRef.current = setTimeout(() => {
+      setCopiedMsgId((cur) => (cur === msgId ? null : cur));
+    }, 2000);
+  }, []);
+
   const sendMessage = useCallback(
-    async (rawText?: string) => {
+    async (
+      rawText?: string,
+      opts?: { baseMessages?: ChatMessage[]; skipAppendUser?: boolean }
+    ) => {
       const trimmed = (rawText ?? input).trim();
       if (!trimmed || isSending) return;
       if (rawText === undefined) setInput('');
       setVoiceNotice(null);
+      setContextMenuMsgId(null);
 
-      const userMsg: ChatMessage = {
-        id: `u-${Date.now().toString(36)}`,
-        role: 'user',
-        text: trimmed,
-        createdAt: Date.now(),
-      };
+      let workingBase = opts?.baseMessages ?? messages;
+      if (rawText === undefined && editingMsgId) {
+        const editIdx = messages.findIndex((m) => m.id === editingMsgId);
+        if (editIdx >= 0) {
+          workingBase = messages.slice(0, editIdx);
+        }
+        setEditingMsgId(null);
+      }
 
-      const historySnapshot = messages
+      const historyMessages = opts?.skipAppendUser ? workingBase.slice(0, -1) : workingBase;
+      const historySnapshot = historyMessages
         .filter((m) => !m.error && m.text.trim())
         .slice(-12)
         .map((m) => ({ role: m.role, text: m.text }));
 
-      setMessages((prev) => [...prev, userMsg]);
+      if (opts?.skipAppendUser) {
+        setMessages(workingBase);
+      } else {
+        const userMsg: ChatMessage = {
+          id: `u-${Date.now().toString(36)}`,
+          role: 'user',
+          text: trimmed,
+          createdAt: Date.now(),
+        };
+        setMessages([...workingBase, userMsg]);
+      }
+
       setLiveSteps([]);
+      setProgressLabel('');
       setIsSending(true);
 
       const controller = new AbortController();
@@ -195,7 +256,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             signal: controller.signal,
           },
           (ev) => {
-            if (ev.type === 'step') {
+            if (ev.type === 'progress') {
+              setProgressLabel(ev.label);
+            } else if (ev.type === 'step') {
               setLiveSteps((prev) => {
                 const idx = prev.findIndex((s) => s.id === ev.step.id);
                 if (idx >= 0) {
@@ -237,18 +300,52 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       } finally {
         setIsSending(false);
         setLiveSteps([]);
+        setProgressLabel('');
         abortRef.current = null;
       }
     },
-    [input, isSending, messages, activeSession?.id, language, t]
+    [input, isSending, messages, editingMsgId, activeSession?.id, language, t]
   );
+
+  const handleRetryMessage = useCallback(
+    (assistantMsgId: string) => {
+      if (isSending) return;
+      const idx = messages.findIndex((m) => m.id === assistantMsgId);
+      if (idx < 0) return;
+      let userIdx = -1;
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          userIdx = i;
+          break;
+        }
+      }
+      if (userIdx < 0) return;
+      const promptText = messages[userIdx].text;
+      const baseMessages = messages.slice(0, userIdx + 1);
+      void sendMessage(promptText, { baseMessages, skipAppendUser: true });
+    },
+    [isSending, messages, sendMessage]
+  );
+
+  const handleStartEditMessage = useCallback((msg: ChatMessage) => {
+    setContextMenuMsgId(null);
+    setEditingMsgId(msg.id);
+    setInput(msg.text);
+    setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 30);
+  }, []);
 
   const handleResetChat = () => {
     abortRef.current?.abort();
+    clearLongPress();
     setMessages([]);
     setLiveSteps([]);
+    setProgressLabel('');
     setConfirmStates({});
     setVoiceNotice(null);
+    setEditingMsgId(null);
+    setContextMenuMsgId(null);
     setIsSending(false);
   };
 
@@ -834,7 +931,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       </div>
 
       {/* Messages area */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4 overscroll-contain">
+      <div
+        className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4 overscroll-contain relative"
+        onClick={() => {
+          if (contextMenuMsgId) setContextMenuMsgId(null);
+        }}
+      >
         {messages.length === 0 ? (
           <div className="py-6 space-y-4">
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
@@ -868,53 +970,229 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIdx) => {
             const isUser = msg.role === 'user';
             const showSteps = Boolean(expandedSteps[msg.id]);
+            const hasPrecedingUser = !isUser && messages.slice(0, msgIdx).some((m) => m.role === 'user');
+            const hasDetails = Boolean(
+              (msg.steps && msg.steps.length > 0) ||
+                (msg.artifacts?.proposals && msg.artifacts.proposals.length > 0) ||
+                (msg.artifacts?.planningResults && msg.artifacts.planningResults.length > 0)
+            );
+            const isCopied = copiedMsgId === msg.id;
+            const isContextOpen = isUser && contextMenuMsgId === msg.id;
+            const isPressing = isUser && pressingUserMsgId === msg.id;
+
+            if (isUser) {
+              return (
+                <div key={msg.id} className="flex flex-col items-end relative">
+                  <div className="group flex items-center justify-end gap-1.5 max-w-[92%]">
+                    {/* Desktop hover Copy & Edit icons */}
+                    <div className="hidden [@media(hover:hover)]:flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                        title={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
+                        aria-label={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
+                        className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
+                      >
+                        {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => handleStartEditMessage(msg)}
+                        title={t.agent.editMsg}
+                        aria-label={t.agent.editMsg}
+                        className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 disabled:opacity-40 flex items-center justify-center transition-colors"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div
+                      onTouchStart={(e) => {
+                        const touch = e.touches?.[0];
+                        if (!touch) return;
+                        touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                        setPressingUserMsgId(msg.id);
+                        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                        longPressTimerRef.current = setTimeout(() => {
+                          try {
+                            navigator.vibrate?.(12);
+                          } catch {
+                            /* ignore */
+                          }
+                          setPressingUserMsgId(null);
+                          setContextMenuMsgId(msg.id);
+                        }, 450);
+                      }}
+                      onTouchMove={(e) => {
+                        const touch = e.touches?.[0];
+                        const origin = touchOriginRef.current;
+                        if (!touch || !origin) return;
+                        if (Math.abs(touch.clientX - origin.x) > 10 || Math.abs(touch.clientY - origin.y) > 10) {
+                          clearLongPress();
+                        }
+                      }}
+                      onTouchEnd={() => clearLongPress()}
+                      onTouchCancel={() => clearLongPress()}
+                      onContextMenu={(e) => {
+                        if (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)')?.matches) {
+                          e.preventDefault();
+                          setContextMenuMsgId(msg.id);
+                        }
+                      }}
+                      className={`rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs bg-red-600 text-white select-none [-webkit-touch-callout:none] transition-transform duration-150 ${
+                        isPressing ? 'scale-[0.97] ring-2 ring-white/45' : ''
+                      } ${editingMsgId === msg.id ? 'ring-1 ring-amber-400/70' : ''}`}
+                    >
+                      <div className="space-y-1">{formatMessageText(msg.text)}</div>
+                    </div>
+                  </div>
+
+                  {/* Mobile / touch long-press contextual popover */}
+                  {isContextOpen && (
+                    <div
+                      role="menu"
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1.5 z-30 rounded-xl border border-white/15 bg-[#141418] p-1 shadow-2xl flex items-center gap-1"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                        className="px-3 py-1.5 rounded-lg hover:bg-white/10 text-neutral-100 text-xs font-medium inline-flex items-center gap-1.5 min-h-[36px]"
+                      >
+                        {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{isCopied ? t.agent.copiedMsg : t.agent.copyMsg}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isSending}
+                        onClick={() => handleStartEditMessage(msg)}
+                        className="px-3 py-1.5 rounded-lg hover:bg-white/10 text-neutral-100 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 min-h-[36px]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{t.agent.editMsg}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             return (
-              <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+              <div key={msg.id} className="flex flex-col items-start">
                 <div
                   className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs ${
-                    isUser
-                      ? 'bg-red-600 text-white rounded-br-sm'
-                      : msg.error
+                    msg.error
                       ? 'bg-red-500/15 border border-red-500/30 text-red-200 rounded-bl-sm'
                       : 'bg-white/[0.05] border border-white/10 text-neutral-200 rounded-bl-sm w-full'
                   }`}
                 >
-                  {!isUser && msg.steps && msg.steps.length > 0 && (
-                    <div className="mb-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !showSteps }))}
-                        className="inline-flex items-center gap-1.5 text-[11px] text-neutral-400 hover:text-white"
-                      >
-                        {showSteps ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                        {t.agent.stepsTitle.replace('{count}', String(msg.steps.length))}
-                      </button>
-                      {showSteps && (
-                        <ul className="mt-1.5 space-y-1 pl-2 border-l border-white/10">
-                          {msg.steps.map((s) => (
-                            <li key={s.id} className="text-[11px] text-neutral-400 flex items-start gap-1.5">
-                              {s.status === 'error' ? (
-                                <XCircle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
-                              ) : (
-                                <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
-                              )}
-                              <span>
-                                <span className="text-neutral-200">{s.label}</span>
-                                {s.summary ? ` — ${s.summary}` : ''}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
+                  {hasDetails && showSteps && (
+                    <div className="mb-2.5 rounded-xl border border-white/10 bg-black/30 p-2.5 space-y-2">
+                      {msg.steps && msg.steps.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-neutral-300 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            {t.agent.stepsTitle.replace('{count}', String(msg.steps.length))}
+                          </div>
+                          <ul className="space-y-1 pl-2 border-l border-white/10">
+                            {msg.steps.map((s) => (
+                              <li key={s.id} className="text-[11px] text-neutral-400 flex items-start gap-1.5">
+                                {s.status === 'error' ? (
+                                  <XCircle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
+                                ) : (
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
+                                )}
+                                <span>
+                                  <span className="text-neutral-200">{s.label}</span>
+                                  {s.summary ? ` — ${s.summary}` : ''}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {msg.artifacts?.proposals && msg.artifacts.proposals.length > 0 && (
+                        <div className="space-y-1 text-[11px] text-neutral-400">
+                          <div className="font-semibold text-neutral-300">
+                            {t.agent.proposalsTitle.replace('{count}', String(msg.artifacts.proposals.length))}
+                          </div>
+                          <ul className="space-y-0.5 pl-2 border-l border-white/10">
+                            {msg.artifacts.proposals.slice(0, 6).map((p) => (
+                              <li key={p.requestId} className="truncate">
+                                <span className="text-neutral-200">{p.studentName}</span> · {p.status}
+                                {p.rejectedSummary.length > 0 ? ` (${p.rejectedSummary[0]})` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {msg.artifacts?.planningResults && msg.artifacts.planningResults.length > 0 && (
+                        <div className="text-[11px] text-neutral-400">
+                          <span className="font-semibold text-neutral-300">
+                            {t.agent.planningResultsTitle.replace('{count}', String(msg.artifacts.planningResults.length))}
+                          </span>
+                          {' · '}
+                          {Array.from(new Set(msg.artifacts.planningResults.map((l) => l.date))).slice(0, 8).join(', ')}
+                        </div>
                       )}
                     </div>
                   )}
 
                   <div className="space-y-1">{formatMessageText(msg.text)}</div>
-                  {!isUser && renderArtifacts(msg.id, msg.artifacts)}
+                  {renderArtifacts(msg.id, msg.artifacts)}
+                </div>
+
+                {/* Assistant message compact action toolbar */}
+                <div className="mt-1.5 flex items-center gap-1 flex-wrap pl-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                    aria-label={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
+                    className="px-2 py-1 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/10 text-neutral-400 hover:text-white text-[11px] inline-flex items-center gap-1 transition-colors min-h-[28px]"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        <span className="text-emerald-300">{t.agent.copiedMsg}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>{t.agent.copyMsg}</span>
+                      </>
+                    )}
+                  </button>
+
+                  {hasPrecedingUser && (
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => handleRetryMessage(msg.id)}
+                      aria-label={t.agent.retryMsg}
+                      className="px-2 py-1 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/10 text-neutral-400 hover:text-white text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-40 min-h-[28px]"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{t.agent.retryMsg}</span>
+                    </button>
+                  )}
+
+                  {hasDetails && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !showSteps }))}
+                      aria-expanded={showSteps}
+                      className="px-2 py-1 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/10 text-neutral-400 hover:text-white text-[11px] inline-flex items-center gap-1 transition-colors min-h-[28px]"
+                    >
+                      <ListFilter className="w-3 h-3" />
+                      <span>{showSteps ? t.agent.hideDetailsLabel : t.agent.detailsLabel}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -925,8 +1203,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           <div className="flex flex-col items-start">
             <div className="w-full rounded-2xl rounded-bl-sm bg-white/[0.04] border border-white/10 px-3.5 py-2.5 text-xs space-y-2">
               <div className="flex items-center gap-2 text-neutral-300 font-medium">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />
-                <span>{t.agent.thinking}</span>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400 shrink-0" />
+                <span>{progressLabel || t.agent.thinking}</span>
               </div>
               {liveSteps.length > 0 && (
                 <ul className="space-y-1">
@@ -953,6 +1231,25 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
       {/* Composer */}
       <div className="border-t border-white/10 bg-[#0B0B0D] px-3 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] space-y-1.5 shrink-0">
+        {editingMsgId && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <Pencil className="w-3 h-3 shrink-0" />
+              {t.agent.editingNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingMsgId(null);
+                setInput('');
+              }}
+              aria-label={t.agent.cancelEdit}
+              className="p-0.5 rounded hover:bg-white/10 text-amber-200 hover:text-white shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {(voiceNotice || voiceState !== 'idle') && (
           <div className="text-[11px] text-amber-300 flex items-center gap-1.5 px-1">
             {voiceState === 'transcribing' ? (

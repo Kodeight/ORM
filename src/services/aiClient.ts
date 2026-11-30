@@ -217,6 +217,10 @@ export class AIClient {
         }
         if (parsed.type === 'step') {
           onEvent({ type: 'step', step: parsed.step });
+        } else if (parsed.type === 'progress') {
+          onEvent({ type: 'progress', label: parsed.label || '' });
+        } else if (parsed.type === 'heartbeat') {
+          continue;
         } else if (parsed.type === 'token') {
           onEvent({ type: 'token', text: parsed.text || '' });
         } else if (parsed.type === 'error') {
@@ -399,6 +403,7 @@ export interface AgentTurnResult {
 
 export type AgentStreamEvent =
   | { type: 'step'; step: AgentToolStep }
+  | { type: 'progress'; label: string }
   | { type: 'token'; text: string };
 
 export interface AgentConfirmResponse {

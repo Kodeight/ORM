@@ -94,7 +94,8 @@ export function resolveMissedLesson(
   },
   timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
   resolvedGroups: string[],
-  referenceDate?: Date
+  referenceDate?: Date,
+  session?: { startDate?: string; endDate?: string }
 ): ResolvedMissedLesson {
   // Dedicated date inputs (raw text, missedDate, missedDates) accept bare day
   // numbers ("29", "5") and "le 29" using dynamic Africa/Algiers month/year;
@@ -103,10 +104,57 @@ export function resolveMissedLesson(
   const dedicatedRaw = [req.missedDateRaw || '', req.missedDate || '', (req.missedDates || []).join(' ')].join(' ');
   const fromDedicated = extractMentionedDates(dedicatedRaw, { allowBareDay: true, referenceDate });
   const fromTitle = extractMentionedDates(req.missedLessonTitle || '', { allowBareDay: false, referenceDate });
-  const dates: string[] = [];
+  let dates: string[] = [];
   for (const d of [...fromDedicated, ...fromTitle]) {
     if (!dates.includes(d)) dates.push(d);
   }
+  const resolveSessionBestYm = (): string => {
+    if (!session) return '';
+    const ymCounts = new Map<string, number>();
+    for (const l of timetableScoped) {
+      if (l.date && /^\d{4}-\d{2}-\d{2}$/.test(l.date)) {
+        const ym = l.date.slice(0, 7);
+        ymCounts.set(ym, (ymCounts.get(ym) || 0) + 1);
+      }
+    }
+    let bestYm = '';
+    let bestN = 0;
+    for (const [ym, n] of ymCounts.entries()) {
+      if (n > bestN) {
+        bestN = n;
+        bestYm = ym;
+      }
+    }
+    if (!bestYm && session.endDate && /^\d{4}-\d{2}-\d{2}$/.test(session.endDate)) {
+      bestYm = session.endDate.slice(0, 7);
+    }
+    return /^\d{4}-\d{2}$/.test(bestYm) ? bestYm : '';
+  };
+
+  const asciiDed = dedicatedRaw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const hasExplicitMonthOrYear =
+    /\b(?:janvier|janv|jan|fevrier|fevr|fev|mars|mar|avril|avr|mai|juin|jun|juillet|juil|aout|aou|septembre|sept|sep|octobre|oct|novembre|nov|decembre|dec)\b|\d{1,2}[\/.-]\d{1,2}|\b20\d{2}\b/.test(
+      asciiDed
+    );
+
+  if (dates.length === 0 && session && !hasExplicitMonthOrYear) {
+    const bestYm = resolveSessionBestYm();
+    if (bestYm) {
+      const altDates = extractMentionedDates(dedicatedRaw, {
+        allowBareDay: true,
+        defaultYear: parseInt(bestYm.slice(0, 4), 10),
+        defaultMonth: parseInt(bestYm.slice(5, 7), 10),
+        referenceDate,
+      });
+      if (altDates.length > 0) {
+        dates = altDates;
+      }
+    }
+  }
+
   if (dates.length === 0) {
     const invalidDate =
       hasInvalidCalendarDateMention(dedicatedRaw, { allowBareDay: true, referenceDate }) ||
@@ -131,7 +179,28 @@ export function resolveMissedLesson(
       searchedDates: [],
     };
   }
-  const inScope = timetableScoped.filter((l) => l.date && dates.includes(l.date!) && levelsCompatible(l.level, req.level));
+  let inScope = timetableScoped.filter((l) => l.date && dates.includes(l.date!) && levelsCompatible(l.level, req.level));
+
+  // Session-month fallback for bare day numbers submitted before a new session starts (e.g. "le 3" in DEC26 on Nov 30).
+  if (inScope.length === 0 && session && !hasExplicitMonthOrYear) {
+    const bestYm = resolveSessionBestYm();
+    if (bestYm) {
+      const altDedicated = extractMentionedDates(dedicatedRaw, {
+        allowBareDay: true,
+        defaultYear: parseInt(bestYm.slice(0, 4), 10),
+        defaultMonth: parseInt(bestYm.slice(5, 7), 10),
+        referenceDate,
+      });
+      const altInScope = timetableScoped.filter(
+        (l) => l.date && altDedicated.includes(l.date!) && levelsCompatible(l.level, req.level)
+      );
+      if (altInScope.length > 0) {
+        dates = altDedicated;
+        inScope = altInScope;
+      }
+    }
+  }
+
   if (inScope.length === 0) {
     return { found: false, reason: 'NO_LESSON_ON_DATE', searchedDates: dates };
   }
@@ -351,9 +420,11 @@ export function buildPlanningContext(
     .slice(0, 2000);
 }
 
-/** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`). */
+/** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`, `B1D` shares `B1`). */
 export function baseLevel(level: string): string {
-  return (level || '').trim().toLowerCase().replace(/\s+/g, '').split('.')[0];
+  const clean = (level || '').trim().toLowerCase().replace(/\s+/g, '');
+  const m = /^([abc][12])/.exec(clean);
+  return m ? m[1] : clean.split('.')[0];
 }
 
 /**
@@ -624,33 +695,50 @@ export function buildPlanningCandidates(
   for (const l of timetableScoped) {
     const rejectionReasons: string[] = [];
     const date = l.date || '';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const hasValidDate = /^\d{4}-\d{2}-\d{2}$/.test(date);
+    let dateInRange = hasValidDate;
+    if (!hasValidDate) {
       rejectionReasons.push('Leçon sans date calendaire exploitable.');
     } else {
-      if (date < input.today) rejectionReasons.push(`Séance passée (${date}).`);
-      if (input.sessionStart && date < input.sessionStart) rejectionReasons.push('Avant le début de la session.');
-      if (input.sessionEnd && date > input.sessionEnd) rejectionReasons.push('Après la fin de la session.');
+      if (date < input.today) {
+        rejectionReasons.push(`Séance passée (${date}).`);
+        dateInRange = false;
+      }
+      if (input.sessionStart && date < input.sessionStart) {
+        rejectionReasons.push('Avant le début de la session.');
+        dateInRange = false;
+      }
+      if (input.sessionEnd && date > input.sessionEnd) {
+        rejectionReasons.push('Après la fin de la session.');
+        dateInRange = false;
+      }
     }
-    if (baseLevel(l.level) !== base || !base) {
+    const levelOk = Boolean(base) && baseLevel(l.level) === base;
+    if (!levelOk) {
       rejectionReasons.push(`Niveau incompatible (leçon ${l.level || 'inconnu'}, élève ${input.level}).`);
     }
     // Never propose the missed lesson itself as its own makeup.
-    if (
+    const isMissedSelf = Boolean(
       input.missedGroup &&
-      input.missedDate &&
-      (l.groupName || '').toLowerCase() === input.missedGroup.toLowerCase() &&
-      date === input.missedDate
-    ) {
+        input.missedDate &&
+        (l.groupName || '').toLowerCase() === input.missedGroup.toLowerCase() &&
+        date === input.missedDate
+    );
+    if (isMissedSelf) {
       rejectionReasons.push('Il s’agit du cours manqué lui-même, pas d’une séance de rattrapage.');
     }
-    // Own-group overlap: the student cannot attend two sessions at once —
-    // if their own resolved group already has a lesson overlapping this
-    // candidate in time, the candidate is unusable for them. When either
-    // side has no parseable time, the conflict is UNVERIFIABLE (never
-    // assumed): the candidate stays eligible but flagged for administrator
-    // review instead of being silently dropped or silently cleared.
+    // Own-group overlap: only check on potentially relevant candidates
+    // (compatible level, valid future session date, not missed-self, and matching
+    // lesson identity when known) so unrelated cross-level / wrong-lesson rows
+    // never inflate "Conflit ×N" counts.
+    const lLessonNum = typeof (l as { lessonNumber?: number }).lessonNumber === 'number'
+      ? (l as { lessonNumber?: number }).lessonNumber
+      : undefined;
+    const identityMatches =
+      !input.missedIdentity || lessonIdentity(lLessonNum, l.lessonTitle || '') === input.missedIdentity;
+
     let conflictUnverified = false;
-    if (ownLower.size > 0 && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    if (levelOk && dateInRange && !isMissedSelf && identityMatches && ownLower.size > 0 && hasValidDate) {
       const timed = timetableScoped.filter(
         (o) =>
           o.id !== l.id &&
@@ -971,7 +1059,7 @@ export type ComputeRecommendationOutcome =
 export function computeRecommendationForRequest(
   data: AppDataPayload,
   requestId: string,
-  opts?: { eligibleOnly?: boolean }
+  opts?: { eligibleOnly?: boolean; referenceDate?: Date }
 ): ComputeRecommendationOutcome {
   const target = data.requests.find((r) => r.id === requestId);
   if (!target) {
@@ -1017,7 +1105,7 @@ export function computeRecommendationForRequest(
 
   // Student scheduling constraints from free text: exact preferred date
   // plus an "after date" lower bound ("préférablement après le …").
-  const preferredAfter = parseStudentPreferredAfter(target);
+  const preferredAfter = parseStudentPreferredAfter(target, opts?.referenceDate);
 
   // Token efficiency: treatment NEVER triggers AI by itself (no analysis
   // on open, no group suggestion, nothing on cron — cron never touches
@@ -1035,7 +1123,7 @@ export function computeRecommendationForRequest(
   const resolvedGroups = groupMatch.candidates || [];
 
   // Locate the actual missed lesson + regular schedule in the real Planning.
-  const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups);
+  const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups, opts?.referenceDate, session);
   const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
 
   // Lesson identity FIRST (correctness before availability).
@@ -1046,7 +1134,10 @@ export function computeRecommendationForRequest(
   const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
   const missedAnchor =
     (missedLesson.found && missedLesson.date) ||
-    extractMentionedDates(target.missedDateRaw || target.missedDate || '', { allowBareDay: true })[0] ||
+    extractMentionedDates(target.missedDateRaw || target.missedDate || '', {
+      allowBareDay: true,
+      referenceDate: opts?.referenceDate,
+    })[0] ||
     (target.missedDates && target.missedDates[0]) ||
     null;
 
@@ -1059,7 +1150,7 @@ export function computeRecommendationForRequest(
     data.requests.filter((r) => r.id !== target.id && (r.status === 'CONFIRMED' || r.status === 'APPROVED')),
     data.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
   );
-  const preferredDate = parseStudentPreferredDate(target);
+  const preferredDate = parseStudentPreferredDate(target, opts?.referenceDate);
   const lessonFiltered = applyLessonIdentityFilter(
     recs.map((r) => ({
       slot: r.slot,
@@ -1078,13 +1169,14 @@ export function computeRecommendationForRequest(
   // Planning-derived makeup pool: real same-level lessons from the
   // authoritative timetable. Present whenever dedicated slots yield
   // nothing — and alongside them otherwise.
+  const todayIso = getTodayInAlgiers(opts?.referenceDate);
   const planningAvailable = scopedTimetable.length > 0;
   const allPlanningCandidates = buildPlanningCandidates(scopedTimetable, {
     sessionId: session.id,
     level: target.level,
     sessionStart: session.startDate,
     sessionEnd: session.endDate,
-    today: getTodayInAlgiers(),
+    today: todayIso,
     resolvedGroups,
     preferredDate,
     preferredAfter,
@@ -1095,30 +1187,91 @@ export function computeRecommendationForRequest(
     missedLabel,
   });
 
-  // Honest zero-result explanation: aggregate the real blocking
-  // constraints instead of a generic warning.
+  // Honest zero-result explanation: pre-filter to compatible level & valid
+  // session/future candidates so unrelated cross-level or wrong-lesson rows
+  // never pollute the rejection summary (eliminating "Conflit ×373").
   let noSessionExplanation: string[] = [];
   const anySlotEligible = allCandidates.some((c) => c.eligible);
   const anyPlanningEligible = allPlanningCandidates.some((c) => c.eligible);
   if (!anySlotEligible && !anyPlanningEligible) {
+    const targetBase = baseLevel(target.level);
+    const sessionSlotIds = new Set(
+      data.slots.filter((s) => s.schoolSessionId === session.id).map((s) => s.id)
+    );
+    const relevantSlots = allCandidates.filter(
+      (c) => sessionSlotIds.has(c.slotId) && (!targetBase || baseLevel(c.level) === targetBase)
+    );
+    const sameLevelPlanning = allPlanningCandidates.filter(
+      (c) => !targetBase || baseLevel(c.level) === targetBase
+    );
+    const futureSameLevelPlanning = sameLevelPlanning.filter(
+      (c) =>
+        /^\d{4}-\d{2}-\d{2}$/.test(c.date) &&
+        c.date >= todayIso &&
+        (!session.startDate || c.date >= session.startDate) &&
+        (!session.endDate || c.date <= session.endDate)
+    );
+    const identityFuturePlanning = missedIdentity
+      ? futureSameLevelPlanning.filter(
+          (c) => lessonIdentity(c.lessonNumber, c.lessonTitle || '') === missedIdentity
+        )
+      : futureSameLevelPlanning;
+
     const counts = new Map<string, number>();
+    const normalizeReasonLabel = (reason: string): string => {
+      if (reason.startsWith('Conflit')) {
+        return 'Conflit horaire avec le groupe de l’élève';
+      }
+      if (reason.startsWith('Groupe complet')) {
+        return 'Groupe complet';
+      }
+      if (reason.startsWith('Autre leçon')) {
+        return `Autre leçon (rattrapage requis : ${missedLabel})`;
+      }
+      return reason.slice(0, 95);
+    };
     const tally = (reasons: string[]) => {
+      const seen = new Set<string>();
       for (const reason of reasons) {
-        const short = reason.split(':')[0].slice(0, 90);
-        counts.set(short, (counts.get(short) || 0) + 1);
+        const label = normalizeReasonLabel(reason);
+        if (!seen.has(label)) {
+          seen.add(label);
+          counts.set(label, (counts.get(label) || 0) + 1);
+        }
       }
     };
-    for (const c of allCandidates) tally(c.rejectionReasons);
-    for (const c of allPlanningCandidates) tally(c.rejectionReasons);
-    noSessionExplanation = [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([reason, n]) => `${reason} ×${n}`);
-    if (allCandidates.length === 0 && allPlanningCandidates.length === 0) {
+
+    for (const c of relevantSlots) tally(c.rejectionReasons);
+    const nonSelfIdentityFuture = identityFuturePlanning.filter(
+      (c) => !c.rejectionReasons.some((r) => r.includes('cours manqué lui-même'))
+    );
+    const planningForTally =
+      nonSelfIdentityFuture.length > 0
+        ? nonSelfIdentityFuture
+        : futureSameLevelPlanning.length > 0
+        ? futureSameLevelPlanning
+        : sameLevelPlanning;
+
+    if (missedIdentity && relevantSlots.length === 0 && futureSameLevelPlanning.length > 0 && nonSelfIdentityFuture.length === 0) {
+      noSessionExplanation = [
+        `Aucune autre séance future de niveau ${target.level} trouvée pour « ${missedLabel} » dans ${session.shortCode}.`,
+      ];
+    } else {
+      for (const c of planningForTally) tally(c.rejectionReasons);
+      if (counts.size > 0) {
+        noSessionExplanation = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([reason, n]) => (n > 1 ? `${reason} ×${n}` : reason));
+    } else if (relevantSlots.length === 0 && sameLevelPlanning.length === 0) {
       noSessionExplanation = planningAvailable
-        ? ['NO_ELIGIBLE_SESSION_FOUND']
+        ? [`Aucune séance de niveau ${target.level} trouvée dans le Planning ${session.shortCode}.`]
         : ['NO_PLANNING_DATA_FOR_SESSION'];
-    } else if (!planningAvailable && allCandidates.length === 0) {
+      } else {
+        noSessionExplanation = ['NO_ELIGIBLE_SESSION_FOUND'];
+      }
+    }
+    if (!planningAvailable && relevantSlots.length === 0 && !noSessionExplanation.includes('NO_PLANNING_DATA_FOR_SESSION')) {
       noSessionExplanation.push('NO_PLANNING_DATA_FOR_SESSION');
     }
     if (missedLesson.invalidDate) {
@@ -1127,9 +1280,6 @@ export function computeRecommendationForRequest(
       );
     }
   }
-
-  // Diagnostic trace: every filtering stage with counts.
-  const todayIso = getTodayInAlgiers();
   const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(target.level) && baseLevel(target.level));
   const dateOk = levelOk.filter(
     (l) =>

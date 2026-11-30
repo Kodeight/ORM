@@ -622,6 +622,241 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       (agentTurn.artifacts.proposals?.length || 0) === 4
   );
 
+  // Batched multi-date makeup lookup for DEC26 B1D (single tool call resolves multiple dates)
+  const decB1Data = structuredClone(data);
+  decB1Data.schoolSessions[0] = {
+    ...decB1Data.schoolSessions[0],
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+  };
+  decB1Data.timetable = [
+    {
+      id: 'tt-b1d-dec03',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1d',
+      groupName: 'B1D-DEC26',
+      level: 'B1.1',
+      teacherId: 't-sami',
+      teacherName: 'Herr Sami',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-03',
+      lessonTitle: 'Lektion 1',
+      lessonNumber: 1,
+      category: 'Lesson',
+    },
+    {
+      id: 'tt-b1d-dec07',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1d',
+      groupName: 'B1D-DEC26',
+      level: 'B1.1',
+      teacherId: 't-sami',
+      teacherName: 'Herr Sami',
+      dayOfWeek: 1,
+      dayName: 'Lundi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-07',
+      lessonTitle: 'Lektion 2',
+      lessonNumber: 2,
+      category: 'Lesson',
+    },
+    {
+      id: 'tt-b1d-dec31',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1d',
+      groupName: 'B1D-DEC26',
+      level: 'B1.1',
+      teacherId: 't-sami',
+      teacherName: 'Herr Sami',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-31',
+      lessonTitle: 'Lektion 3',
+      lessonNumber: 3,
+      category: 'Lesson',
+    },
+    // Own-group conflict on Dec 10 18:00 -> must be excluded from makeup options for Lektion 1
+    {
+      id: 'tt-b1d-dec10-own',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1d',
+      groupName: 'B1D-DEC26',
+      level: 'B1.1',
+      teacherId: 't-sami',
+      teacherName: 'Herr Sami',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-10',
+      lessonTitle: 'Lektion 4',
+      lessonNumber: 4,
+      category: 'Lesson',
+    },
+    // Conflict candidate in B1A on Dec 10 18:00 (same time as B1D own lesson -> excluded!)
+    {
+      id: 'tt-b1a-dec10-conflict',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1a',
+      groupName: 'B1A-DEC26',
+      level: 'B1.1',
+      teacherId: 't-ines',
+      teacherName: 'Frau Ines',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-10',
+      lessonTitle: 'Lektion 1',
+      lessonNumber: 1,
+      category: 'Lesson',
+    },
+    // Valid B1B candidate for Lektion 1 on Dec 12 10:00
+    {
+      id: 'tt-b1b-dec12-ok',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1b',
+      groupName: 'B1B-DEC26',
+      level: 'B1.2',
+      teacherId: 't-ines',
+      teacherName: 'Frau Ines',
+      dayOfWeek: 6,
+      dayName: 'Samedi',
+      startTime: '10:00',
+      endTime: '12:00',
+      date: '2026-12-12',
+      lessonTitle: 'Lektion 1',
+      lessonNumber: 1,
+      category: 'Lesson',
+    },
+    // Valid B1B candidate for Lektion 2 on Dec 14 14:00
+    {
+      id: 'tt-b1b-dec14-ok',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1b',
+      groupName: 'B1B-DEC26',
+      level: 'B1.1',
+      teacherId: 't-ines',
+      teacherName: 'Frau Ines',
+      dayOfWeek: 1,
+      dayName: 'Lundi',
+      startTime: '14:00',
+      endTime: '16:00',
+      date: '2026-12-14',
+      lessonTitle: 'Lektion 2',
+      lessonNumber: 2,
+      category: 'Lesson',
+    },
+    // Valid B1C candidate for Lektion 3 on 2027-01-02 (within session/future)
+    {
+      id: 'tt-b1c-dec29-ok',
+      schoolSessionId: session.id,
+      groupId: 'grp-b1c',
+      groupName: 'B1C-DEC26',
+      level: 'B1.1',
+      teacherId: 't-omar',
+      teacherName: 'Herr Omar',
+      dayOfWeek: 2,
+      dayName: 'Mardi',
+      startTime: '15:00',
+      endTime: '17:00',
+      date: '2026-12-29',
+      lessonTitle: 'Lektion 3',
+      lessonNumber: 3,
+      category: 'Lesson',
+    },
+  ];
+  const decCtx: AgentToolContext = {
+    user: ADMIN_USER,
+    activeSessionId: session.id,
+    language: 'fr',
+    referenceDate: new Date('2026-11-30T12:00:00Z'),
+    artifacts: {},
+  };
+  const batchedRes = await executeAgentTool(
+    'find_makeup_slots_for_dates',
+    {
+      groupName: 'B1D decembre',
+      missedDates: ['3 decembre', '7', '31'],
+    },
+    decCtx,
+    decB1Data
+  );
+  const batchedDates = ((batchedRes.data as any)?.perDateResults || []) as Array<any>;
+  const dec03Opts = batchedDates.find((x) => x.missedDate === '2026-12-03')?.options || [];
+  const dec07Opts = batchedDates.find((x) => x.missedDate === '2026-12-07')?.options || [];
+  const dec31Opts = batchedDates.find((x) => x.missedDate === '2026-12-31')?.options || [];
+  check(
+    'find_makeup_slots_for_dates resolves B1D bare/French dates in one call, excludes own-group conflicts, and populates planningResults',
+    batchedRes.ok === true &&
+      batchedDates.length === 3 &&
+      dec03Opts.length === 1 &&
+      dec03Opts[0].id === 'tt-b1b-dec12-ok' &&
+      dec07Opts.length === 1 &&
+      dec07Opts[0].id === 'tt-b1b-dec14-ok' &&
+      dec31Opts.length === 1 &&
+      dec31Opts[0].id === 'tt-b1c-dec29-ok' &&
+      Boolean(decCtx.artifacts.planningResults?.some((p) => p.id === 'tt-b1b-dec12-ok'))
+  );
+
+  const spBatch = await executeAgentTool(
+    'search_planning',
+    { dates: ['2026-12-03', '2026-12-07'] },
+    decCtx,
+    decB1Data
+  );
+  check(
+    'search_planning supports batched dates array filtering',
+    spBatch.ok === true &&
+      ((spBatch.data as any)?.lessons || []).length === 2
+  );
+
+  // Progress events & clean AbortSignal cancellation (never classified as GEMINI_TIMEOUT)
+  const progressLabels: string[] = [];
+  const abortCtrl = new AbortController();
+  let abortErrName = '';
+  try {
+    await runORMAgentTurn({
+      message: 'Créneaux B1D pour 3, 7, 31 décembre',
+      history: [],
+      toolContext: {
+        user: ADMIN_USER,
+        activeSessionId: session.id,
+        language: 'fr',
+        referenceDate: REF_DATE,
+        artifacts: {},
+      },
+      todayAlgiers: '2026-11-30',
+      tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+      signal: abortCtrl.signal,
+      onEvent: (ev) => {
+        if (ev.type === 'progress') progressLabels.push(ev.label);
+      },
+      executeTool: (name, args, c) => executeAgentTool(name, args, c, decB1Data),
+      agentGenerate: async ({ signal }) => {
+        abortCtrl.abort();
+        if (signal?.aborted) {
+          const e = new Error('The operation was aborted');
+          e.name = 'AbortError';
+          throw e;
+        }
+        return { text: 'should not reach' };
+      },
+    });
+  } catch (err: any) {
+    abortErrName = err?.name || '';
+  }
+  check(
+    'runORMAgentTurn emits progress events and aborts cleanly via AbortSignal without GEMINI_TIMEOUT',
+    progressLabels.length >= 1 && abortErrName === 'AbortError'
+  );
+
   // Voice transcription validation & mocked gemini-3.5-transcribe call
   const voiceOk = await transcribeVoiceAudio(Buffer.from('fake-webm-bytes').toString('base64'), 'audio/webm;codecs=opus', {
     generate: async (args) => {
@@ -940,6 +1175,47 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         'React multi-render hook stability passes across Header (empty->loaded sessions), MobileNav, and ORMAgentChat without Error #310',
         hookErrors.length === 0
       );
+
+      // Verify AIClient.streamAgentChat handles NDJSON progress + heartbeat + step + done cleanly
+      const { AIClient } = await import('../services/aiClient.ts');
+      const prevFetch = (globalThis as any).fetch;
+      const streamedEvents: string[] = [];
+      try {
+        (globalThis as any).fetch = async () => {
+          const encoder = new TextEncoder();
+          const ndjson = [
+            JSON.stringify({ type: 'progress', label: 'Consultation du planning DEC26…' }),
+            JSON.stringify({ type: 'heartbeat', ts: Date.now() }),
+            JSON.stringify({ type: 'step', step: { id: 's1', toolName: 'find_makeup_slots_for_dates', label: 'Créneaux multi-dates', status: 'done', summary: '3 dates' } }),
+            JSON.stringify({ type: 'token', text: 'Voici les créneaux disponibles.' }),
+            JSON.stringify({ type: 'done', text: 'Voici les créneaux disponibles.', model: 'm', toolSteps: [{ id: 's1', toolName: 'find_makeup_slots_for_dates', label: 'Créneaux multi-dates', status: 'done', summary: '3 dates' }], artifacts: {} }),
+          ].join('\n') + '\n';
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(ndjson));
+              controller.close();
+            },
+          });
+          return new Response(body, {
+            status: 200,
+            headers: { 'Content-Type': 'application/x-ndjson' },
+          });
+        };
+        const streamRes = await AIClient.streamAgentChat(
+          { message: 'test', history: [], activeSessionId: s1.id, language: 'fr' },
+          (ev) => streamedEvents.push(`${ev.type}:${ev.type === 'progress' ? ev.label : ev.type === 'step' ? ev.step.status : 'ok'}`)
+        );
+        check(
+          'AIClient.streamAgentChat dispatches progress, skips heartbeats cleanly, and resolves done payload',
+          streamedEvents.includes('progress:Consultation du planning DEC26…') &&
+            streamedEvents.includes('step:done') &&
+            !streamedEvents.some((e) => e.startsWith('heartbeat')) &&
+            streamRes.text === 'Voici les créneaux disponibles.' &&
+            streamRes.toolSteps.length === 1
+        );
+      } finally {
+        (globalThis as any).fetch = prevFetch;
+      }
     } finally {
       console.error = prevErr;
       (globalThis as any).window = prevWindow;

@@ -362,13 +362,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Filter className="w-3.5 h-3.5 text-neutral-400" />
                 {d.levelFilter}
               </span>
-              <div className="flex items-center gap-1">
+              <div className="odak-level-track flex items-center gap-1">
                 <button
                   onClick={() => setLevelFilter('ALL')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer active:scale-95 ${
                     levelFilter === 'ALL'
-                      ? 'bg-white/10 text-white font-semibold shadow-xs'
-                      : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-white/10 text-white font-semibold shadow-xs odak-level-all-active'
+                      : 'text-neutral-400 hover:text-white hover:bg-white/5 odak-segmented-idle'
                   }`}
                 >
                   {d.allLevels}
@@ -380,7 +380,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer active:scale-95 ${
                       levelFilter === lvl
                         ? 'bg-red-600 text-white font-semibold shadow-xs'
-                        : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                        : 'text-neutral-400 hover:text-white hover:bg-white/5 odak-segmented-idle'
                     }`}
                   >
                     {lvl}
@@ -685,15 +685,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               {/* Time window selector tabs */}
-              <div className="flex items-center gap-1 bg-black/50 p-1 rounded-lg border border-white/10 self-start sm:self-auto">
+              <div className="odak-segmented-track flex items-center gap-1 bg-black/50 p-1 rounded-lg border border-white/10 self-start sm:self-auto">
                 {[7, 14, 21, 30].map((days) => (
                   <button
                     key={days}
                     onClick={() => setChartDays(days)}
                     className={`px-2 py-1 text-[11px] font-semibold rounded transition cursor-pointer active:scale-95 ${
                       chartDays === days
-                        ? 'bg-white/10 text-white'
-                        : 'text-neutral-400 hover:text-white'
+                        ? 'bg-white/10 text-white odak-segmented-active'
+                        : 'text-neutral-400 hover:text-white odak-segmented-idle'
                     }`}
                   >
                     {days}{d.chartDaysSuffix}
@@ -735,7 +735,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         borderRadius: '10px',
                         color: 'var(--chart-tip-text)',
                         fontSize: '12px',
-                        boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
+                        boxShadow: 'var(--chart-tip-shadow)',
                       }}
                       labelFormatter={(label, payload) => {
                         const point = payload?.[0]?.payload as { date?: string } | undefined;

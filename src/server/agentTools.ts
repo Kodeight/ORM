@@ -16,6 +16,7 @@ import { Type, type FunctionDeclaration } from '@google/genai';
 import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import { AuthenticatedUser } from './auth.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
+import { extractMentionedDates } from '../services/dateText.ts';
 import {
   applyLessonUpdateToState,
   categorizeRequest,
@@ -25,9 +26,15 @@ import {
   isAwaitingTreatment,
   LessonUpdateError,
   levelsCompatible,
+  normalizeGroupName,
+  parseGroupCode,
+  resolveGroupAgainstPlanning,
+  stripSessionLabel,
 } from '../services/planningManage.ts';
 import { computeIntelligenceCounts } from '../services/aiAnalysisUtils.ts';
 import {
+  baseLevel,
+  lessonIdentity,
   rangesOverlap,
   validatePlanningConfirm,
   validateTreatmentConfirm,
@@ -225,7 +232,7 @@ export const ORM_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'search_planning',
     description:
-      'Search real planning/timetable lessons by session, level (A1/A2/B1/B2), group, teacher, lesson title/number, weekday, date range, or free-text query.',
+      'Search real planning/timetable lessons strictly scoped by session, level (A1/A2/B1/B2), group, teacher, dates array, date range, weekday, or keywords.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -233,11 +240,39 @@ export const ORM_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         level: { type: Type.STRING, description: 'Level filter such as A1, A2, B1, B2.' },
         group: { type: Type.STRING, description: 'Exact or partial group name.' },
         teacher: { type: Type.STRING, description: 'Teacher name filter.' },
+        dates: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Optional list of dates (YYYY-MM-DD or French dates like "3 decembre") to fetch in one batch.',
+        },
         dateFrom: { type: Type.STRING, description: 'Start date ISO YYYY-MM-DD.' },
         dateTo: { type: Type.STRING, description: 'End date ISO YYYY-MM-DD.' },
         weekday: { type: Type.STRING, description: 'French or English weekday name (e.g. Lundi, Monday).' },
         query: { type: Type.STRING, description: 'Keywords (lesson number/title, teacher, group, time).' },
-        limit: { type: Type.NUMBER, description: 'Max lessons to return (default 20, max 40).' },
+        limit: { type: Type.NUMBER, description: 'Max lessons to return (default 25, max 80).' },
+      },
+    },
+  },
+  {
+    name: 'find_makeup_slots_for_dates',
+    description:
+      'FAST BATCHED TOOL: Find valid makeup sessions for a student group/level across ONE OR MULTIPLE missed dates or lesson titles in a SINGLE call. Scopes strictly to the active session and compatible level, identifies the missed lesson on each date, finds matching future same-level Planning lessons & MakeUpSlots, and checks own-group + teacher schedule conflicts.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sessionId: { type: Type.STRING, description: 'School session ID (defaults to active session).' },
+        groupName: { type: Type.STRING, description: 'Student regular group name (e.g., B1D, B1D decembre, A1A-DEC26).' },
+        level: { type: Type.STRING, description: 'Student level (e.g., B1, A2, A1.1) — inferred from groupName if omitted.' },
+        missedDates: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'List of missed dates in one batch (e.g. ["3 decembre", "7 decembre", "2026-12-19"] or ["3", "7", "19"]).',
+        },
+        missedLessonTitles: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Optional list of missed lesson titles/numbers when dates are omitted or ambiguous.',
+        },
       },
     },
   },
@@ -383,6 +418,41 @@ function resolveSessionScope(data: AppDataPayload, requestedSessionId: unknown, 
   return { sessionId: session?.id || id, session };
 }
 
+function inferSessionDateOptions(
+  scopedTimetable: Array<{ date?: string }>,
+  session?: { startDate?: string; endDate?: string },
+  referenceDate?: Date
+) {
+  const counts = new Map<string, number>();
+  for (const l of scopedTimetable) {
+    if (l.date && /^\d{4}-\d{2}-\d{2}$/.test(l.date)) {
+      const ym = l.date.slice(0, 7);
+      counts.set(ym, (counts.get(ym) || 0) + 1);
+    }
+  }
+  let bestYm = '';
+  let bestCount = 0;
+  for (const [ym, c] of counts.entries()) {
+    if (c > bestCount) {
+      bestCount = c;
+      bestYm = ym;
+    }
+  }
+  if (!bestYm) {
+    const candidate = session?.endDate || session?.startDate || '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(candidate)) bestYm = candidate.slice(0, 7);
+  }
+  if (bestYm && /^\d{4}-\d{2}$/.test(bestYm)) {
+    return {
+      allowBareDay: true,
+      defaultYear: parseInt(bestYm.slice(0, 4), 10),
+      defaultMonth: parseInt(bestYm.slice(5, 7), 10),
+      referenceDate,
+    };
+  }
+  return { allowBareDay: true, referenceDate };
+}
+
 export async function executeAgentTool(
   toolName: string,
   rawArgs: Record<string, unknown>,
@@ -484,8 +554,11 @@ export async function executeAgentTool(
     }
 
     case 'search_planning': {
-      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
-      const limit = Math.min(Math.max(Number(rawArgs.limit) || 20, 1), 40);
+      const { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const limit = Math.min(Math.max(Number(rawArgs.limit) || 25, 1), 80);
+      const sessTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
+      const defaultDateOpts = inferSessionDateOptions(sessTimetable, session, ctx.referenceDate);
+
       let lessons = filterPlanningLessons(data.timetable, {
         schoolSessionId: sessionId || undefined,
         level: typeof rawArgs.level === 'string' && rawArgs.level.trim() ? rawArgs.level.trim() : undefined,
@@ -494,9 +567,27 @@ export async function executeAgentTool(
         query: typeof rawArgs.query === 'string' ? rawArgs.query.trim() : undefined,
       });
 
+      if (Array.isArray(rawArgs.dates) && rawArgs.dates.length > 0) {
+        const wantedDates = new Set<string>();
+        for (const item of rawArgs.dates) {
+          if (typeof item !== 'string') continue;
+          for (const d of extractMentionedDates(item, defaultDateOpts)) {
+            wantedDates.add(d);
+          }
+        }
+        if (wantedDates.size > 0) {
+          lessons = lessons.filter((l) => l.date && wantedDates.has(l.date));
+        }
+      }
+
       if (typeof rawArgs.group === 'string' && rawArgs.group.trim()) {
         const gq = rawArgs.group.trim().toLowerCase();
-        lessons = lessons.filter((l) => (l.groupName || '').toLowerCase().includes(gq));
+        const gCore = stripSessionLabel(normalizeGroupName(rawArgs.group)).toLowerCase();
+        lessons = lessons.filter((l) => {
+          const ln = (l.groupName || '').toLowerCase();
+          const lCore = stripSessionLabel(normalizeGroupName(l.groupName || '')).toLowerCase();
+          return ln.includes(gq) || (Boolean(gCore) && lCore === gCore);
+        });
       }
       if (typeof rawArgs.teacher === 'string' && rawArgs.teacher.trim()) {
         const tq = rawArgs.teacher.trim().toLowerCase();
@@ -529,6 +620,291 @@ export async function executeAgentTool(
         ok: true,
         summary: `${lessons.length} séance(s) Planning trouvée(s) (${slice.length} affichée(s)).`,
         data: { totalMatches: lessons.length, lessons: slice },
+      };
+    }
+
+    case 'find_makeup_slots_for_dates': {
+      const { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const scopedTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
+      const scopedSlots = data.slots.filter((s) => (!sessionId || s.schoolSessionId === sessionId) && s.isActive);
+
+      const rawGroup = typeof rawArgs.groupName === 'string' ? rawArgs.groupName.trim() : '';
+      const parsedGroup = rawGroup ? parseGroupCode(rawGroup, typeof rawArgs.level === 'string' ? rawArgs.level : undefined) : null;
+      const inferredLevel = (
+        (typeof rawArgs.level === 'string' && rawArgs.level.trim()) ||
+        (parsedGroup?.explicitLevel ? parsedGroup.level : '') ||
+        ''
+      ).trim();
+
+      const groupMatch = rawGroup
+        ? resolveGroupAgainstPlanning(
+            { submittedGroup: rawGroup, level: inferredLevel || undefined },
+            scopedTimetable,
+            session
+          )
+        : { state: 'missing' as const, candidates: [] as string[], parsed: null, source: 'none' as const };
+
+      let resolvedGroups = [...(groupMatch.candidates || [])];
+      if (resolvedGroups.length === 0 && rawGroup) {
+        const targetCore = stripSessionLabel(normalizeGroupName(rawGroup));
+        const directMatches = distinctGroups(scopedTimetable).filter(
+          (g) => stripSessionLabel(normalizeGroupName(g)) === targetCore && targetCore.length > 0
+        );
+        if (directMatches.length > 0) resolvedGroups = directMatches;
+      }
+
+      const ownGroupSet = new Set(resolvedGroups.map((g) => g.toLowerCase()));
+      const effectiveLevel =
+        inferredLevel ||
+        scopedTimetable.find((l) => ownGroupSet.has((l.groupName || '').toLowerCase()))?.level ||
+        '';
+      const targetBase = baseLevel(effectiveLevel);
+
+      // Strictly narrow timetable to compatible level for candidate matching, while keeping full session for teacher overlap
+      const levelTimetable = targetBase
+        ? scopedTimetable.filter((t) => baseLevel(t.level) === targetBase)
+        : scopedTimetable;
+
+      // Index own-group lessons & teacher lessons by date in a single O(N) pass
+      const ownByDate = new Map<string, TimetableSlot[]>();
+      const teacherByDate = new Map<string, TimetableSlot[]>();
+      for (const l of scopedTimetable) {
+        if (!l.date) continue;
+        if (ownGroupSet.has((l.groupName || '').toLowerCase())) {
+          const arr = ownByDate.get(l.date) || [];
+          arr.push(l);
+          ownByDate.set(l.date, arr);
+        }
+        if (l.teacherName && l.teacherName !== 'Non assigné') {
+          const arr = teacherByDate.get(l.date) || [];
+          arr.push(l);
+          teacherByDate.set(l.date, arr);
+        }
+      }
+
+      // Resolve date defaults using dominant session calendar month (handles DEC26 when today is Nov 30)
+      const dateOpts = inferSessionDateOptions(scopedTimetable, session, ctx.referenceDate);
+
+      const rawMissedDates = Array.isArray(rawArgs.missedDates)
+        ? rawArgs.missedDates.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+        : [];
+      const parsedMissedDates: string[] = [];
+      for (const rawD of rawMissedDates) {
+        for (const iso of extractMentionedDates(rawD, dateOpts)) {
+          if (!parsedMissedDates.includes(iso)) parsedMissedDates.push(iso);
+        }
+      }
+
+      const rawTitles = Array.isArray(rawArgs.missedLessonTitles)
+        ? rawArgs.missedLessonTitles.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+        : [];
+
+      const hasOwnGroupConflict = (candDate: string, candStart: string, candEnd: string, excludeId?: string): boolean => {
+        if (ownGroupSet.size === 0) return false;
+        const ownDay = ownByDate.get(candDate) || [];
+        return ownDay.some(
+          (o) => o.id !== excludeId && rangesOverlap(candStart, candEnd, o.startTime, o.endTime)
+        );
+      };
+
+      const hasTeacherConflict = (
+        candDate: string,
+        candStart: string,
+        candEnd: string,
+        teacherName: string,
+        excludeId?: string
+      ): boolean => {
+        if (!teacherName || teacherName === 'Non assigné') return false;
+        const tLower = teacherName.toLowerCase();
+        const dayLessons = teacherByDate.get(candDate) || [];
+        return dayLessons.some(
+          (o) =>
+            o.id !== excludeId &&
+            (o.teacherName || '').toLowerCase() === tLower &&
+            rangesOverlap(candStart, candEnd, o.startTime, o.endTime)
+        );
+      };
+
+      const findCandidatesForLesson = (
+        identity: string | null,
+        missedDate: string | null,
+        missedTeacher: string | null
+      ) => {
+        const candidates: Array<{
+          sourceType: 'planning' | 'slot';
+          id: string;
+          date: string;
+          dayName: string;
+          startTime: string;
+          endTime: string;
+          groupName: string;
+          level: string;
+          teacherName: string;
+          lessonTitle: string;
+          capacity: string;
+          _score: number;
+          _lessonRef?: TimetableSlot;
+        }> = [];
+
+        for (const l of levelTimetable) {
+          if (!l.date || !/^\d{4}-\d{2}-\d{2}$/.test(l.date)) continue;
+          if (l.date < todayISO) continue;
+          if (session?.startDate && l.date < session.startDate) continue;
+          if (session?.endDate && l.date > session.endDate) continue;
+          if (missedDate && l.date === missedDate && ownGroupSet.has((l.groupName || '').toLowerCase())) continue;
+          if (identity && lessonIdentity(l.lessonNumber, l.lessonTitle || '') !== identity) continue;
+          if (typeof l.maxCapacity === 'number' && typeof l.currentCapacity === 'number' && l.currentCapacity >= l.maxCapacity) {
+            continue;
+          }
+          if (hasOwnGroupConflict(l.date, l.startTime, l.endTime, l.id)) continue;
+          if (hasTeacherConflict(l.date, l.startTime, l.endTime, l.teacherName, l.id)) continue;
+
+          const distDays = missedDate
+            ? Math.abs(Math.round((Date.parse(`${l.date}T12:00:00Z`) - Date.parse(`${missedDate}T12:00:00Z`)) / 86400000))
+            : 0;
+          const sameTeacher = Boolean(missedTeacher && l.teacherName.toLowerCase() === missedTeacher.toLowerCase());
+          const score = 1000 - Math.min(distDays, 90) * 5 + (sameTeacher ? 30 : 0);
+
+          candidates.push({
+            sourceType: 'planning',
+            id: l.id,
+            date: l.date,
+            dayName: l.dayName,
+            startTime: l.startTime,
+            endTime: l.endTime,
+            groupName: l.groupName,
+            level: l.level,
+            teacherName: l.teacherName,
+            lessonTitle: l.lessonTitle || '',
+            capacity:
+              typeof l.currentCapacity === 'number' && typeof l.maxCapacity === 'number'
+                ? `${l.currentCapacity}/${l.maxCapacity}`
+                : 'À confirmer',
+            _score: score,
+            _lessonRef: l,
+          });
+        }
+
+        for (const s of scopedSlots) {
+          if (targetBase && baseLevel(s.level) !== targetBase) continue;
+          if (!s.date || s.date < todayISO) continue;
+          if (s.bookedCount >= s.maxCapacity) continue;
+          if (identity && lessonIdentity(undefined, s.lessonTitle || '') !== identity) continue;
+          if (hasOwnGroupConflict(s.date, s.startTime, s.endTime)) continue;
+          if (hasTeacherConflict(s.date, s.startTime, s.endTime, s.teacherName)) continue;
+
+          const distDays = missedDate
+            ? Math.abs(Math.round((Date.parse(`${s.date}T12:00:00Z`) - Date.parse(`${missedDate}T12:00:00Z`)) / 86400000))
+            : 0;
+          candidates.push({
+            sourceType: 'slot',
+            id: s.id,
+            date: s.date,
+            dayName: s.dayOfWeek,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            groupName: `Créneau ${s.level}`,
+            level: s.level,
+            teacherName: s.teacherName,
+            lessonTitle: s.lessonTitle,
+            capacity: `${s.bookedCount}/${s.maxCapacity}`,
+            _score: 980 - Math.min(distDays, 90) * 5,
+          });
+        }
+
+        candidates.sort((a, b) => b._score - a._score || a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+        return candidates;
+      };
+
+      const collectedPlanningArtifactMap = new Map<string, TimetableSlot>();
+      const perDateResults = parsedMissedDates.map((d) => {
+        const ownDayLessons = ownByDate.get(d) || [];
+        const levelDayLessons = ownDayLessons.length > 0
+          ? ownDayLessons
+          : levelTimetable.filter((l) => l.date === d);
+
+        if (levelDayLessons.length === 0) {
+          return {
+            missedDate: d,
+            missedLessonFound: false,
+            note: ownGroupSet.size > 0
+              ? `Aucun cours trouvé pour ${resolvedGroups.join('/')} le ${d} dans le Planning ${session?.shortCode || ''}.`
+              : `Aucun cours de niveau ${effectiveLevel || '?'} trouvé le ${d} dans le Planning.`,
+            options: [] as Array<Record<string, unknown>>,
+          };
+        }
+
+        const primaryMissed = levelDayLessons[0];
+        const identity = lessonIdentity(primaryMissed.lessonNumber, primaryMissed.lessonTitle || '');
+        const cands = findCandidatesForLesson(identity, d, primaryMissed.teacherName || null);
+        const top = cands.slice(0, 6);
+        for (const item of top) {
+          if (item._lessonRef) collectedPlanningArtifactMap.set(item._lessonRef.id, item._lessonRef);
+        }
+        return {
+          missedDate: d,
+          missedLessonFound: true,
+          missedLesson: {
+            groupName: primaryMissed.groupName,
+            lessonTitle: primaryMissed.lessonTitle || '',
+            lessonNumber: primaryMissed.lessonNumber,
+            teacherName: primaryMissed.teacherName,
+            startTime: primaryMissed.startTime,
+            endTime: primaryMissed.endTime,
+          },
+          totalOptions: cands.length,
+          options: top.map(({ _score, _lessonRef, ...rest }) => rest),
+          note:
+            cands.length === 0
+              ? `Aucune séance de rattrapage sans conflit trouvée pour « ${primaryMissed.lessonTitle || identity || d} » (${effectiveLevel}).`
+              : undefined,
+        };
+      });
+
+      const titleResults = rawTitles.map((title) => {
+        const identity = lessonIdentity(undefined, title);
+        const cands = findCandidatesForLesson(identity, null, null);
+        const top = cands.slice(0, 6);
+        for (const item of top) {
+          if (item._lessonRef) collectedPlanningArtifactMap.set(item._lessonRef.id, item._lessonRef);
+        }
+        return {
+          requestedLesson: title,
+          totalOptions: cands.length,
+          options: top.map(({ _score, _lessonRef, ...rest }) => rest),
+        };
+      });
+
+      const artifactLessons = [...collectedPlanningArtifactMap.values()]
+        .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.startTime.localeCompare(b.startTime))
+        .slice(0, 30)
+        .map((l) => ({
+          id: l.id,
+          date: l.date || '',
+          dayName: l.dayName,
+          startTime: l.startTime,
+          endTime: l.endTime,
+          groupName: l.groupName,
+          level: l.level,
+          teacherName: l.teacherName,
+          lessonTitle: l.lessonTitle || '',
+        }));
+      if (artifactLessons.length > 0) {
+        ctx.artifacts.planningResults = artifactLessons;
+      }
+
+      const resolvedCount = perDateResults.filter((r) => r.options.length > 0).length;
+      return {
+        ok: true,
+        summary: `Recherche groupée (${session?.shortCode || sessionId}, ${resolvedGroups.join('/') || rawGroup || effectiveLevel}) : ${parsedMissedDates.length} date(s) vérifiée(s), créneaux trouvés pour ${resolvedCount}/${parsedMissedDates.length || titleResults.length}.`,
+        data: {
+          sessionCode: session?.shortCode || sessionId,
+          requestedGroup: rawGroup || null,
+          resolvedGroups,
+          level: effectiveLevel || null,
+          perDateResults,
+          ...(titleResults.length > 0 ? { titleResults } : {}),
+        },
       };
     }
 

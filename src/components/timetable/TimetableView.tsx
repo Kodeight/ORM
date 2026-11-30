@@ -468,7 +468,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="flex items-center bg-white/10 p-1 rounded-xl border border-white/10">
+            <div className="odak-segmented-track flex items-center bg-white/10 p-1 rounded-xl border border-white/10">
               <button
                 onClick={() => handleDownloadTemplate('json')}
                 className="px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white rounded-lg hover:bg-white/5 transition flex items-center gap-1.5"
@@ -511,8 +511,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   aria-selected={selectedLevel === 'ALL'}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap shrink-0 ${
                     selectedLevel === 'ALL'
-                      ? 'bg-white/10 border border-white/10 text-white shadow-sm font-semibold'
-                      : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-white/10 border border-white/10 text-white shadow-sm font-semibold odak-segmented-active'
+                      : 'text-neutral-400 hover:text-white hover:bg-white/5 odak-segmented-idle'
                   }`}
                 >
                   Tous
@@ -561,11 +561,11 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
 
               {/* View toggle */}
-              <div className="flex items-center bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0">
+              <div className="odak-segmented-track flex items-center bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0">
                 <button
                   onClick={() => setViewMode('WEEK')}
                   className={`px-2 py-1 text-xs rounded transition shrink-0 ${
-                    viewMode === 'WEEK' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                    viewMode === 'WEEK' ? 'bg-white/15 text-white shadow-xs odak-segmented-active' : 'text-neutral-400 hover:text-white odak-segmented-idle'
                   }`}
                   title="Vue Semaine"
                 >
@@ -574,7 +574,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                 <button
                   onClick={() => setViewMode('LIST')}
                   className={`px-2 py-1 text-xs rounded transition shrink-0 ${
-                    viewMode === 'LIST' ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                    viewMode === 'LIST' ? 'bg-white/15 text-white shadow-xs odak-segmented-active' : 'text-neutral-400 hover:text-white odak-segmented-idle'
                   }`}
                   title="Vue Liste"
                 >
@@ -588,7 +588,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             On narrow viewports the search input takes its own full-width row so it
             never collides with the level tabs or filter controls. */}
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 w-full">
-          <div className="flex bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
+          <div className="odak-segmented-track flex bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
             {(['keywords', 'ai'] as const).map((mode) => (
               <button
                 key={mode}
@@ -599,7 +599,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   setNlNotice(null);
                 }}
                 className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 ${
-                  searchMode === mode ? 'bg-white/15 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                  searchMode === mode ? 'bg-white/15 text-white shadow-xs odak-segmented-active' : 'text-neutral-400 hover:text-white odak-segmented-idle'
                 }`}
               >
                 {mode === 'keywords' ? 'Mots-clés' : 'IA'}

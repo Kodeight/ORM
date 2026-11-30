@@ -689,7 +689,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             Extraction, déduplication et audit des formulaires d'élèves par session
           </p>
         </div>
-        <div className="flex bg-white/10 p-1 rounded-xl">
+        <div className="odak-segmented-track flex bg-white/10 p-1 rounded-xl border border-transparent">
           <button
             onClick={() => {
               setActiveTab('SHEETS');
@@ -699,8 +699,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeTab === 'SHEETS'
-                ? 'bg-white/10 text-white shadow-xs'
-                : 'text-neutral-400 hover:text-white'
+                ? 'bg-white/10 text-white shadow-xs odak-segmented-active'
+                : 'text-neutral-400 hover:text-white odak-segmented-idle'
             }`}
           >
             Google Sheets
@@ -714,8 +714,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
             }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
               activeTab === 'CSV'
-                ? 'bg-white/10 text-white shadow-xs'
-                : 'text-neutral-400 hover:text-white'
+                ? 'bg-white/10 text-white shadow-xs odak-segmented-active'
+                : 'text-neutral-400 hover:text-white odak-segmented-idle'
             }`}
           >
             Fichier CSV

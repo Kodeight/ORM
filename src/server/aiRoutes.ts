@@ -584,15 +584,27 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
     };
 
     const wantsStream = stream !== false;
+    const abortController = new AbortController();
+    let finished = false;
+    res.on('close', () => {
+      if (!finished && !res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
     if (wantsStream) {
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
       const writeNdjson = (payload: unknown) => {
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !abortController.signal.aborted) {
           res.write(`${JSON.stringify(payload)}\n`);
         }
       };
+      const heartbeatTimer = setInterval(() => {
+        writeNdjson({ type: 'heartbeat', ts: Date.now() });
+      }, 4000);
       try {
         const result = await runORMAgentTurn({
           message,
@@ -602,14 +614,26 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
           tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
           executeTool: (name, args, c) => executeAgentTool(name, args, c),
           onEvent: (ev) => writeNdjson(ev),
+          signal: abortController.signal,
         });
+        finished = true;
         writeNdjson({ type: 'done', ...result });
-        return res.end();
+        if (!res.writableEnded) res.end();
+        return;
       } catch (err: any) {
+        finished = true;
+        if (err?.name === 'AbortError' || abortController.signal.aborted) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
         const code = err instanceof GeminiError ? err.code : 'AGENT_FAILED';
         const msg = err instanceof GeminiError ? err.message : 'Erreur lors de la réponse de l’assistant.';
         writeNdjson({ type: 'error', error: code, message: msg });
-        return res.end();
+        if (!res.writableEnded) res.end();
+        return;
+      } finally {
+        finished = true;
+        clearInterval(heartbeatTimer);
       }
     }
 
@@ -621,9 +645,16 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         todayAlgiers: getTodayInAlgiers(),
         tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
         executeTool: (name, args, c) => executeAgentTool(name, args, c),
+        signal: abortController.signal,
       });
+      finished = true;
       return res.json({ success: true, ...result });
     } catch (err: any) {
+      finished = true;
+      if (err?.name === 'AbortError' || abortController.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
       const code = err instanceof GeminiError ? err.code : 'AGENT_FAILED';
       const status = code === 'GEMINI_NOT_CONFIGURED' ? 503 : code === 'GEMINI_RATE_LIMITED' ? 429 : 502;
       return res.status(status).json({
