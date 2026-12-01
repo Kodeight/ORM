@@ -1079,3 +1079,40 @@ html[data-theme="light"] .odak-agent-panel {
 html[data-theme="light"] .odak-agent-panel strong {
   color: #0f172a;
 }
+.odak-agent-markdown pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 0;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-inline-code {
+  background-color: #f1f5f9;
+  border-color: #e2e8f0;
+  color: #b91c1c;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-markdown pre {
+  background-color: #f8fafc;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-md-table-wrap {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-md-table-wrap thead {
+  background-color: #f8fafc;
+  color: #0f172a;
+  border-color: #e2e8f0;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-md-table-wrap td {
+  border-color: #f1f5f9;
+  color: #334155;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-markdown a {
+  color: #dc2626;
+}
+html[data-theme="light"] .odak-agent-panel .odak-agent-markdown blockquote {
+  background-color: #f8fafc;
+  color: #475569;
+}

@@ -576,9 +576,20 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       : [];
 
     const artifacts: AgentArtifacts = {};
+    const requestedSessionId = typeof activeSessionId === 'string' && activeSessionId.trim() ? activeSessionId.trim() : undefined;
+    let activeSessionCode: string | undefined;
+    if (requestedSessionId) {
+      try {
+        const snap = await getAppDataAsync(`ag-sess-${Date.now().toString(36)}`);
+        activeSessionCode = snap.schoolSessions.find((s) => s.id === requestedSessionId)?.shortCode || undefined;
+      } catch {
+        /* fallback cleanly without session short code */
+      }
+    }
     const ctx: AgentToolContext = {
       user: authUser,
-      activeSessionId: typeof activeSessionId === 'string' && activeSessionId.trim() ? activeSessionId.trim() : undefined,
+      activeSessionId: requestedSessionId,
+      activeSessionCode,
       language: lang,
       artifacts,
     };

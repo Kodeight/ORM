@@ -102,42 +102,45 @@ export function evaluateCandidateSlots(
     }
 
     // HARD CONSTRAINT 6: Timetable Conflict with Student Regular Schedule
-    // Check if slot falls on a day & time where student has regular group lesson
+    // Only evaluate when session & level actually match so cross-level/cross-session
+    // rows never generate spurious conflict reasons.
     const slotHour = parseHour(slot.startTime);
     let studentHasGroupLessonConflict = false;
+    let conflictWithConfirmedBooking = false;
 
-    // Check weekday match against timetable
-    for (const tt of studentTimetable) {
-      if (
-        tt.schoolSessionId === request.schoolSessionId &&
-        tt.dayName.toLowerCase() === slot.dayOfWeek.toLowerCase()
-      ) {
-        const ttStart = parseHour(tt.startTime);
-        const ttEnd = parseHour(tt.endTime);
-        // If slot start overlaps with regular group window
-        if (slotHour >= ttStart && slotHour < ttEnd) {
-          studentHasGroupLessonConflict = true;
+    if (sessionMatch && levelMatch) {
+      // Check weekday match against timetable
+      for (const tt of studentTimetable) {
+        if (
+          tt.schoolSessionId === request.schoolSessionId &&
+          tt.dayName.toLowerCase() === slot.dayOfWeek.toLowerCase()
+        ) {
+          const ttStart = parseHour(tt.startTime);
+          const ttEnd = parseHour(tt.endTime);
+          // If slot start overlaps with regular group window
+          if (slotHour >= ttStart && slotHour < ttEnd) {
+            studentHasGroupLessonConflict = true;
+            rejectionReasons.push(
+              `Conflit d'emploi du temps: l'étudiant a déjà son cours de groupe habituel (${tt.groupName}) le ${slot.dayOfWeek} de ${tt.startTime} à ${tt.endTime}.`
+            );
+            break;
+          }
+        }
+      }
+
+      // HARD CONSTRAINT 7: Conflict with another confirmed booking for the same student
+      for (const conf of otherConfirmedRequests) {
+        if (
+          conf.studentId === request.studentId &&
+          conf.id !== request.id &&
+          conf.confirmedSlotId === slot.id
+        ) {
+          conflictWithConfirmedBooking = true;
           rejectionReasons.push(
-            `Conflit d'emploi du temps: l'étudiant a déjà son cours de groupe habituel (${tt.groupName}) le ${slot.dayOfWeek} de ${tt.startTime} à ${tt.endTime}.`
+            `Conflit: l'étudiant a déjà un autre rattrapage confirmé sur ce même créneau (Demande #${conf.id}).`
           );
           break;
         }
-      }
-    }
-
-    // HARD CONSTRAINT 7: Conflict with another confirmed booking for the same student
-    let conflictWithConfirmedBooking = false;
-    for (const conf of otherConfirmedRequests) {
-      if (
-        conf.studentId === request.studentId &&
-        conf.id !== request.id &&
-        conf.confirmedSlotId === slot.id
-      ) {
-        conflictWithConfirmedBooking = true;
-        rejectionReasons.push(
-          `Conflit: l'étudiant a déjà un autre rattrapage confirmé sur ce même créneau (Demande #${conf.id}).`
-        );
-        break;
       }
     }
 

@@ -422,9 +422,11 @@ export function buildPlanningContext(
 
 /** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`, `B1D` shares `B1`). */
 export function baseLevel(level: string): string {
-  const clean = (level || '').trim().toLowerCase().replace(/\s+/g, '');
-  const m = /^([abc][12])/.exec(clean);
-  return m ? m[1] : clean.split('.')[0];
+  const prepped = (level || '').trim().toLowerCase().replace(/([abc])\s+([12])/gi, '$1$2');
+  const m = /(?:^|[^a-z])([abc][12])(?:\.\d+)?(?:[^0-9.]|$)/.exec(prepped);
+  if (m) return m[1];
+  const clean = prepped.replace(/\s+/g, '');
+  return clean.split('.')[0];
 }
 
 /**
@@ -1199,10 +1201,15 @@ export function computeRecommendationForRequest(
       data.slots.filter((s) => s.schoolSessionId === session.id).map((s) => s.id)
     );
     const relevantSlots = allCandidates.filter(
-      (c) => sessionSlotIds.has(c.slotId) && (!targetBase || baseLevel(c.level) === targetBase)
+      (c) =>
+        sessionSlotIds.has(c.slotId) &&
+        Boolean(targetBase) &&
+        (baseLevel(c.level) === targetBase || levelsCompatible(c.level, target.level))
     );
     const sameLevelPlanning = allPlanningCandidates.filter(
-      (c) => !targetBase || baseLevel(c.level) === targetBase
+      (c) =>
+        Boolean(targetBase) &&
+        (baseLevel(c.level) === targetBase || levelsCompatible(c.level, target.level))
     );
     const futureSameLevelPlanning = sameLevelPlanning.filter(
       (c) =>
@@ -1233,6 +1240,7 @@ export function computeRecommendationForRequest(
     const tally = (reasons: string[]) => {
       const seen = new Set<string>();
       for (const reason of reasons) {
+        if (reason.startsWith('Niveau incompatible')) continue;
         const label = normalizeReasonLabel(reason);
         if (!seen.has(label)) {
           seen.add(label);

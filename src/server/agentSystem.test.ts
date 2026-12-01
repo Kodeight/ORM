@@ -23,6 +23,7 @@ import {
   resetPendingAgentActionsForTests,
 } from './agentTools.ts';
 import {
+  getGeminiTimeoutMs,
   runORMAgentTurn,
   transcribeVoiceAudio,
   GeminiError,
@@ -817,7 +818,109 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       ((spBatch.data as any)?.lessons || []).length === 2
   );
 
-  // Progress events & clean AbortSignal cancellation (never classified as GEMINI_TIMEOUT)
+  // Batch month inference when trailing month appears in last element (e.g. ["3", "7", "31 décembre"])
+  const trailingMonthRes = await executeAgentTool(
+    'find_makeup_slots_for_dates',
+    {
+      groupName: 'B1D decembre',
+      missedDates: ['3', '7', '31 décembre'],
+    },
+    { ...decCtx, referenceDate: new Date('2026-11-30T12:00:00Z'), artifacts: {} },
+    { ...decB1Data, timetable: decB1Data.timetable }
+  );
+  const trailingDates = ((trailingMonthRes.data as any)?.perDateResults || []) as Array<any>;
+  check(
+    'find_makeup_slots_for_dates infers trailing month across bare-day batch ["3", "7", "31 décembre"]',
+    trailingDates.length === 3 &&
+      trailingDates[0].missedDate === '2026-12-03' &&
+      trailingDates[1].missedDate === '2026-12-07' &&
+      trailingDates[2].missedDate === '2026-12-31'
+  );
+
+  // Cross-level exclusion in evaluateMakeupRequestForAgent: 60 A1/B1/B2 lessons overlapping A2D must yield ZERO conflict spam
+  const a2DecData = structuredClone(decB1Data);
+  a2DecData.timetable = [
+    ...Array.from({ length: 60 }, (_, idx) => ({
+      id: `tt-xlevel-${idx}`,
+      schoolSessionId: session.id,
+      groupId: `grp-x-${idx}`,
+      groupName: `${idx % 2 === 0 ? 'A1A' : 'B2A'}-${idx}`,
+      level: idx % 2 === 0 ? 'A1.1' : 'B2.1',
+      teacherId: `t-x-${idx}`,
+      teacherName: `Prof X ${idx}`,
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-10',
+      lessonTitle: 'Lektion 4',
+      lessonNumber: 4,
+      category: 'Lesson',
+    })),
+    {
+      id: 'tt-a2d-own',
+      schoolSessionId: session.id,
+      groupId: 'grp-a2d',
+      groupName: 'A2D-DEC26',
+      level: 'A2D',
+      teacherId: 't-nabil',
+      teacherName: 'Herr Nabil',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-10',
+      lessonTitle: 'Lektion 4',
+      lessonNumber: 4,
+      category: 'Lesson',
+    },
+  ];
+  const a2DecReq = makeRequest({
+    id: 'req-a2d-dec',
+    level: 'A2D',
+    submittedGroup: 'A2D',
+    regularGroupId: 'A2D',
+    missedDate: '2026-12-10',
+    missedDateRaw: '10 décembre',
+    missedLessonTitle: 'Lektion 4',
+    missedLessonNumber: 4,
+  });
+  const a2Eval = evaluateMakeupRequestForAgent(a2DecReq, a2DecData, { referenceDate: new Date('2026-11-30T12:00:00Z') });
+  check(
+    'evaluateMakeupRequestForAgent excludes cross-level rows before conflict checks (zero Conflit x60 spam)',
+    a2Eval.rejectedSummary.length <= 1 &&
+      !a2Eval.rejectedSummary.some((s) => /Conflit|Niveau incompatible|A1A|B2A/i.test(s)) &&
+      !a2Eval.reason.includes('Conflit') &&
+      !a2Eval.reason.includes('Niveau incompatible'),
+    `rej=${JSON.stringify(a2Eval.rejectedSummary)} reason=${a2Eval.reason}`
+  );
+
+  // Scoped analyze_makeup_requests (level + group + dates filter) & compact response payload
+  const scopedCtx: AgentToolContext = {
+    user: ADMIN_USER,
+    activeSessionId: session.id,
+    activeSessionCode: 'DEC26',
+    language: 'fr',
+    referenceDate: REF_DATE,
+    artifacts: {},
+  };
+  const scopedAnalysis = await executeAgentTool(
+    'analyze_makeup_requests',
+    { level: 'A1', group: 'A1A', dates: ['2026-11-30'], limit: 10 },
+    scopedCtx,
+    data
+  );
+  const scopedProposals = ((scopedAnalysis.data as any)?.proposals || []) as Array<any>;
+  check(
+    'analyze_makeup_requests filters by level/group/dates before evaluation and returns compact Gemini payload',
+    scopedAnalysis.ok === true &&
+      scopedProposals.length === 2 &&
+      scopedProposals.every((p) => typeof p.alternativesCount === 'number' && !('alternatives' in p)) &&
+      (scopedCtx.artifacts.proposals?.length || 0) === 2,
+    `len=${scopedProposals.length}`
+  );
+
+  // Progress events with activeSessionCode & clean AbortSignal cancellation (never classified as GEMINI_TIMEOUT)
   const progressLabels: string[] = [];
   const abortCtrl = new AbortController();
   let abortErrName = '';
@@ -828,6 +931,7 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       toolContext: {
         user: ADMIN_USER,
         activeSessionId: session.id,
+        activeSessionCode: 'DEC26',
         language: 'fr',
         referenceDate: REF_DATE,
         artifacts: {},
@@ -853,18 +957,32 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     abortErrName = err?.name || '';
   }
   check(
-    'runORMAgentTurn emits progress events and aborts cleanly via AbortSignal without GEMINI_TIMEOUT',
-    progressLabels.length >= 1 && abortErrName === 'AbortError'
+    'runORMAgentTurn emits session-tagged progress events (DEC26) and aborts cleanly via AbortSignal without GEMINI_TIMEOUT',
+    progressLabels.some((l) => l.includes('DEC26')) && abortErrName === 'AbortError'
   );
 
-  // Voice transcription validation & mocked gemini-3.5-transcribe call
+  // Default timeoutMs is 0 (no artificial short cutoff unless GEMINI_TIMEOUT_MS env is configured)
+  const savedTimeoutEnv = process.env.GEMINI_TIMEOUT_MS;
+  delete process.env.GEMINI_TIMEOUT_MS;
+  check('getGeminiTimeoutMs defaults to 0 (uncapped unless explicitly configured)', getGeminiTimeoutMs() === 0);
+  if (savedTimeoutEnv !== undefined) process.env.GEMINI_TIMEOUT_MS = savedTimeoutEnv;
+
+  // Voice transcription validation & strict verbatim multilingual prompt
+  let capturedVoicePrompt = '';
   const voiceOk = await transcribeVoiceAudio(Buffer.from('fake-webm-bytes').toString('base64'), 'audio/webm;codecs=opus', {
     generate: async (args) => {
+      capturedVoicePrompt = args.prompt;
       check('Voice transcription targets gemini-3.5-transcribe', args.model === 'gemini-3.5-transcribe');
-      return 'Analyse les demandes du groupe A1A';
+      return 'chouf liya B1D le 3 décembre please';
     },
   });
-  check('Voice transcription returns cleaned transcript', voiceOk.transcript === 'Analyse les demandes du groupe A1A');
+  check(
+    'Voice transcription uses strict verbatim multilingual prompt and preserves mixed speech',
+    voiceOk.transcript === 'chouf liya B1D le 3 décembre please' &&
+      /WORD-FOR-WORD/i.test(capturedVoicePrompt) &&
+      /DO NOT auto-correct/i.test(capturedVoicePrompt) &&
+      /DO NOT translate/i.test(capturedVoicePrompt)
+  );
 
   let badMimeCaught = false;
   try {
@@ -907,6 +1025,15 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       'UI .tsx files contain zero forbidden tokens (Sparkles, gemini-, GEMINI_API_KEY, pink)',
       !/Sparkles|gemini-|GEMINI_API_KEY|pink/i.test(mobileNavSrc + chatSrc)
     );
+    check(
+      'ORMAgentChat renders assistant Markdown safely via react-markdown + remark-gfm (no rehype-raw/HTML) and uses non-truncated textarea composer',
+      chatSrc.includes('react-markdown') &&
+        chatSrc.includes('remark-gfm') &&
+        !chatSrc.includes('rehype-raw') &&
+        !chatSrc.includes('dangerouslySetInnerHTML') &&
+        chatSrc.includes('<textarea') &&
+        !chatSrc.includes('type="text"')
+    );
   }
 
   // =========================================================================
@@ -931,12 +1058,35 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       textContent = '';
       nodeValue = '';
       value = '';
+      checked = false;
+      type = '';
       eventListeners: Record<string, Function[]> = {};
       classList = { add() {}, remove() {}, contains: () => false };
       constructor(type: number, name: string) {
         this.nodeType = type;
         this.nodeName = name;
         if (type === 1) this.tagName = name.toUpperCase();
+      }
+      closest(selector: string): any {
+        const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
+        let cur: any = this;
+        while (cur && cur.nodeType === 1) {
+          for (const sel of parts) {
+            if (sel === 'input[type="checkbox"]') {
+              if (cur.tagName === 'INPUT' && (cur.type === 'checkbox' || cur.attributes?.type === 'checkbox')) return cur;
+            } else if (sel.startsWith('[') && sel.endsWith(']')) {
+              const attr = sel.slice(1, -1);
+              if (cur.attributes && attr in cur.attributes) return cur;
+            } else if (cur.tagName === sel.toUpperCase()) {
+              return cur;
+            }
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+      compareDocumentPosition() {
+        return 0;
       }
       get children() {
         return this.childNodes.filter((c) => c.nodeType === 1);
@@ -1035,6 +1185,8 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       history: { pushState() {} },
       innerWidth: 1280,
       innerHeight: 800,
+      scrollY: 0,
+      scrollTo() {},
       HTMLIFrameElement: function HTMLIFrameElement() {},
       getComputedStyle: () => ({ getPropertyValue: () => '', getPropertyPriority: () => '' }),
       addEventListener() {},
@@ -1175,6 +1327,142 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         'React multi-render hook stability passes across Header (empty->loaded sessions), MobileNav, and ORMAgentChat without Error #310',
         hookErrors.length === 0
       );
+
+      // Interactive RequestsView checkbox column & propagation tests (isolated mock data, zero DB)
+      {
+        const { RequestsView } = await import('../components/requests/RequestsView.tsx');
+        const { DEFAULT_SCHEDULING_CONFIG } = await import('../services/schedulingEngine.ts');
+        const getReactProps = (node: any): Record<string, any> => {
+          const k = Object.keys(node || {}).find((key) => key.startsWith('__reactProps$'));
+          return k ? node[k] || {} : {};
+        };
+        const findAllNodes = (root: any, pred: (n: any) => boolean): any[] => {
+          const out: any[] = [];
+          const walk = (n: any) => {
+            if (!n) return;
+            if (pred(n)) out.push(n);
+            for (const c of n.childNodes || []) walk(c);
+          };
+          walk(root);
+          return out;
+        };
+        const simulateReactClick = async (target: any) => {
+          await React.act(async () => {
+            let stopped = false;
+            const makeEv = (curr: any) => ({
+              target,
+              currentTarget: curr,
+              bubbles: true,
+              defaultPrevented: false,
+              preventDefault() {
+                this.defaultPrevented = true;
+              },
+              stopPropagation() {
+                stopped = true;
+              },
+            });
+            // Mimic browser checkbox click: native checked toggle + onChange, then click bubble honoring stopPropagation
+            if (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.attributes?.type === 'checkbox')) {
+              const p = getReactProps(target);
+              target.checked = !target.checked;
+              if (typeof p.onChange === 'function') p.onChange(makeEv(target));
+            }
+            let cur = target;
+            while (cur && !stopped) {
+              const p = getReactProps(cur);
+              if (typeof p.onClick === 'function') {
+                p.onClick(makeEv(cur));
+              }
+              cur = cur.parentNode;
+            }
+          });
+        };
+
+        const mockReqs: MakeUpRequest[] = [
+          makeRequest({ id: 'req-ui-1', studentName: 'Amine Checkbox', status: 'NEW', sourceStatus: 'untreated' }),
+          makeRequest({ id: 'req-ui-2', studentName: 'Sara PlannedToday', status: 'APPROVED', sourceStatus: 'planned_today', confirmedSlotId: 'slot-1', scheduledDate: '2026-12-08' }),
+          makeRequest({ id: 'req-ui-3', studentName: 'Nabil Rejected', status: 'CANCELLED', sourceStatus: 'rejected' }),
+        ];
+        const cReq = docMock.createElement('div');
+        const rReq = createRoot(cReq as any);
+        await React.act(async () => {
+          rReq.render(
+            React.createElement(
+              LanguageProvider,
+              null,
+              React.createElement(RequestsView, {
+                requests: mockReqs,
+                slots: [],
+                timetable: [],
+                activeSession: undefined,
+                schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+                onUpdateRequest: () => {},
+              })
+            )
+          );
+        });
+
+        const desktopSelectCells = findAllNodes(cReq, (n) => n.tagName === 'TD' && n.attributes?.['data-req-col'] === 'select');
+        const mobileSelectCells = findAllNodes(cReq, (n) => n.attributes?.['data-mobile-select-cell'] === 'true');
+        const hasOpenModal = () => findAllNodes(bodyMock, (n) => n.attributes?.role === 'dialog').length > 0;
+
+        check(
+          'RequestsView renders desktop and mobile checkbox cells on ALL 3 rows regardless of status',
+          desktopSelectCells.length === 3 &&
+            mobileSelectCells.length === 3 &&
+            desktopSelectCells.every((td) => findAllNodes(td, (c) => c.tagName === 'INPUT').length === 1) &&
+            mobileSelectCells.every((d) => findAllNodes(d, (c) => c.tagName === 'INPUT').length === 1)
+        );
+
+        // 1. Click surrounding desktop <td> cell (NOT the input) for rejected row #3 -> selects checkbox, does NOT open modal
+        const rejectedTd = desktopSelectCells[2];
+        const rejectedInput = findAllNodes(rejectedTd, (c) => c.tagName === 'INPUT')[0];
+        await simulateReactClick(rejectedTd);
+        const afterTdClickChecked = Boolean(getReactProps(rejectedInput).checked);
+        const modalAfterTdClick = hasOpenModal();
+        // Click cell again -> deselects cleanly
+        await simulateReactClick(rejectedTd);
+        const afterSecondTdClickChecked = Boolean(getReactProps(rejectedInput).checked);
+
+        check(
+          'Clicking desktop checkbox cell toggles selection without opening request modal',
+          afterTdClickChecked === true && !modalAfterTdClick && afterSecondTdClickChecked === false
+        );
+
+        // 2. Click directly on checkbox <input> on row #2 (planned_today) -> toggles ONCE (no double-toggle) and no modal
+        const plannedInput = findAllNodes(desktopSelectCells[1], (c) => c.tagName === 'INPUT')[0];
+        await simulateReactClick(plannedInput);
+        const afterDirectInputChecked = Boolean(getReactProps(plannedInput).checked);
+        const modalAfterInputClick = hasOpenModal();
+        check(
+          'Clicking directly on checkbox toggles once without double-toggling or opening modal',
+          afterDirectInputChecked === true && !modalAfterInputClick
+        );
+
+        // 3. Click mobile touch wrapper around checkbox on row #1 -> toggles cleanly and never opens modal
+        const mobileCell0 = mobileSelectCells[0];
+        const mobileInput0 = findAllNodes(mobileCell0, (c) => c.tagName === 'INPUT')[0];
+        await simulateReactClick(mobileCell0);
+        const afterMobileCellChecked = Boolean(getReactProps(mobileInput0).checked);
+        const modalAfterMobileClick = hasOpenModal();
+        check(
+          'Clicking mobile checkbox touch container toggles selection without opening modal',
+          afterMobileCellChecked === true && !modalAfterMobileClick
+        );
+
+        // 4. Click student cell on row #1 -> opens request details modal normally
+        const studentCells = findAllNodes(cReq, (n) => n.tagName === 'TD' && n.attributes?.['data-req-col'] === 'student');
+        await simulateReactClick(studentCells[0]);
+        const modalAfterRowClick = hasOpenModal();
+        check(
+          'Clicking elsewhere on the desktop row retains row-click modal opening',
+          modalAfterRowClick === true
+        );
+
+        await React.act(async () => {
+          rReq.unmount();
+        });
+      }
 
       // Verify AIClient.streamAgentChat handles NDJSON progress + heartbeat + step + done cleanly
       const { AIClient } = await import('../services/aiClient.ts');

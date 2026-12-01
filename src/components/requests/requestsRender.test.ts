@@ -157,5 +157,52 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     });
   }
 
+  check('Every request row renders desktop and mobile checkboxes regardless of status or sourceStatus', () => {
+    const mixedRequests: MakeUpRequest[] = [
+      req({ id: 'REQ-M-1', studentName: 'Student Untreated', status: 'NEW', sourceStatus: 'untreated' }),
+      req({ id: 'REQ-M-2', studentName: 'Student PlannedToday', status: 'APPROVED', sourceStatus: 'planned_today', confirmedSlotId: 'slot-1', scheduledDate: '2026-10-08' }),
+      req({ id: 'REQ-M-3', studentName: 'Student PlannedOther', status: 'APPROVED', sourceStatus: 'planned_other_day', scheduledDate: '2026-10-12' }),
+      req({ id: 'REQ-M-4', studentName: 'Student Rejected', status: 'CANCELLED', sourceStatus: 'rejected' }),
+      req({ id: 'REQ-M-5', studentName: 'Student Review', status: 'NEEDS_REVIEW', sourceStatus: 'needs_review' }),
+      req({ id: 'REQ-M-6', studentName: 'Student Confirmed', status: 'CONFIRMED', sourceStatus: 'planned_today' }),
+      req({ id: 'REQ-M-7', studentName: 'Student Completed', status: 'COMPLETED', sourceStatus: 'planned_other_day' }),
+    ];
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: mixedRequests,
+      })
+    );
+    const checkboxCount = (html.match(/type="checkbox"/g) || []).length;
+    // 1 bulk-bar select-all + 1 table-header select-all + 7 desktop row checkboxes + 7 mobile card checkboxes = 16
+    if (checkboxCount !== 16) {
+      throw new Error(`expected 16 checkboxes across 7 mixed-status rows (desktop + mobile + headers), got ${checkboxCount}`);
+    }
+    for (const r of mixedRequests) {
+      if (!html.includes(`Sélectionner la demande de ${r.studentName}`)) {
+        throw new Error(`missing row checkbox aria-label for ${r.studentName}`);
+      }
+    }
+    if (!html.includes('data-req-col="select"') || !html.includes('data-mobile-select-cell="true"')) {
+      throw new Error('missing clickable checkbox column / mobile touch cell markers');
+    }
+  });
+
+  check('Bulk selection bar remains available even when all visible requests are non-untreated', () => {
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [
+          req({ id: 'REQ-DONE-1', studentName: 'Already Rejected', status: 'CANCELLED', sourceStatus: 'rejected' }),
+          req({ id: 'REQ-DONE-2', studentName: 'Already Confirmed', status: 'CONFIRMED', sourceStatus: 'planned_today', confirmedSlotId: 'slot-9' }),
+        ],
+      })
+    );
+    const text = html.replace(/<!-- -->/g, '');
+    if (!text.includes('Sélectionner tout (2)')) {
+      throw new Error('bulk bar should show Sélectionner tout (2) for non-untreated rows');
+    }
+  });
+
   return { passed, failed, logs };
 }

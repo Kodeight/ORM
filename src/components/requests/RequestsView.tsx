@@ -482,25 +482,33 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     [filteredRequests, sortKey]
   );
 
-  // Eligible rows for (bulk) treatment: untreated source state within the
-  // current filter scope. Group-match failures never block eligibility —
-  // matching is advisory (Phase 4). Already-decided rows are excluded.
-  const eligibleRequests = React.useMemo(
-    () => sortedRequests.filter((r) => isAwaitingTreatment(r) && !r.confirmedSlotId && r.status !== 'CANCELLED' && r.status !== 'CONFIRMED' && r.status !== 'COMPLETED'),
-    [sortedRequests]
+  // Individual treatment-modal eligibility (unchanged business rule for modal footer).
+  const canTreatRequest = (req: MakeUpRequest) =>
+    isAwaitingTreatment(req) &&
+    !req.confirmedSlotId &&
+    req.status !== 'CANCELLED' &&
+    req.status !== 'CONFIRMED' &&
+    req.status !== 'COMPLETED';
+
+  // Every displayed request row is selectable for bulk actions regardless of
+  // its status or source color. Selection remains scoped to the currently
+  // filtered rows — never the whole DB.
+  const selectableRequests = sortedRequests;
+  const selectableIds = React.useMemo(
+    () => new Set(selectableRequests.map((r) => r.id)),
+    [selectableRequests]
   );
-  const eligibleIds = React.useMemo(() => new Set(eligibleRequests.map((r) => r.id)), [eligibleRequests]);
-  const selectedEligible = React.useMemo(
-    () => [...selectedIds].filter((id) => eligibleIds.has(id)),
-    [selectedIds, eligibleIds]
+  const selectedVisibleIds = React.useMemo(
+    () => [...selectedIds].filter((id) => selectableIds.has(id)),
+    [selectedIds, selectableIds]
   );
-  // Drop selections that left the eligible scope (filter change / treated).
+  // Drop selections that left the visible filtered scope (filter / search change).
   useEffect(() => {
     setSelectedIds((prev) => {
-      const next = new Set([...prev].filter((id) => eligibleIds.has(id)));
+      const next = new Set([...prev].filter((id) => selectableIds.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [eligibleIds]);
+  }, [selectableIds]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -511,21 +519,20 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     });
   };
 
-  const toggleSelectAllEligible = () => {
+  const toggleSelectAll = () => {
+    if (selectableRequests.length === 0) return;
     setSelectedIds((prev) => {
-      const allSelected = eligibleRequests.every((r) => prev.has(r.id));
+      const allSelected = selectableRequests.every((r) => prev.has(r.id));
       if (allSelected) {
         const next = new Set(prev);
-        for (const r of eligibleRequests) next.delete(r.id);
+        for (const r of selectableRequests) next.delete(r.id);
         return next;
       }
       const next = new Set(prev);
-      for (const r of eligibleRequests) next.add(r.id);
+      for (const r of selectableRequests) next.add(r.id);
       return next;
     });
   };
-
-  const isEligible = (req: MakeUpRequest) => eligibleIds.has(req.id);
 
   // Canonical status labels for the bulk-status selector (same source as the
   // per-request StatusControls — no alternative spellings, no new categories).
@@ -544,7 +551,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
    * "Traiter en masse" workflow.
    */
   const applyBulkStatus = async () => {
-    if (bulkStatusBusy || selectedEligible.length === 0) return;
+    if (bulkStatusBusy || selectedVisibleIds.length === 0) return;
     if (bulkStatus === 'PLANNED_OTHER' && !/^\d{4}-\d{2}-\d{2}$/.test(bulkStatusDate)) {
       setBulkStatusError(t.bulk.bulkStatusDateRequired);
       return;
@@ -554,7 +561,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     setBulkStatusMsg(null);
     try {
       const res = await TreatmentClient.setBulkStatus(
-        selectedEligible,
+        selectedVisibleIds,
         bulkStatus,
         bulkStatus === 'PLANNED_OTHER' ? bulkStatusDate : undefined
       );
@@ -600,7 +607,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   // date inside the pending row keeps the row open.
   useEffect(() => {
     setBulkStatusConfirming(false);
-  }, [bulkStatus, selectedEligible.length]);
+  }, [bulkStatus, selectedVisibleIds.length]);
 
   const bulkStatusDateValid =
     bulkStatus !== 'PLANNED_OTHER' || /^\d{4}-\d{2}-\d{2}$/.test(bulkStatusDate);
@@ -926,7 +933,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const renderCell = (col: string, req: MakeUpRequest, rowIndex: number) => {
     switch (col) {
       case 'select':
-        return isEligible(req) ? (
+        return (
           <input
             type="checkbox"
             checked={selectedIds.has(req.id)}
@@ -936,10 +943,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             }}
             onClick={(e) => e.stopPropagation()}
             aria-label={t.bulk.selectRequest.replace('{name}', req.studentName)}
-            className="w-4 h-4 accent-red-600 cursor-pointer"
+            className="w-4 h-4 accent-red-600 cursor-pointer align-middle"
           />
-        ) : (
-          <span className="inline-block w-4" aria-hidden="true" />
         );
       case 'num':
         return (
@@ -1114,20 +1119,20 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
       </PageSection>
 
-      {/* Bulk-treatment bar (Phase 5): operates on the filtered eligible set */}
-      {eligibleRequests.length > 0 && (
+      {/* Bulk-treatment bar (Phase 5): operates on the filtered request set */}
+      {selectableRequests.length > 0 && (
         <PageSection className="bg-[#0B0B0D] px-4 py-2.5 rounded-xl border border-white/10 flex flex-wrap items-center gap-2.5">
           <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
             <input
               type="checkbox"
-              checked={eligibleRequests.every((r) => selectedIds.has(r.id))}
-              onChange={toggleSelectAllEligible}
+              checked={selectableRequests.every((r) => selectedIds.has(r.id))}
+              onChange={toggleSelectAll}
               className="w-4 h-4 accent-red-600 cursor-pointer"
             />
-            <span className="font-semibold">{t.bulk.selectAll} ({eligibleRequests.length})</span>
+            <span className="font-semibold">{t.bulk.selectAll} ({selectableRequests.length})</span>
           </label>
           <span className="text-xs text-neutral-400">
-            {t.bulk.selectedCount.replace('{count}', selectedEligible.length.toString())}
+            {t.bulk.selectedCount.replace('{count}', selectedVisibleIds.length.toString())}
           </span>
 
           {/* Bulk-processing toolbar: the status target and the independent
@@ -1146,7 +1151,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   setBulkStatusMsg(null);
                   setBulkStatusError(null);
                 }}
-                disabled={selectedEligible.length === 0}
+                disabled={selectedVisibleIds.length === 0}
                 className="odak-select max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px] disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {DIRECT_STATUS_ORDER.map((value) => (
@@ -1158,17 +1163,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </div>
             <button
               onClick={() => setBulkStatusConfirming(true)}
-              disabled={selectedEligible.length === 0 || bulkStatusBusy}
+              disabled={selectedVisibleIds.length === 0 || bulkStatusBusy}
               className="flex-1 sm:flex-none px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-neutral-200 text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap"
             >
               {t.bulk.bulkStatusApply}
             </button>
             <button
               onClick={() => setBulkOpen(true)}
-              disabled={selectedEligible.length === 0}
+              disabled={selectedVisibleIds.length === 0}
               className="flex-1 sm:flex-none px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap"
             >
-              {t.bulk.action} ({selectedEligible.length})
+              {t.bulk.action} ({selectedVisibleIds.length})
             </button>
           </div>
 
@@ -1193,7 +1198,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               <p className="min-w-0 text-[11px] text-neutral-300">
                 <span className="font-bold text-neutral-100">{bulkStatusLabels[bulkStatus]}</span>
                 {' · '}
-                {t.bulk.selectedCount.replace('{count}', selectedEligible.length.toString())}
+                {t.bulk.selectedCount.replace('{count}', selectedVisibleIds.length.toString())}
                 {bulkStatus === 'REJECTED' && (
                   <span className="text-amber-200 font-semibold"> · {t.bulk.bulkStatusRejectWarning}</span>
                 )}
@@ -1282,7 +1287,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       key={col}
                       draggable
                       tabIndex={0}
-                      title={t.requests.colDragHint}
+                      title={col === 'select' ? t.bulk.selectAll : t.requests.colDragHint}
                       onDragStart={(e) => {
                         e.dataTransfer.setData('text/req-col', col);
                         e.dataTransfer.effectAllowed = 'move';
@@ -1293,17 +1298,30 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                         if (e.key === 'ArrowLeft') moveColumn(col, -1);
                         if (e.key === 'ArrowRight') moveColumn(col, 1);
                       }}
+                      onClick={
+                        col === 'select'
+                          ? (e) => {
+                              const target = e.target as HTMLElement | null;
+                              if (target?.closest('[data-col-resize], input[type="checkbox"]')) return;
+                              toggleSelectAll();
+                            }
+                          : undefined
+                      }
                       style={colWidths[col] ? { width: colWidths[col] } : undefined}
-                      className={`px-4 py-3 relative select-none ${col === 'num' || col === 'actions' ? 'whitespace-nowrap' : ''} ${col === 'actions' ? 'text-right' : ''} focus:outline-none focus:ring-1 focus:ring-inset focus:ring-red-500/40`}
+                      className={`px-4 py-3 relative select-none ${col === 'select' ? 'cursor-pointer' : ''} ${col === 'num' || col === 'actions' ? 'whitespace-nowrap' : ''} ${col === 'actions' ? 'text-right' : ''} focus:outline-none focus:ring-1 focus:ring-inset focus:ring-red-500/40`}
                     >
                       {col === 'select' ? (
                         <input
                           type="checkbox"
-                          checked={eligibleRequests.length > 0 && eligibleRequests.every((r) => selectedIds.has(r.id))}
-                          onChange={toggleSelectAllEligible}
+                          checked={selectableRequests.length > 0 && selectableRequests.every((r) => selectedIds.has(r.id))}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            toggleSelectAll();
+                          }}
+                          onClick={(e) => e.stopPropagation()}
                           aria-label={t.bulk.selectAll}
                           title={t.bulk.selectAll}
-                          className="w-4 h-4 accent-red-600 cursor-pointer"
+                          className="w-4 h-4 accent-red-600 cursor-pointer align-middle"
                         />
                       ) : (
                         <span className="inline-flex items-center gap-1">
@@ -1311,6 +1329,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                         </span>
                       )}
                       <span
+                        data-col-resize="true"
                         onPointerDown={(e) => onResizeStart(e, col)}
                         onDragStart={(e) => {
                           // Never start a column reorder from the resize grip.
@@ -1339,7 +1358,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       {colOrder.map((col) => (
                         <td
                           key={col}
-                          className={`px-4 py-3 min-w-0 ${col === 'actions' ? 'text-right whitespace-nowrap' : ''} ${col === 'treatment' ? 'whitespace-nowrap' : ''}`}
+                          data-req-col={col}
+                          onClick={
+                            col === 'select'
+                              ? (e) => {
+                                  e.stopPropagation();
+                                  if ((e.target as HTMLElement | null)?.closest('input[type="checkbox"]')) return;
+                                  toggleSelect(req.id);
+                                }
+                              : undefined
+                          }
+                          className={`px-4 py-3 min-w-0 ${col === 'select' ? 'cursor-pointer select-none' : ''} ${col === 'actions' ? 'text-right whitespace-nowrap' : ''} ${col === 'treatment' ? 'whitespace-nowrap' : ''}`}
                         >
                           {renderCell(col, req, rowIdx)}
                         </td>
@@ -1370,16 +1399,28 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   className={`p-4 space-y-2.5 ${treatmentRowClass(req)} ${isSelected ? 'bg-red-500/10' : ''}`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    {isEligible(req) && (
+                    <div
+                      data-mobile-select-cell="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if ((e.target as HTMLElement | null)?.closest('input[type="checkbox"]')) return;
+                        toggleSelect(req.id);
+                      }}
+                      className="-ml-3 -my-2 min-w-[44px] min-h-[44px] px-3 py-2 flex items-center justify-center shrink-0 cursor-pointer touch-manipulation select-none rounded-lg"
+                    >
                       <input
                         type="checkbox"
                         checked={selectedIds.has(req.id)}
-                        onChange={() => toggleSelect(req.id)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          toggleSelect(req.id);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
                         aria-label={t.bulk.selectRequest.replace('{name}', req.studentName)}
-                        className="w-5 h-5 mt-0.5 accent-red-600 cursor-pointer shrink-0"
+                        className="w-4 h-4 accent-red-600 cursor-pointer shrink-0"
                       />
-                    )}
-                    <div className="min-w-0">
+                    </div>
+                    <div className="min-w-0 flex-1">
                       <p className="font-bold text-white text-sm truncate">{req.studentName}</p>
                       <p className="text-[11px] text-neutral-400 font-mono">
                         <span>#{displaySourceNumber(req)}</span>
@@ -1851,7 +1892,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 the bottom of the modal while the content above scrolls. It is
                 a flex sibling (never an overlay), so it cannot cover the last
                 fields, and it respects the mobile safe area. */}
-            {(isEligible(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED') && (
+            {(canTreatRequest(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED') && (
               <div className="odak-modal-footer">
                 <button
                   onClick={() => setTreatWorkflow(selectedRequest)}
@@ -1878,7 +1919,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       )}
       {bulkOpen && (
         <BulkTreatmentModal
-          requests={eligibleRequests.filter((r) => selectedIds.has(r.id))}
+          requests={selectableRequests.filter((r) => selectedIds.has(r.id))}
           onClose={() => setBulkOpen(false)}
           onComplete={(updated) => {
             if (onBulkUpdate) onBulkUpdate(updated);

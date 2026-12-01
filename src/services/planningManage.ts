@@ -670,11 +670,12 @@ export function levelsCompatible(a: string, b: string): boolean {
   const y = norm(b);
   if (!x || !y) return false;
   const parseCefr = (v: string) => {
-    const m = /^([abc][12])(?:\.(\d+))?(?:[^0-9.]|$)/.exec(v);
+    const prepped = (v || '').trim().toLowerCase().replace(/([abc])\s+([12])/gi, '$1$2');
+    const m = /(?:^|[^a-z])([abc][12])(?:\.(\d+))?(?:[^0-9.]|$)/.exec(prepped);
     return m ? { base: m[1], sub: m[2] || '' } : null;
   };
-  const cx = parseCefr(x);
-  const cy = parseCefr(y);
+  const cx = parseCefr(a);
+  const cy = parseCefr(b);
   if (cx && cy) {
     if (cx.base !== cy.base) return false;
     if (cx.sub && cy.sub) return cx.sub === cy.sub;

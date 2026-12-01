@@ -38,8 +38,8 @@ export function getGeminiModel(): string {
 
 export function getGeminiTimeoutMs(): number {
   const raw = parseInt(process.env.GEMINI_TIMEOUT_MS || '', 10);
-  if (Number.isFinite(raw) && raw >= 5000 && raw <= 120000) return raw;
-  return 25000;
+  if (Number.isFinite(raw) && raw >= 5000 && raw <= 600000) return raw;
+  return 0;
 }
 
 export function getGeminiConfigState(): {
@@ -275,12 +275,15 @@ async function defaultGenerate(args: {
           responseSchema: args.responseSchema as any,
         },
       });
-      const result = await Promise.race([
-        task,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), args.timeoutMs);
-        }),
-      ]);
+      const result =
+        args.timeoutMs > 0
+          ? await Promise.race([
+              task,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), args.timeoutMs);
+              }),
+            ])
+          : await task;
       const text = (result as any)?.text;
       return typeof text === 'string'
         ? text
@@ -1021,10 +1024,12 @@ export async function runORMAgentTurn(params: {
   const toolSteps: AgentToolStepLog[] = [];
   const MAX_ROUNDS = 8;
   let finalText = '';
+  const sessionCode = params.toolContext.activeSessionCode?.trim() || undefined;
+  const sc = sessionCode ? ` ${sessionCode}` : '';
 
   params.onEvent?.({
     type: 'progress',
-    label: lang === 'en' ? 'Analyzing request…' : 'Analyse de la demande…',
+    label: lang === 'en' ? `Analyzing${sc} request…` : `Analyse de la demande${sc}…`,
   });
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -1034,7 +1039,7 @@ export async function runORMAgentTurn(params: {
     if (round > 0) {
       params.onEvent?.({
         type: 'progress',
-        label: lang === 'en' ? 'Ranking slots & preparing response…' : 'Classement des créneaux & synthèse…',
+        label: lang === 'en' ? `Ranking${sc} slots & preparing response…` : `Classement des créneaux${sc} & synthèse…`,
       });
     }
 
@@ -1092,7 +1097,7 @@ export async function runORMAgentTurn(params: {
       params.onEvent?.({ type: 'step', step: runningStep });
       params.onEvent?.({
         type: 'progress',
-        label: progressLabelForTool(toolName, lang),
+        label: progressLabelForTool(toolName, lang, sessionCode),
       });
 
       let execResult: ToolExecutionResult;
@@ -1191,11 +1196,13 @@ export async function transcribeVoiceAudio(
   }
 
   const prompt =
-    'Transcribe this audio recording from a school coordinator cleanly and accurately. ' +
-    'Preserve the exact spoken language (French, English, Arabic, or code-switched terms like A1G, Leçon 5, Décembre). ' +
-    'Return ONLY the clean transcript text without quotes, timestamps, or commentary.';
+    'Transcribe this audio recording STRICTLY WORD-FOR-WORD (verbatim literal transcription). ' +
+    'Preserve the exact spoken words, language(s), and code-switching exactly as spoken across French, English, Arabic/Darija, and mixed-language speech ' +
+    '(including group codes, dates, numbers, and mixed terms like "B1D", "3 décembre", "rattrapage", Darija/Arabic words in Arabic or Latin script as pronounced). ' +
+    'DO NOT auto-correct grammar, DO NOT translate, DO NOT normalize mixed phrasing, DO NOT paraphrase, DO NOT summarize, and DO NOT add quotes, timestamps, labels, or commentary. ' +
+    'Return ONLY the exact verbatim spoken transcript text.';
 
-  const timeoutMs = opts?.timeoutMs || getGeminiTimeoutMs();
+  const timeoutMs = typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : getGeminiTimeoutMs();
 
   if (opts?.generate) {
     const out = await opts.generate({
@@ -1228,12 +1235,15 @@ export async function transcribeVoiceAudio(
         },
       ],
     });
-    const result = await Promise.race([
-      task,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), timeoutMs);
-      }),
-    ]);
+    const result =
+      timeoutMs > 0
+        ? await Promise.race([
+            task,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), timeoutMs);
+            }),
+          ])
+        : await task;
     const text =
       typeof (result as any)?.text === 'string'
         ? (result as any).text

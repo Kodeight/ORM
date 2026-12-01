@@ -100,6 +100,7 @@ export interface AgentArtifacts {
 export interface AgentToolContext {
   user: AuthenticatedUser;
   activeSessionId?: string;
+  activeSessionCode?: string;
   language: 'fr' | 'en';
   referenceDate?: Date;
   /** Mutable bag populated with structured artifacts for the UI response. */
@@ -325,11 +326,18 @@ export const ORM_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'analyze_makeup_requests',
     description:
-      'Run the full intelligent makeup-matching engine for one request ID, multiple request IDs, or pending untreated requests in the session. Parses student messages (`missedDateRaw` + `reason`) for dates, hard constraints, and preferences, checks all Planning and MakeUpSlot candidates, enforces original-group same-date conflict & teacher conflict rules, and returns structured proposals with rejection reasons.',
+      'Run the full intelligent makeup-matching engine strictly scoped by session, optional level, group, dates, or request IDs. Parses student messages (`missedDateRaw` + `reason`) for dates, hard constraints, and preferences, checks Planning and MakeUpSlot candidates, enforces original-group same-date conflict & teacher conflict rules, and returns compact proposals with rejection reasons.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         sessionId: { type: Type.STRING },
+        level: { type: Type.STRING, description: 'Optional level filter (e.g. A1, A2, B1, B1D, B2) applied before evaluation.' },
+        group: { type: Type.STRING, description: 'Optional student group filter applied before evaluation.' },
+        dates: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Optional missed dates (YYYY-MM-DD or French dates) to narrow requests before evaluation.',
+        },
         requestIds: {
           type: Type.ARRAY,
           items: { type: Type.STRING },
@@ -453,6 +461,29 @@ function inferSessionDateOptions(
   return { allowBareDay: true, referenceDate };
 }
 
+function inferBatchDateOptions(
+  rawItems: string[],
+  baseOpts: ReturnType<typeof inferSessionDateOptions>
+) {
+  const joined = rawItems.join(' ');
+  const explicit = extractMentionedDates(joined, {
+    ...baseOpts,
+    allowBareDay: false,
+  });
+  if (explicit.length > 0) {
+    const months = new Set(explicit.map((d) => d.slice(0, 7)));
+    if (months.size === 1) {
+      const ym = explicit[0].slice(0, 7);
+      return {
+        ...baseOpts,
+        defaultYear: parseInt(ym.slice(0, 4), 10),
+        defaultMonth: parseInt(ym.slice(5, 7), 10),
+      };
+    }
+  }
+  return baseOpts;
+}
+
 export async function executeAgentTool(
   toolName: string,
   rawArgs: Record<string, unknown>,
@@ -524,8 +555,10 @@ export async function executeAgentTool(
             intel,
             byLevel,
             planningLessons: scopedLessons.length,
-            planningGroups: distinctGroups(scopedLessons),
-            planningTeachers: distinctTeachers(scopedLessons),
+            planningGroupCount: distinctGroups(scopedLessons).length,
+            planningGroups: distinctGroups(scopedLessons).slice(0, 40),
+            planningTeacherCount: distinctTeachers(scopedLessons).length,
+            planningTeachers: distinctTeachers(scopedLessons).slice(0, 40),
             makeupSlots: scopedSlots.length,
           },
         },
@@ -568,10 +601,11 @@ export async function executeAgentTool(
       });
 
       if (Array.isArray(rawArgs.dates) && rawArgs.dates.length > 0) {
+        const rawDates = rawArgs.dates.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()));
+        const batchDateOpts = inferBatchDateOptions(rawDates, defaultDateOpts);
         const wantedDates = new Set<string>();
-        for (const item of rawArgs.dates) {
-          if (typeof item !== 'string') continue;
-          for (const d of extractMentionedDates(item, defaultDateOpts)) {
+        for (const item of rawDates) {
+          for (const d of extractMentionedDates(item, batchDateOpts)) {
             wantedDates.add(d);
           }
         }
@@ -682,12 +716,14 @@ export async function executeAgentTool(
         }
       }
 
-      // Resolve date defaults using dominant session calendar month (handles DEC26 when today is Nov 30)
-      const dateOpts = inferSessionDateOptions(scopedTimetable, session, ctx.referenceDate);
-
+      // Resolve date defaults using dominant session calendar month, overridden by any explicit month in the batch
       const rawMissedDates = Array.isArray(rawArgs.missedDates)
         ? rawArgs.missedDates.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
         : [];
+      const dateOpts = inferBatchDateOptions(
+        rawMissedDates,
+        inferSessionDateOptions(scopedTimetable, session, ctx.referenceDate)
+      );
       const parsedMissedDates: string[] = [];
       for (const rawD of rawMissedDates) {
         for (const iso of extractMentionedDates(rawD, dateOpts)) {
@@ -1082,13 +1118,26 @@ export async function executeAgentTool(
     }
 
     case 'analyze_makeup_requests': {
-      const { sessionId } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      const { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
       const requestIds = Array.isArray(rawArgs.requestIds)
         ? rawArgs.requestIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
         : undefined;
+      const scopedTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
+      const rawDates = Array.isArray(rawArgs.dates)
+        ? rawArgs.dates.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+        : [];
+      const batchDateOpts = inferBatchDateOptions(
+        rawDates,
+        inferSessionDateOptions(scopedTimetable, session, ctx.referenceDate)
+      );
+      const parsedDates = rawDates.flatMap((item) => extractMentionedDates(item, batchDateOpts));
+
       const report = analyzeMakeupRequestsBatch(data, {
         sessionId: sessionId || undefined,
         requestIds,
+        level: typeof rawArgs.level === 'string' && rawArgs.level.trim() ? rawArgs.level.trim() : undefined,
+        group: typeof rawArgs.group === 'string' && rawArgs.group.trim() ? rawArgs.group.trim() : undefined,
+        dates: parsedDates.length > 0 ? parsedDates : undefined,
         onlyUntreated: rawArgs.onlyUntreated !== false,
         limit: typeof rawArgs.limit === 'number' ? rawArgs.limit : 15,
         referenceDate: ctx.referenceDate,
@@ -1096,10 +1145,45 @@ export async function executeAgentTool(
       });
       ctx.artifacts.proposals = report.proposals;
       ctx.artifacts.bulkSummary = report.counts;
+
+      // Return compact minimal fields to Gemini while preserving full details in ctx.artifacts.proposals
+      const compactProposals = report.proposals.map((p) => ({
+        requestId: p.requestId,
+        studentName: p.studentName,
+        level: p.level,
+        originalGroup: p.originalGroup,
+        resolvedGroup: p.resolvedGroup,
+        missedLesson: p.missedLesson,
+        originalMissedDate: p.originalMissedDate,
+        status: p.status,
+        bestCandidate: p.bestCandidate
+          ? {
+              sourceType: p.bestCandidate.sourceType,
+              lessonId: p.bestCandidate.lessonId,
+              slotId: p.bestCandidate.slotId,
+              date: p.bestCandidate.date,
+              dayName: p.bestCandidate.dayName,
+              startTime: p.bestCandidate.startTime,
+              endTime: p.bestCandidate.endTime,
+              groupName: p.bestCandidate.groupName,
+              teacherName: p.bestCandidate.teacherName,
+              lessonTitle: p.bestCandidate.lessonTitle,
+              capacityLabel: p.bestCandidate.capacityLabel,
+            }
+          : null,
+        alternativesCount: p.alternatives.length,
+        rejectedSummary: p.rejectedSummary.slice(0, 2),
+        reason: p.reason,
+      }));
       return {
         ok: true,
         summary: `Analyse de ${report.counts.total} demande(s) : ${report.counts.suitable} adaptée(s), ${report.counts.needsReview} à vérifier, ${report.counts.noSuitable} sans séance, ${report.counts.unclear} message ambigu.`,
-        data: report,
+        data: {
+          sessionId: report.sessionId,
+          sessionCode: report.sessionCode,
+          counts: report.counts,
+          proposals: compactProposals,
+        },
       };
     }
 

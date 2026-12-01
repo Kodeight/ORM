@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   Calendar,
@@ -69,29 +71,136 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function formatMessageText(text: string): React.ReactNode {
-  const lines = text.split('\n');
-  return lines.map((line, i) => {
-    const trimmed = line.trim();
-    if (!trimmed) return <div key={i} className="h-1.5" />;
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
-    const rendered = parts.map((part, idx) => {
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return (
-          <strong key={idx} className="font-semibold text-white">
-            {part.slice(2, -2)}
-          </strong>
-        );
-      }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
-    });
-    return (
-      <p key={i} className="leading-relaxed break-words">
-        {rendered}
-      </p>
-    );
-  });
+function sanitizeSafeHref(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (/^(https?:|mailto:)/i.test(trimmed)) return trimmed;
+  return null;
 }
+
+const AssistantMarkdown: React.FC<{ text: string }> = ({ text }) => {
+  return (
+    <div className="odak-agent-markdown text-[12.5px] leading-relaxed text-neutral-200 break-words">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={(url) => sanitizeSafeHref(url) || ''}
+        components={{
+          h1: ({ children }) => (
+            <h1 className="text-sm font-bold text-white mt-3 first:mt-0 mb-1.5 tracking-tight">
+              {children}
+            </h1>
+          ),
+          h2: ({ children }) => (
+            <h2 className="text-[13px] font-semibold text-white mt-3 first:mt-0 mb-1.5">
+              {children}
+            </h2>
+          ),
+          h3: ({ children }) => (
+            <h3 className="text-xs font-semibold text-neutral-100 mt-2.5 first:mt-0 mb-1">
+              {children}
+            </h3>
+          ),
+          h4: ({ children }) => (
+            <h4 className="text-xs font-semibold text-neutral-200 mt-2 first:mt-0 mb-1">
+              {children}
+            </h4>
+          ),
+          p: ({ children }) => (
+            <p className="leading-relaxed break-words my-1.5 first:mt-0 last:mb-0">
+              {children}
+            </p>
+          ),
+          ul: ({ children }) => (
+            <ul className="list-disc pl-4 space-y-1 my-1.5 marker:text-red-400">
+              {children}
+            </ul>
+          ),
+          ol: ({ children }) => (
+            <ol className="list-decimal pl-4 space-y-1 my-1.5 marker:text-neutral-400 marker:font-medium">
+              {children}
+            </ol>
+          ),
+          li: ({ children }) => (
+            <li className="leading-relaxed pl-0.5 [&>p]:my-0.5">
+              {children}
+            </li>
+          ),
+          strong: ({ children }) => (
+            <strong className="font-semibold text-white">{children}</strong>
+          ),
+          em: ({ children }) => (
+            <em className="italic text-neutral-100">{children}</em>
+          ),
+          blockquote: ({ children }) => (
+            <blockquote className="border-l-2 border-red-500/50 pl-3 py-0.5 my-2 text-neutral-300 italic bg-white/[0.02] rounded-r-md">
+              {children}
+            </blockquote>
+          ),
+          hr: () => <hr className="my-3 border-white/10" />,
+          pre: ({ children }) => (
+            <pre className="my-2 overflow-x-auto rounded-xl border border-white/10 bg-black/45 p-2.5 text-[11px] font-mono text-neutral-200 leading-relaxed">
+              {children}
+            </pre>
+          ),
+          code: ({ className, children }) => (
+            <code
+              className={
+                className
+                  ? `${className} font-mono`
+                  : 'px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[11px] font-mono text-red-200 odak-agent-inline-code'
+              }
+            >
+              {children}
+            </code>
+          ),
+          table: ({ children }) => (
+            <div className="my-2 w-full overflow-x-auto rounded-xl border border-white/10 bg-black/25 odak-agent-md-table-wrap">
+              <table className="w-full text-left border-collapse text-[11.5px]">
+                {children}
+              </table>
+            </div>
+          ),
+          thead: ({ children }) => (
+            <thead className="bg-white/[0.06] border-b border-white/10 text-neutral-100">
+              {children}
+            </thead>
+          ),
+          th: ({ children }) => (
+            <th className="px-2.5 py-1.5 font-semibold whitespace-nowrap">
+              {children}
+            </th>
+          ),
+          td: ({ children }) => (
+            <td className="px-2.5 py-1.5 border-t border-white/[0.07] text-neutral-200 align-top">
+              {children}
+            </td>
+          ),
+          tr: ({ children }) => (
+            <tr className="hover:bg-white/[0.03] transition-colors">
+              {children}
+            </tr>
+          ),
+          a: ({ href, children }) => {
+            const safeHref = sanitizeSafeHref(href);
+            if (!safeHref) return <span>{children}</span>;
+            return (
+              <a
+                href={safeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-red-300 underline decoration-red-400/50 underline-offset-2 hover:text-red-200"
+              >
+                {children}
+              </a>
+            );
+          },
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+};
 
 export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   isOpen,
@@ -137,6 +246,14 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       }, 60);
     }
   }, [isOpen, messages.length, liveSteps.length, progressLabel]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !el.style) return;
+    el.style.height = 'auto';
+    const next = Math.min(Math.max(el.scrollHeight || 44, 44), 140);
+    el.style.height = `${next}px`;
+  }, [input, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1047,7 +1164,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                         isPressing ? 'scale-[0.97] ring-2 ring-white/45' : ''
                       } ${editingMsgId === msg.id ? 'ring-1 ring-amber-400/70' : ''}`}
                     >
-                      <div className="space-y-1">{formatMessageText(msg.text)}</div>
+                      <p className="leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>
                     </div>
                   </div>
 
@@ -1144,7 +1261,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                     </div>
                   )}
 
-                  <div className="space-y-1">{formatMessageText(msg.text)}</div>
+                  <AssistantMarkdown text={msg.text} />
                   {renderArtifacts(msg.id, msg.artifacts)}
                 </div>
 
@@ -1268,7 +1385,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           </div>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-end gap-2">
           <button
             type="button"
             onClick={() => void handleToggleVoice()}
@@ -1290,19 +1407,19 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             )}
           </button>
 
-          <input
-            ref={textareaRef as any}
-            type="text"
+          <textarea
+            ref={textareaRef}
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void sendMessage();
               }
             }}
             placeholder={t.agent.inputPlaceholder}
-            className="flex-1 h-11 truncate rounded-xl border border-white/10 bg-black/40 px-3 text-xs text-white placeholder:text-neutral-500 placeholder:truncate focus:outline-none focus:ring-1 focus:ring-red-500"
+            className="flex-1 min-h-[44px] max-h-[140px] resize-none overflow-y-auto rounded-xl border border-white/10 bg-black/40 px-3 py-2.5 text-xs leading-relaxed text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-red-500"
           />
 
           {isSending ? (

@@ -511,9 +511,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ODAK Rattrapage Server running on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout = 0;
 }
 
 startServer().catch((err) => {

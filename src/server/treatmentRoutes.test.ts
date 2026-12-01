@@ -943,5 +943,39 @@ export function runTreatmentTests(): TreatmentTestSummary {
     );
   }
 
+  check(
+    'baseLevel handles B1D, A2D, Niveau A2, and DEC26 suffixes without misparsing DEC26',
+    baseLevel('B1D') === 'b1' &&
+      baseLevel('A2D') === 'a2' &&
+      baseLevel('Niveau A2') === 'a2' &&
+      baseLevel('Allemand B1.1 (DEC26)') === 'b1' &&
+      baseLevel('DEC26') === 'dec26'
+  );
+
+  const a2PrefixedSnap: AppDataPayload = {
+    ...decSnap,
+    requests: [
+      baseRequest({
+        id: 'REQ-DEC-A2D',
+        schoolSessionId: 'sess-dec26',
+        level: 'Niveau A2D',
+        regularGroupId: 'A2D decembre',
+        submittedGroup: 'A2D decembre',
+        missedDate: 'le 3',
+        missedDateRaw: 'le 3',
+        missedLessonTitle: 'Lektion 3',
+        missedLessonNumber: 3,
+      }),
+    ],
+  };
+  const a2PrefixedOut = computeRecommendationForRequest(a2PrefixedSnap, 'REQ-DEC-A2D', { referenceDate: nov30Ref });
+  const a2Explain = (a2PrefixedOut.ok ? a2PrefixedOut.payload.noSessionExplanation || [] : []).join(' | ');
+  check(
+    'Prefixed DEC26 A2D level excludes all B1/A1/B2 lessons without Conflit xN spam',
+    a2PrefixedOut.ok === true &&
+      !/Conflit/i.test(a2Explain) &&
+      !/Niveau incompatible/i.test(a2Explain)
+  );
+
   return { passed, failed, logs };
 }

@@ -25,10 +25,10 @@ function makeClientError(
 async function postTreatment<T>(
   path: string,
   body: unknown,
-  timeoutMs = 25000
+  timeoutMs = 0
 ): Promise<T> {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let res: Response;
   try {
     res = await fetch(`/api/treatment${path}`, {
@@ -209,7 +209,7 @@ export interface BulkRecommendResponse {
 
 export class TreatmentClient {
   static recommend(requestId: string): Promise<RecommendResponse> {
-    return withReadRetry(() => postTreatment<RecommendResponse>('/recommend', { requestId }, 25000));
+    return withReadRetry(() => postTreatment<RecommendResponse>('/recommend', { requestId }));
   }
 
   /**
@@ -226,7 +226,7 @@ export class TreatmentClient {
       const chunk = unique.slice(i, i + CHUNK);
       try {
         const res = await withReadRetry(() =>
-          postTreatment<BulkRecommendResponse>('/recommend-bulk', { requestIds: chunk }, 45000)
+          postTreatment<BulkRecommendResponse>('/recommend-bulk', { requestIds: chunk })
         );
         if (Array.isArray(res.items)) {
           results.push(...res.items);
@@ -268,11 +268,11 @@ export class TreatmentClient {
     scheduledDate?: string,
     lessonId?: string
   ): Promise<ConfirmResponse> {
-    return postTreatment<ConfirmResponse>('/confirm', { requestId, decision, slotId, scheduledDate, lessonId }, 30000);
+    return postTreatment<ConfirmResponse>('/confirm', { requestId, decision, slotId, scheduledDate, lessonId });
   }
 
   static bulk(items: BulkItem[]): Promise<BulkResponse> {
-    return postTreatment<BulkResponse>('/bulk', { items }, 45000);
+    return postTreatment<BulkResponse>('/bulk', { items });
   }
 
   static setStatus(
@@ -280,7 +280,7 @@ export class TreatmentClient {
     status: 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED',
     date?: string
   ): Promise<{ success: boolean; duplicate: boolean; request: MakeUpRequest; slots: MakeUpSlot[] }> {
-    return postTreatment('/status', { requestId, status, date }, 30000);
+    return postTreatment('/status', { requestId, status, date });
   }
 
   /**
@@ -292,6 +292,6 @@ export class TreatmentClient {
     status: 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED',
     date?: string
   ): Promise<BulkStatusResponse> {
-    return postTreatment<BulkStatusResponse>('/bulk-status', { requestIds, status, date }, 45000);
+    return postTreatment<BulkStatusResponse>('/bulk-status', { requestIds, status, date });
   }
 }

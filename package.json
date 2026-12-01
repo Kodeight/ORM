@@ -27,7 +27,9 @@
     "quick-liquid": "^0.1.2",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "react-markdown": "^10.1.0",
     "recharts": "^3.10.1",
+    "remark-gfm": "^4.0.1",
     "vite": "^8.3.0"
   },
   "devDependencies": {

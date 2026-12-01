@@ -22,6 +22,7 @@ import {
   distinctGroups,
   distinctTeachers,
   levelsCompatible,
+  normalizeGroupName,
   resolveGroupAgainstPlanning,
   stripSessionLabel,
 } from '../services/planningManage.ts';
@@ -446,9 +447,29 @@ export function evaluateMakeupRequestForAgent(
   const effectiveMissedDate = missedLesson.date || constraints.interpretedMissedDates[0] || ( /^\d{4}-\d{2}-\d{2}$/.test(req.missedDate || '') ? req.missedDate : '' );
   const effectiveMissedTeacher = (missedLesson.found ? missedLesson.teacherName : req.regularTeacherName) || '';
 
-  // Build candidate pool from both Planning lessons and MakeUpSlots
+  // Pre-index own-group and teacher lessons by date in O(N) over the session timetable
+  const ownByDate = new Map<string, TimetableSlot[]>();
+  const teacherByDate = new Map<string, TimetableSlot[]>();
+  for (const l of scopedTimetable) {
+    if (!l.date) continue;
+    if (ownGroupChecked && ownLower.has((l.groupName || '').toLowerCase())) {
+      const arr = ownByDate.get(l.date) || [];
+      arr.push(l);
+      ownByDate.set(l.date, arr);
+    }
+    if (l.teacherName && l.teacherName !== 'Non assigné') {
+      const arr = teacherByDate.get(l.date) || [];
+      arr.push(l);
+      teacherByDate.set(l.date, arr);
+    }
+  }
+
+  // Strictly filter candidate pool to active session + compatible student level BEFORE conflict checks
+  // so cross-level lessons (e.g., A1 vs A2, B1 vs A2) never trigger false "Conflit xN" entries.
+  const reqBase = baseLevel(req.level);
   const pool: RawPoolCandidate[] = [];
   for (const l of scopedTimetable) {
+    if (!reqBase || !levelsCompatible(l.level, req.level)) continue;
     const capVerified = typeof l.maxCapacity === 'number' && typeof l.currentCapacity === 'number';
     const capFull = capVerified ? (l.currentCapacity as number) >= (l.maxCapacity as number) : false;
     pool.push({
@@ -470,6 +491,7 @@ export function evaluateMakeupRequestForAgent(
   }
   for (const s of scopedSlots) {
     if (!s.isActive) continue;
+    if (!reqBase || !levelsCompatible(s.level, req.level)) continue;
     const capFull = s.bookedCount >= s.maxCapacity;
     pool.push({
       sourceType: 'slot',
@@ -490,6 +512,7 @@ export function evaluateMakeupRequestForAgent(
 
   const eligibleList: Array<AgentCandidateSummary & { ownConflictFree: boolean; teacherConflictFree: boolean }> = [];
   const rejectedReasonsPool: string[] = [];
+  const seenRejections = new Set<string>();
 
   for (const cand of pool) {
     const reasons: string[] = [];
@@ -503,9 +526,9 @@ export function evaluateMakeupRequestForAgent(
       if (session?.endDate && cand.date > session.endDate) reasons.push('Après la fin de session');
     }
 
-    // 4b. Level compatibility
-    if (!baseLevel(req.level) || !levelsCompatible(cand.level, req.level)) {
-      reasons.push(`Niveau incompatible (${cand.level} ≠ ${req.level})`);
+    // 4b. Level compatibility (already pre-filtered; guard against unexpected direct calls)
+    if (!reqBase || !levelsCompatible(cand.level, req.level)) {
+      continue;
     }
 
     // 4c. Lesson identity match
@@ -528,15 +551,18 @@ export function evaluateMakeupRequestForAgent(
     }
 
     // 4e. Rule 2 (MANDATORY Part 4.4): Check student's original group's actual planning on candidate date.
-    // If the student's original group has ANY lesson scheduled on cand.date, reject that date!
+    // Only check for valid future/in-session candidates matching the lesson identity (if known)
+    // so unrelated wrong-lesson/past rows do not inflate conflict noise.
+    const candIdentityOk = !missedIdentity || lessonIdentity(cand.lessonNumber, cand.lessonTitle) === missedIdentity;
+    const candDateValid =
+      /^\d{4}-\d{2}-\d{2}$/.test(cand.date) &&
+      cand.date >= todayISO &&
+      (!session?.startDate || cand.date >= session.startDate) &&
+      (!session?.endDate || cand.date <= session.endDate);
+
     let ownConflict = false;
-    if (ownGroupChecked && /^\d{4}-\d{2}-\d{2}$/.test(cand.date)) {
-      const ownSameDay = scopedTimetable.filter(
-        (o) =>
-          o.id !== cand.lessonId &&
-          ownLower.has((o.groupName || '').toLowerCase()) &&
-          o.date === cand.date
-      );
+    if (ownGroupChecked && candDateValid && candIdentityOk) {
+      const ownSameDay = (ownByDate.get(cand.date) || []).filter((o) => o.id !== cand.lessonId);
       if (ownSameDay.length > 0) {
         ownConflict = true;
         const firstConflict = ownSameDay[0];
@@ -548,11 +574,11 @@ export function evaluateMakeupRequestForAgent(
 
     // 4f. Rule 3 (MANDATORY Part 4.4): Candidate teacher availability against planning
     let teacherConflict = false;
-    if (cand.teacherName && cand.teacherName !== 'Non assigné' && /^\d{4}-\d{2}-\d{2}$/.test(cand.date)) {
-      const conflictingLesson = scopedTimetable.find(
+    if (cand.teacherName && cand.teacherName !== 'Non assigné' && candDateValid && candIdentityOk) {
+      const dayLessons = teacherByDate.get(cand.date) || [];
+      const conflictingLesson = dayLessons.find(
         (o) =>
           o.id !== cand.lessonId &&
-          o.date === cand.date &&
           teachersMatch(o.teacherName, cand.teacherName) &&
           rangesOverlap(cand.startTime, cand.endTime, o.startTime, o.endTime)
       );
@@ -602,14 +628,19 @@ export function evaluateMakeupRequestForAgent(
     }
 
     if (reasons.length > 0) {
-      // Keep informative rejections (prioritize own-group conflict, teacher conflict, hard constraints, matching lesson)
+      // Keep informative, deduplicated rejections (prioritize own-group conflict, teacher conflict, capacity, hard constraints, matching lesson)
       const isInteresting =
         ownConflict ||
         teacherConflict ||
+        cand.capacityFull ||
         !missedIdentity ||
         lessonIdentity(cand.lessonNumber, cand.lessonTitle) === missedIdentity;
       if (isInteresting) {
-        rejectedReasonsPool.push(`${cand.date} (${cand.groupName}): ${reasons[0]}`);
+        const entry = `${cand.date} (${cand.groupName}): ${reasons[0]}`;
+        if (!seenRejections.has(entry)) {
+          seenRejections.add(entry);
+          rejectedReasonsPool.push(entry);
+        }
       }
       continue;
     }
@@ -854,6 +885,9 @@ export function analyzeMakeupRequestsBatch(
   opts: {
     sessionId?: string;
     requestIds?: string[];
+    level?: string;
+    group?: string;
+    dates?: string[];
     onlyUntreated?: boolean;
     limit?: number;
     referenceDate?: Date;
@@ -868,7 +902,7 @@ export function analyzeMakeupRequestsBatch(
   let pool = data.requests.filter((r) => !sessionId || r.schoolSessionId === sessionId);
   if (Array.isArray(opts.requestIds) && opts.requestIds.length > 0) {
     const idSet = new Set(opts.requestIds);
-    pool = data.requests.filter((r) => idSet.has(r.id));
+    pool = pool.filter((r) => idSet.has(r.id));
   } else if (opts.onlyUntreated !== false) {
     pool = pool.filter(
       (r) =>
@@ -877,6 +911,50 @@ export function analyzeMakeupRequestsBatch(
         r.status === 'NEEDS_REVIEW' ||
         r.status === 'AWAITING_STUDENT'
     );
+  }
+
+  // Filter at query/service level by target level, group, and date window before evaluating
+  if (opts.level && opts.level.trim()) {
+    const lvl = opts.level.trim();
+    pool = pool.filter((r) => levelsCompatible(r.level, lvl) || baseLevel(r.level) === baseLevel(lvl));
+  }
+  if (opts.group && opts.group.trim()) {
+    const gq = opts.group.trim().toLowerCase();
+    const gCore = stripSessionLabel(normalizeGroupName(opts.group)).toLowerCase();
+    pool = pool.filter((r) => {
+      const candidates = [
+        r.groupCorrection?.resolvedGroup || '',
+        r.submittedGroup || '',
+        r.regularGroupId || '',
+      ];
+      return candidates.some((c) => {
+        const cl = c.toLowerCase();
+        const cc = stripSessionLabel(normalizeGroupName(c)).toLowerCase();
+        return (cl && cl.includes(gq)) || (Boolean(gCore) && cc === gCore);
+      });
+    });
+  }
+  if (Array.isArray(opts.dates) && opts.dates.length > 0) {
+    const targetDates = new Set(opts.dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)));
+    if (targetDates.size > 0) {
+      pool = pool.filter((r) => {
+        const reqDates = new Set<string>();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(r.missedDate || '')) reqDates.add(r.missedDate);
+        for (const md of r.missedDates || []) {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(md)) reqDates.add(md);
+        }
+        for (const parsed of extractMentionedDates([r.missedDateRaw || '', r.missedDate || ''].join(' '), {
+          allowBareDay: true,
+          referenceDate: opts.referenceDate,
+        })) {
+          reqDates.add(parsed);
+        }
+        for (const d of reqDates) {
+          if (targetDates.has(d)) return true;
+        }
+        return false;
+      });
+    }
   }
 
   const bounded = pool.slice(0, limit);
