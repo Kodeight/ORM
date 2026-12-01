@@ -1056,6 +1056,43 @@ html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
     rgba(8, 8, 10, 0) 100%
   );
 }
+.odak-mobile-capsule {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 24, 29, 0.94) 0%,
+    rgba(11, 11, 13, 0.97) 100%
+  );
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 14px 32px -10px rgba(0, 0, 0, 0.85),
+    0 4px 12px -2px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .odak-mobile-capsule {
+    background: #0b0b0d;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.odak-mobile-curve-mask {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 7%,
+    #000 93%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 7%,
+    #000 93%,
+    transparent 100%
+  );
+}
 html[data-theme="light"] .odak-mobile-nav-gradient {
   background: linear-gradient(
     to top,
@@ -1065,9 +1102,15 @@ html[data-theme="light"] .odak-mobile-nav-gradient {
   );
 }
 html[data-theme="light"] .odak-mobile-capsule {
+  background: rgba(255, 255, 255, 0.94);
   background-color: #ffffff;
   border-color: var(--border-hairline);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-popover), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --orm-nav-arch-wash-top: rgba(220, 38, 38, 0.12);
+  --orm-nav-arch-wash-mid: rgba(220, 38, 38, 0.04);
+  --orm-nav-line-edge: rgba(220, 38, 38, 0.28);
+  --orm-nav-line-crown: rgba(220, 38, 38, 0.85);
+  --orm-nav-line-peak: rgba(220, 38, 38, 0.96);
 }
 
 html[data-theme="light"] .odak-agent-panel {
