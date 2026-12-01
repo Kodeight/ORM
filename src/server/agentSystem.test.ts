@@ -26,6 +26,7 @@ import {
   getGeminiTimeoutMs,
   runORMAgentTurn,
   transcribeVoiceAudio,
+  validateAgentAttachments,
   GeminiError,
 } from './geminiService.ts';
 import { DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
@@ -1654,6 +1655,158 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         chatSrc.includes('LIVE_INPUT_SAMPLE_RATE') &&
         chatSrc.includes('downsampleFloat32To16kPcm16') &&
         !/Sparkles|gemini-|GEMINI_API_KEY|pink/i.test(chatSrc + mobileNavSrc)
+    );
+  }
+
+  // =========================================================================
+  // PART G: Redesigned Chatbot UI, Multimodal Attachments, Dictation & Archive
+  // =========================================================================
+  {
+    const { spliceDictationAtCursor } = await import('../components/ai/ORMAgentChat.tsx');
+    const {
+      deriveConversationTitle,
+      stripEphemeralAttachmentsForStorage,
+    } = await import('../components/ai/chatArchive.ts');
+
+    // 1. Magic-byte / MIME / size validation for attachments
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const pdfBytes = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj', 'utf-8');
+    const csvBytes = Buffer.from('student,level,date\nAmine,B1.1,2026-12-03', 'utf-8');
+    const validBatch = validateAgentAttachments([
+      { name: 'schedule.png', mimeType: 'image/png', data: pngBytes.toString('base64') },
+      { name: 'planning.pdf', mimeType: 'application/pdf', data: pdfBytes.toString('base64') },
+      { name: 'students.csv', mimeType: 'text/csv', data: csvBytes.toString('base64') },
+    ]);
+    const textPart = validBatch[2];
+    check(
+      'validateAgentAttachments accepts valid PNG, PDF, and UTF-8 CSV payloads',
+      validBatch.length === 3 &&
+        validBatch[0]?.kind === 'inline' &&
+        validBatch[1]?.kind === 'inline' &&
+        textPart?.kind === 'text' &&
+        Boolean(textPart.textContent?.includes('Amine,B1.1'))
+    );
+
+    let spoofCaught = false;
+    try {
+      validateAgentAttachments([
+        {
+          name: 'fake.png',
+          mimeType: 'image/png',
+          data: Buffer.from('<html>not a png</html>', 'utf-8').toString('base64'),
+        },
+      ]);
+    } catch (err) {
+      spoofCaught = err instanceof GeminiError && err.code === 'GEMINI_BAD_RESPONSE';
+    }
+    let badMimeCaught = false;
+    try {
+      validateAgentAttachments([
+        {
+          name: 'payload.exe',
+          mimeType: 'application/x-msdownload',
+          data: Buffer.from('MZ90', 'utf-8').toString('base64'),
+        },
+      ]);
+    } catch (err) {
+      badMimeCaught = err instanceof GeminiError && err.code === 'GEMINI_BAD_RESPONSE';
+    }
+    let tooManyCaught = false;
+    try {
+      validateAgentAttachments(
+        Array.from({ length: 5 }, (_, idx) => ({
+          name: `note${idx}.txt`,
+          mimeType: 'text/plain',
+          data: Buffer.from('hello').toString('base64'),
+        }))
+      );
+    } catch (err) {
+      tooManyCaught = err instanceof GeminiError && err.code === 'GEMINI_BAD_RESPONSE';
+    }
+    check(
+      'validateAgentAttachments rejects spoofed magic bytes, executable MIMEs, and >4 attachments',
+      spoofCaught && badMimeCaught && tooManyCaught
+    );
+
+    // 2. Attachment-only turn passes multimodal parts into runORMAgentTurn
+    let sawCsvAttachmentPart = false;
+    const attachmentTurn = await runORMAgentTurn({
+      message: '',
+      attachments: validBatch,
+      history: [],
+      toolContext: {
+        user: ADMIN_USER,
+        activeSessionId: session.id,
+        activeSessionCode: 'DEC26',
+        language: 'fr',
+        referenceDate: REF_DATE,
+        artifacts: {},
+      },
+      todayAlgiers: '2026-12-01',
+      tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+      executeTool: (name, args, c) => executeAgentTool(name, args, c, data),
+      agentGenerate: async (args) => {
+        const lastTurn = args.contents[args.contents.length - 1];
+        const parts = (lastTurn as any)?.parts || [];
+        sawCsvAttachmentPart =
+          parts.some((p: any) => p.inlineData?.mimeType === 'image/png') &&
+          parts.some((p: any) => p.inlineData?.mimeType === 'application/pdf') &&
+          parts.some((p: any) => typeof p.text === 'string' && p.text.includes('students.csv'));
+        return { text: 'Fichiers analysés avec succès.' };
+      },
+    });
+    check(
+      'runORMAgentTurn processes attachment-only turns and forwards validated binary & text parts',
+      sawCsvAttachmentPart && attachmentTurn.text === 'Fichiers analysés avec succès.'
+    );
+
+    // 3. Cursor-anchored dictation splice never deletes or overwrites typed text
+    const s1Dict = spliceDictationAtCursor('Bonjour ', 'demain à 18h', ' pour A2.');
+    const s2Dict = spliceDictationAtCursor(s1Dict.nextValue, 'Merci', '');
+    check(
+      'spliceDictationAtCursor inserts spoken text cleanly at cursor and preserves surrounding typed text across sessions',
+      s1Dict.nextValue === 'Bonjour demain à 18h pour A2.' &&
+        s2Dict.nextValue === 'Bonjour demain à 18h pour A2. Merci'
+    );
+
+    // 4. Archive serialization strips large base64 payloads while keeping attachment labels & titles
+    const stripped = stripEphemeralAttachmentsForStorage([
+      {
+        id: 'u1',
+        role: 'user',
+        text: 'Voici la capture du planning de cette semaine',
+        createdAt: 1000,
+        attachments: [
+          {
+            id: 'att1',
+            name: 'planning.png',
+            mimeType: 'image/png',
+            sizeBytes: 1200,
+            kind: 'image',
+            base64: 'AAA',
+            dataUrl: 'data:image/png;base64,AAA',
+          },
+        ],
+      },
+    ]);
+    check(
+      'chatArchive strips ephemeral base64/dataUrl blobs and derives readable conversation titles',
+      !stripped[0].attachments?.[0].base64 &&
+        !stripped[0].attachments?.[0].dataUrl &&
+        stripped[0].attachments?.[0].name === 'planning.png' &&
+        deriveConversationTitle(stripped, 'New') === 'Voici la capture du planning de cette semaine'
+    );
+
+    // 5. All new src/components/ai/*.tsx files strictly obey zero forbidden token rules
+    const aiDir = path.resolve(process.cwd(), 'src/components/ai');
+    const aiSources = fs
+      .readdirSync(aiDir)
+      .filter((f) => f.endsWith('.tsx') || f.endsWith('.ts'))
+      .map((f) => fs.readFileSync(path.join(aiDir, f), 'utf-8'))
+      .join('\n');
+    check(
+      'All AI component files contain zero forbidden tokens (Sparkles, gemini-, GEMINI_API_KEY, pink) or type="text"',
+      !/Sparkles|gemini-|GEMINI_API_KEY|pink/i.test(aiSources) && !aiSources.includes('type="text"')
     );
   }
 

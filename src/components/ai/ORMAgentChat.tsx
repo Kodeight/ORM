@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
+  ArrowUp,
+  AudioWaveform,
   Calendar,
   Check,
   CheckCircle2,
@@ -11,24 +13,27 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileText,
   ListFilter,
   Loader2,
+  Menu,
   Mic,
   MicOff,
   Pencil,
   Phone,
   PhoneOff,
+  Plus,
   RotateCcw,
-  Send,
   ShieldCheck,
   Square,
+  SquarePen,
   Users,
-  Volume2,
   X,
   XCircle,
 } from 'lucide-react';
 import {
   AgentArtifactsView,
+  AgentAttachmentPayload,
   AgentConfirmResponse,
   AgentMakeupProposalView,
   AgentPendingConfirmation,
@@ -47,16 +52,20 @@ import {
 } from '../../services/liveVoiceAudio';
 import { SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
-
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  steps?: AgentToolStep[];
-  artifacts?: AgentArtifactsView;
-  error?: string;
-  createdAt: number;
-}
+import { AmbientField } from './AmbientField';
+import { ChatArchiveSidebar } from './ChatArchiveSidebar';
+import { VoiceCallState, VoiceModeView } from './VoiceModeView';
+import {
+  ArchivedConversation,
+  ChatAttachmentView,
+  ChatMessage,
+  createEmptyConversation,
+  deriveConversationTitle,
+  loadActiveConversationId,
+  loadArchivedConversations,
+  saveActiveConversationId,
+  saveArchivedConversations,
+} from './chatArchive';
 
 interface ConfirmationUiState {
   status: 'pending' | 'submitting' | 'confirmed' | 'cancelled' | 'error';
@@ -69,6 +78,69 @@ interface ORMAgentChatProps {
   onClose: () => void;
   activeSession?: SchoolSession;
   onMutationsCommitted: (res: AgentConfirmResponse) => void;
+}
+
+type DictationLanguage = 'fr' | 'en' | 'ar';
+
+const MAX_ATTACHMENTS = 4;
+const MAX_BINARY_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = 512 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 6 * 1024 * 1024;
+
+const BINARY_MIME_SET = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
+const TEXT_MIME_SET = new Set([
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+  'application/json',
+  'application/vnd.ms-excel',
+]);
+
+function inferMimeTypeFromFile(file: File): string {
+  const raw = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (BINARY_MIME_SET.has(raw) || raw === 'text/plain' || raw === 'text/csv' || raw === 'text/markdown' || raw === 'application/json') {
+    return raw;
+  }
+  const lowerName = (file.name || '').toLowerCase();
+  if (lowerName.endsWith('.png')) return 'image/png';
+  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
+  if (lowerName.endsWith('.webp')) return 'image/webp';
+  if (lowerName.endsWith('.pdf')) return 'application/pdf';
+  if (lowerName.endsWith('.csv') || raw === 'application/vnd.ms-excel') return 'text/csv';
+  if (lowerName.endsWith('.json')) return 'application/json';
+  if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) return 'text/markdown';
+  if (lowerName.endsWith('.txt')) return 'text/plain';
+  return raw;
+}
+
+function classifyAttachmentKind(mimeType: string): 'image' | 'pdf' | 'text' | null {
+  if (mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp') return 'image';
+  if (mimeType === 'application/pdf') return 'pdf';
+  if (TEXT_MIME_SET.has(mimeType)) return 'text';
+  return null;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readFileAsBase64DataUrl(file: File): Promise<{ base64: string; dataUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx < 0) {
+        reject(new Error('FILE_READ_FAILED'));
+        return;
+      }
+      resolve({ base64: dataUrl.slice(commaIdx + 1), dataUrl });
+    };
+    reader.onerror = () => reject(new Error('FILE_READ_FAILED'));
+    reader.readAsDataURL(file);
+  });
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -84,21 +156,32 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+/**
+ * Pure cursor-preserving text splice helper used for non-overwriting voice dictation.
+ */
+export function spliceDictationAtCursor(
+  prefix: string,
+  spokenText: string,
+  suffix: string
+): { nextValue: string; caretPos: number } {
+  const spoken = spokenText.trim();
+  if (!spoken) {
+    return { nextValue: `${prefix}${suffix}`, caretPos: prefix.length };
+  }
+  const needLeadSpace = prefix.length > 0 && !/[\s\n]$/.test(prefix);
+  const needTrailSpace = suffix.length > 0 && !/^[\s\n.,!?;:)]/.test(suffix);
+  const inserted = `${needLeadSpace ? ' ' : ''}${spoken}${needTrailSpace ? ' ' : ''}`;
+  const nextValue = `${prefix}${inserted}${suffix}`;
+  const caretPos = prefix.length + (needLeadSpace ? 1 : 0) + spoken.length;
+  return { nextValue, caretPos };
+}
+
 function sanitizeSafeHref(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (/^(https?:|mailto:)/i.test(trimmed)) return trimmed;
   return null;
 }
-
-type LiveCallState =
-  | 'idle'
-  | 'connecting'
-  | 'listening'
-  | 'thinking'
-  | 'speaking'
-  | 'muted'
-  | 'error';
 
 function formatCallDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -107,45 +190,51 @@ function formatCallDuration(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function toBcp47DictationTag(lang: DictationLanguage): string {
+  if (lang === 'en') return 'en-US';
+  if (lang === 'ar') return 'ar-SA';
+  return 'fr-FR';
+}
+
 const AssistantMarkdown: React.FC<{ text: string }> = ({ text }) => {
   return (
-    <div className="odak-agent-markdown text-[12.5px] leading-relaxed text-neutral-200 break-words">
+    <div className="odak-agent-markdown text-[13.5px] leading-relaxed text-slate-100 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         urlTransform={(url) => sanitizeSafeHref(url) || ''}
         components={{
           h1: ({ children }) => (
-            <h1 className="text-sm font-bold text-white mt-3 first:mt-0 mb-1.5 tracking-tight">
+            <h1 className="text-base font-bold text-white mt-3.5 first:mt-0 mb-1.5 tracking-tight">
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-[13px] font-semibold text-white mt-3 first:mt-0 mb-1.5">
+            <h2 className="text-[14px] font-semibold text-white mt-3 first:mt-0 mb-1.5">
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-xs font-semibold text-neutral-100 mt-2.5 first:mt-0 mb-1">
+            <h3 className="text-[13px] font-semibold text-slate-100 mt-2.5 first:mt-0 mb-1">
               {children}
             </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="text-xs font-semibold text-neutral-200 mt-2 first:mt-0 mb-1">
+            <h4 className="text-[12.5px] font-semibold text-slate-200 mt-2 first:mt-0 mb-1">
               {children}
             </h4>
           ),
           p: ({ children }) => (
-            <p className="leading-relaxed break-words my-1.5 first:mt-0 last:mb-0">
+            <p className="leading-relaxed break-words my-2 first:mt-0 last:mb-0">
               {children}
             </p>
           ),
           ul: ({ children }) => (
-            <ul className="list-disc pl-4 space-y-1 my-1.5 marker:text-red-400">
+            <ul className="list-disc pl-4 space-y-1 my-2 marker:text-red-400">
               {children}
             </ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-4 space-y-1 my-1.5 marker:text-neutral-400 marker:font-medium">
+            <ol className="list-decimal pl-4 space-y-1 my-2 marker:text-slate-400 marker:font-medium">
               {children}
             </ol>
           ),
@@ -158,16 +247,16 @@ const AssistantMarkdown: React.FC<{ text: string }> = ({ text }) => {
             <strong className="font-semibold text-white">{children}</strong>
           ),
           em: ({ children }) => (
-            <em className="italic text-neutral-100">{children}</em>
+            <em className="italic text-slate-100">{children}</em>
           ),
           blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-red-500/50 pl-3 py-0.5 my-2 text-neutral-300 italic bg-white/[0.02] rounded-r-md">
+            <blockquote className="border-l-2 border-red-500/50 pl-3 py-0.5 my-2 text-slate-300 italic bg-white/[0.03] rounded-r-md">
               {children}
             </blockquote>
           ),
-          hr: () => <hr className="my-3 border-white/10" />,
+          hr: () => <hr className="my-3.5 border-white/10" />,
           pre: ({ children }) => (
-            <pre className="my-2 overflow-x-auto rounded-xl border border-white/10 bg-black/45 p-2.5 text-[11px] font-mono text-neutral-200 leading-relaxed">
+            <pre className="my-2.5 overflow-x-auto rounded-xl border border-white/10 bg-black/50 p-3 text-[11.5px] font-mono text-slate-200 leading-relaxed">
               {children}
             </pre>
           ),
@@ -176,31 +265,31 @@ const AssistantMarkdown: React.FC<{ text: string }> = ({ text }) => {
               className={
                 className
                   ? `${className} font-mono`
-                  : 'px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[11px] font-mono text-red-200 odak-agent-inline-code'
+                  : 'px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[11.5px] font-mono text-red-200 odak-agent-inline-code'
               }
             >
               {children}
             </code>
           ),
           table: ({ children }) => (
-            <div className="my-2 w-full overflow-x-auto rounded-xl border border-white/10 bg-black/25 odak-agent-md-table-wrap">
-              <table className="w-full text-left border-collapse text-[11.5px]">
+            <div className="my-2.5 w-full overflow-x-auto rounded-xl border border-white/12 bg-black/30 odak-agent-md-table-wrap">
+              <table className="w-full text-left border-collapse text-[12px]">
                 {children}
               </table>
             </div>
           ),
           thead: ({ children }) => (
-            <thead className="bg-white/[0.06] border-b border-white/10 text-neutral-100">
+            <thead className="bg-white/[0.06] border-b border-white/10 text-slate-100">
               {children}
             </thead>
           ),
           th: ({ children }) => (
-            <th className="px-2.5 py-1.5 font-semibold whitespace-nowrap">
+            <th className="px-3 py-2 font-semibold whitespace-nowrap">
               {children}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-2.5 py-1.5 border-t border-white/[0.07] text-neutral-200 align-top">
+            <td className="px-3 py-2 border-t border-white/[0.07] text-slate-200 align-top">
               {children}
             </td>
           ),
@@ -239,8 +328,30 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   onMutationsCommitted,
 }) => {
   const { language, t } = useLanguage();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+
+  // Persistent conversation archive state (multi-chat without deleting history)
+  const [conversations, setConversations] = useState<ArchivedConversation[]>(() => {
+    const stored = loadArchivedConversations();
+    return stored;
+  });
+  const [activeConvId, setActiveConvId] = useState<string>(() => {
+    const storedId = loadActiveConversationId();
+    const stored = loadArchivedConversations();
+    if (storedId && stored.some((c) => c.id === storedId)) return storedId;
+    if (stored.length > 0) return stored[0].id;
+    return createEmptyConversation().id;
+  });
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const stored = loadArchivedConversations();
+    const storedId = loadActiveConversationId();
+    const target = stored.find((c) => c.id === storedId) || stored[0];
+    return target ? target.messages : [];
+  });
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachmentView[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [liveSteps, setLiveSteps] = useState<AgentToolStep[]>([]);
   const [progressLabel, setProgressLabel] = useState<string>('');
@@ -252,17 +363,27 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [contextMenuMsgId, setContextMenuMsgId] = useState<string | null>(null);
   const [pressingUserMsgId, setPressingUserMsgId] = useState<string | null>(null);
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
 
-  // Voice dictation state
+  // Voice dictation state (cursor-anchored, multilingual FR / EN / AR)
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [dictationLang, setDictationLang] = useState<DictationLanguage>(() =>
+    language === 'en' ? 'en' : 'fr'
+  );
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<any>(null);
+  const dictationAnchorRef = useRef<{
+    prefix: string;
+    suffix: string;
+    finalChunks: string[];
+    active: boolean;
+  } | null>(null);
 
-  // Real-time phone call state
-  const [callState, setCallState] = useState<LiveCallState>('idle');
+  // Real-time voice call state
+  const [callState, setCallState] = useState<VoiceCallState>('idle');
   const [callError, setCallError] = useState<string | null>(null);
   const [callMuted, setCallMuted] = useState(false);
   const [callElapsedSec, setCallElapsedSec] = useState(0);
@@ -293,11 +414,87 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const mountedRef = useRef(true);
 
   const abortRef = useRef<AbortController | null>(null);
+  const submittingLockRef = useRef(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const forceScrollNextRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keep dictation default aligned when UI language flips while idle
+  useEffect(() => {
+    if (voiceState === 'idle') {
+      setDictationLang((cur) => (cur === 'ar' ? 'ar' : language === 'en' ? 'en' : 'fr'));
+    }
+  }, [language, voiceState]);
+
+  // Sync current conversation into archived conversations & persist safely
+  useEffect(() => {
+    setConversations((prev) => {
+      if (messages.length === 0) {
+        const existsNonEmpty = prev.find((c) => c.id === activeConvId);
+        if (!existsNonEmpty) return prev;
+      }
+      const now = Date.now();
+      const idx = prev.findIndex((c) => c.id === activeConvId);
+      const nextTitle = deriveConversationTitle(messages, t.agent.newChatTitle);
+      let updated: ArchivedConversation[];
+      if (idx >= 0) {
+        updated = prev.map((c, i) =>
+          i === idx
+            ? {
+                ...c,
+                title: c.title || nextTitle,
+                sessionId: activeSession?.id || c.sessionId,
+                updatedAt: now,
+                messages,
+              }
+            : c
+        );
+      } else if (messages.length > 0) {
+        updated = [
+          {
+            id: activeConvId,
+            title: nextTitle,
+            sessionId: activeSession?.id,
+            createdAt: messages[0]?.createdAt || now,
+            updatedAt: now,
+            messages,
+          },
+          ...prev,
+        ];
+      } else {
+        updated = prev;
+      }
+      saveArchivedConversations(updated);
+      return updated;
+    });
+    saveActiveConversationId(activeConvId);
+  }, [messages, activeConvId, activeSession?.id, t.agent.newChatTitle]);
+
+  // VisualViewport keyboard awareness for mobile full-screen drawer
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined' || !window.visualViewport) {
+      setKeyboardOffset(0);
+      return;
+    }
+    const vv = window.visualViewport;
+    const syncViewport = () => {
+      const diff = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setKeyboardOffset(diff > 40 ? diff : 0);
+    };
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+    };
+  }, [isOpen]);
 
   const stopQueuedOutputAudio = useCallback(() => {
     for (const src of callActiveSourcesRef.current) {
@@ -340,6 +537,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         createdAt: now + 1,
       });
     }
+    forceScrollNextRef.current = true;
     setMessages((prev) => [...prev, ...appended]);
   }, []);
 
@@ -448,29 +646,38 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     if (callWsRef.current || callStreamRef.current || callState !== 'idle') {
       teardownCallResources({ sendHangup: true });
     }
+    setIsArchiveOpen(false);
     onClose();
   }, [callState, onClose, teardownCallResources]);
 
+  // Smart bottom-aware auto-scroll (only scrolls when user was near bottom or forced)
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    if (forceScrollNextRef.current || isNearBottomRef.current) {
+      forceScrollNextRef.current = false;
       setTimeout(() => {
         scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 60);
+      }, 45);
     }
   }, [isOpen, messages.length, liveSteps.length, progressLabel]);
 
+  // Auto-resize composer textarea cleanly
   useEffect(() => {
     const el = textareaRef.current;
     if (!el || !el.style) return;
     el.style.height = 'auto';
-    const next = Math.min(Math.max(el.scrollHeight || 44, 44), 140);
+    const next = Math.min(Math.max(el.scrollHeight || 40, 40), 136);
     el.style.height = `${next}px`;
-  }, [input, isOpen]);
+  }, [input, isOpen, attachments.length]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (isArchiveOpen) {
+          setIsArchiveOpen(false);
+          return;
+        }
         if (contextMenuMsgId) {
           setContextMenuMsgId(null);
           return;
@@ -480,7 +687,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, handleClosePanel, contextMenuMsgId]);
+  }, [isOpen, isArchiveOpen, handleClosePanel, contextMenuMsgId]);
 
   const stopRecordingCleanup = useCallback(() => {
     if (mediaStreamRef.current) {
@@ -523,7 +730,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         await navigator.clipboard.writeText(text);
       }
     } catch {
-      /* ignore clipboard denial in headless/sandbox */
+      /* ignore clipboard denial */
     }
     setCopiedMsgId(msgId);
     setContextMenuMsgId(null);
@@ -533,19 +740,114 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }, 2000);
   }, []);
 
+  // File attachment selector & strict client validation
+  const handleFilesSelected = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      setAttachmentNotice(null);
+
+      const incoming = Array.from(fileList);
+      if (attachments.length + incoming.length > MAX_ATTACHMENTS) {
+        setAttachmentNotice(t.agent.maxAttachmentsError);
+        return;
+      }
+
+      let runningBytes = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
+      const nextItems: ChatAttachmentView[] = [];
+
+      for (const file of incoming) {
+        const mime = inferMimeTypeFromFile(file);
+        const kind = classifyAttachmentKind(mime);
+        if (!kind) {
+          setAttachmentNotice(t.agent.unsupportedAttachment);
+          return;
+        }
+        const limit = kind === 'text' ? MAX_TEXT_ATTACHMENT_BYTES : MAX_BINARY_ATTACHMENT_BYTES;
+        if (file.size <= 0 || file.size > limit) {
+          setAttachmentNotice(t.agent.attachmentTooLarge);
+          return;
+        }
+        runningBytes += file.size;
+        if (runningBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+          setAttachmentNotice(t.agent.attachmentTooLarge);
+          return;
+        }
+        try {
+          const { base64, dataUrl } = await readFileAsBase64DataUrl(file);
+          nextItems.push({
+            id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name || 'file',
+            mimeType: mime,
+            sizeBytes: file.size,
+            kind,
+            base64,
+            dataUrl: kind === 'image' ? dataUrl : undefined,
+          });
+        } catch {
+          setAttachmentNotice(t.agent.unsupportedAttachment);
+          return;
+        }
+      }
+
+      setAttachments((prev) => [...prev, ...nextItems].slice(0, MAX_ATTACHMENTS));
+    },
+    [attachments, t.agent.attachmentTooLarge, t.agent.maxAttachmentsError, t.agent.unsupportedAttachment]
+  );
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    setAttachmentNotice(null);
+  }, []);
+
   const sendMessage = useCallback(
     async (
       rawText?: string,
-      opts?: { baseMessages?: ChatMessage[]; skipAppendUser?: boolean }
+      opts?: {
+        baseMessages?: ChatMessage[];
+        skipAppendUser?: boolean;
+        explicitAttachments?: ChatAttachmentView[];
+      }
     ) => {
       const trimmed = (rawText ?? input).trim();
-      if (!trimmed || isSending) return;
-      if (rawText === undefined) setInput('');
+      const outgoingAttachments =
+        opts?.explicitAttachments ?? (rawText === undefined ? attachments : []);
+
+      if ((!trimmed && outgoingAttachments.length === 0) || isSending || submittingLockRef.current) {
+        return;
+      }
+      submittingLockRef.current = true;
+
+      const usingComposerInput = rawText === undefined;
+      if (usingComposerInput) {
+        setInput('');
+        setAttachments([]);
+      }
+      setAttachmentNotice(null);
       setVoiceNotice(null);
       setContextMenuMsgId(null);
 
+      // Stop active dictation cleanly without clearing anything
+      if (voiceState === 'recording') {
+        dictationAnchorRef.current = null;
+        try {
+          speechRecRef.current?.stop?.();
+        } catch {
+          /* ignore */
+        }
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          try {
+            mediaRecorderRef.current.onstop = null;
+            mediaRecorderRef.current.stop();
+          } catch {
+            /* ignore */
+          }
+        }
+        stopRecordingCleanup();
+        setVoiceState('idle');
+      }
+
       let workingBase = opts?.baseMessages ?? messages;
-      if (rawText === undefined && editingMsgId) {
+      if (usingComposerInput && editingMsgId) {
         const editIdx = messages.findIndex((m) => m.id === editingMsgId);
         if (editIdx >= 0) {
           workingBase = messages.slice(0, editIdx);
@@ -559,6 +861,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         .slice(-12)
         .map((m) => ({ role: m.role, text: m.text }));
 
+      forceScrollNextRef.current = true;
+      isNearBottomRef.current = true;
+
       if (opts?.skipAppendUser) {
         setMessages(workingBase);
       } else {
@@ -566,6 +871,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           id: `u-${Date.now().toString(36)}`,
           role: 'user',
           text: trimmed,
+          attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
           createdAt: Date.now(),
         };
         setMessages([...workingBase, userMsg]);
@@ -578,6 +884,17 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const apiAttachments: AgentAttachmentPayload[] | undefined =
+        outgoingAttachments.length > 0
+          ? outgoingAttachments
+              .filter((a) => Boolean(a.base64))
+              .map((a) => ({
+                name: a.name,
+                mimeType: a.mimeType,
+                data: a.base64!,
+              }))
+          : undefined;
+
       try {
         const result = await AIClient.streamAgentChat(
           {
@@ -585,6 +902,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             history: historySnapshot,
             activeSessionId: activeSession?.id,
             language,
+            attachments: apiAttachments && apiAttachments.length > 0 ? apiAttachments : undefined,
             signal: controller.signal,
           },
           (ev) => {
@@ -630,13 +948,14 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           },
         ]);
       } finally {
+        submittingLockRef.current = false;
         setIsSending(false);
         setLiveSteps([]);
         setProgressLabel('');
         abortRef.current = null;
       }
     },
-    [input, isSending, messages, editingMsgId, activeSession?.id, language, t]
+    [input, attachments, isSending, voiceState, messages, editingMsgId, activeSession?.id, language, t]
   );
 
   const handleRetryMessage = useCallback(
@@ -652,9 +971,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         }
       }
       if (userIdx < 0) return;
-      const promptText = messages[userIdx].text;
+      const targetUser = messages[userIdx];
       const baseMessages = messages.slice(0, userIdx + 1);
-      void sendMessage(promptText, { baseMessages, skipAppendUser: true });
+      void sendMessage(targetUser.text, {
+        baseMessages,
+        skipAppendUser: true,
+        explicitAttachments: targetUser.attachments,
+      });
     },
     [isSending, messages, sendMessage]
   );
@@ -668,10 +991,16 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }, 30);
   }, []);
 
-  const handleResetChat = () => {
+  // Starts a new conversation WITHOUT deleting or mutating prior archived conversations or ORM session
+  const handleStartNewChat = useCallback(() => {
     abortRef.current?.abort();
+    submittingLockRef.current = false;
     clearLongPress();
+    const fresh = createEmptyConversation(activeSession?.id);
+    setActiveConvId(fresh.id);
     setMessages([]);
+    setAttachments([]);
+    setAttachmentNotice(null);
     setLiveSteps([]);
     setProgressLabel('');
     setConfirmStates({});
@@ -679,7 +1008,48 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     setEditingMsgId(null);
     setContextMenuMsgId(null);
     setIsSending(false);
-  };
+    setIsArchiveOpen(false);
+  }, [activeSession?.id, clearLongPress]);
+
+  const handleSelectConversation = useCallback(
+    (convId: string) => {
+      if (convId === activeConvId) return;
+      const target = conversations.find((c) => c.id === convId);
+      if (!target) return;
+      abortRef.current?.abort();
+      submittingLockRef.current = false;
+      clearLongPress();
+      setActiveConvId(target.id);
+      setMessages(target.messages);
+      setAttachments([]);
+      setAttachmentNotice(null);
+      setLiveSteps([]);
+      setProgressLabel('');
+      setEditingMsgId(null);
+      setContextMenuMsgId(null);
+      setIsSending(false);
+      isNearBottomRef.current = true;
+      forceScrollNextRef.current = true;
+    },
+    [activeConvId, conversations, clearLongPress]
+  );
+
+  const handleDeleteConversation = useCallback(
+    (convId: string) => {
+      setConversations((prev) => {
+        const filtered = prev.filter((c) => c.id !== convId);
+        saveArchivedConversations(filtered);
+        if (convId === activeConvId) {
+          const next = filtered[0] || createEmptyConversation(activeSession?.id);
+          setActiveConvId(next.id);
+          setMessages(next.messages);
+          saveActiveConversationId(next.id);
+        }
+        return filtered;
+      });
+    },
+    [activeConvId, activeSession?.id]
+  );
 
   const handleConfirmAction = async (token: string, cancel: boolean) => {
     const cur = confirmStates[token];
@@ -743,60 +1113,225 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }
   };
 
-  const startBrowserSpeechFallback = useCallback(() => {
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setVoiceNotice(t.agent.voiceUnsupported);
-      setVoiceState('idle');
-      return;
-    }
-    try {
-      const recognition = new SpeechRec();
-      recognition.lang = language === 'en' ? 'en-US' : 'fr-FR';
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-      speechRecRef.current = recognition;
-      setVoiceState('recording');
-      setVoiceNotice(t.agent.listening);
-      recognition.onresult = (event: any) => {
-        const transcript = Array.from(event.results || [])
-          .map((r: any) => r?.[0]?.transcript || '')
-          .join(' ')
-          .trim();
-        if (transcript) {
-          setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+  // Capture current textarea cursor split so dictation NEVER erases or overwrites existing text
+  const captureCursorAnchor = useCallback(() => {
+    const el = textareaRef.current;
+    const current = input;
+    const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : current.length;
+    const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : current.length;
+    const safeStart = Math.max(0, Math.min(start, current.length));
+    const safeEnd = Math.max(safeStart, Math.min(end, current.length));
+    dictationAnchorRef.current = {
+      prefix: current.slice(0, safeStart),
+      suffix: current.slice(safeEnd),
+      finalChunks: [],
+      active: true,
+    };
+  }, [input]);
+
+  const startMediaRecorderDictation = useCallback(
+    async (langForTranscribe: DictationLanguage) => {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices?.getUserMedia ||
+        typeof MediaRecorder === 'undefined'
+      ) {
+        setVoiceNotice(t.agent.voiceUnsupported);
+        setVoiceState('idle');
+        return;
+      }
+      captureCursorAnchor();
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        audioChunksRef.current = [];
+        const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+        const chosenMime = preferredTypes.find((type) => {
+          try {
+            return MediaRecorder.isTypeSupported(type);
+          } catch {
+            return false;
+          }
+        });
+        const recorder = chosenMime
+          ? new MediaRecorder(stream, { mimeType: chosenMime })
+          : new MediaRecorder(stream);
+        mediaRecorderRef.current = recorder;
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+          const chunks = [...audioChunksRef.current];
+          stopRecordingCleanup();
+          if (chunks.length === 0) {
+            setVoiceState('idle');
+            dictationAnchorRef.current = null;
+            return;
+          }
+          setVoiceState('transcribing');
+          try {
+            const blob = new Blob(chunks, { type: mimeType });
+            const base64 = await blobToBase64(blob);
+            const resp = await AIClient.transcribeAgentAudio(base64, mimeType, langForTranscribe);
+            if (resp.transcript) {
+              const anchor = dictationAnchorRef.current;
+              if (anchor) {
+                const { nextValue } = spliceDictationAtCursor(
+                  anchor.prefix,
+                  resp.transcript,
+                  anchor.suffix
+                );
+                setInput(nextValue);
+              } else {
+                setInput((prev) =>
+                  spliceDictationAtCursor(prev, resp.transcript, '').nextValue
+                );
+              }
+              textareaRef.current?.focus();
+            }
+            setVoiceNotice(null);
+          } catch (err: any) {
+            setVoiceNotice(err?.serverMessage || t.agent.voiceUnsupported);
+          } finally {
+            dictationAnchorRef.current = null;
+            setVoiceState('idle');
+          }
+        };
+
+        recorder.start();
+        setVoiceState('recording');
+      } catch (err: any) {
+        stopRecordingCleanup();
+        dictationAnchorRef.current = null;
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+          setVoiceNotice(t.agent.micPermissionDenied);
+        } else {
+          setVoiceNotice(t.agent.voiceUnsupported);
         }
+        setVoiceState('idle');
+      }
+    },
+    [captureCursorAnchor, stopRecordingCleanup, t.agent.micPermissionDenied, t.agent.voiceUnsupported]
+  );
+
+  const startLiveSpeechDictation = useCallback(
+    (langToUse: DictationLanguage) => {
+      const SpeechRec =
+        typeof window !== 'undefined'
+          ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+          : undefined;
+
+      if (!SpeechRec) {
+        void startMediaRecorderDictation(langToUse);
+        return;
+      }
+
+      captureCursorAnchor();
+
+      try {
+        const recognition = new SpeechRec();
+        recognition.lang = toBcp47DictationTag(langToUse);
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+        speechRecRef.current = recognition;
+        setVoiceState('recording');
         setVoiceNotice(null);
-      };
-      recognition.onerror = (ev: any) => {
-        setVoiceNotice(
-          ev?.error === 'not-allowed' ? t.agent.micPermissionDenied : t.agent.voiceUnsupported
-        );
-        setVoiceState('idle');
-      };
-      recognition.onend = () => {
-        setVoiceState('idle');
+
+        recognition.onresult = (event: any) => {
+          const anchor = dictationAnchorRef.current;
+          if (!anchor || !anchor.active) return;
+
+          const finals: string[] = [];
+          const interims: string[] = [];
+          const results = event?.results || [];
+          for (let i = 0; i < results.length; i++) {
+            const res = results[i];
+            const txt = String(res?.[0]?.transcript || '').trim();
+            if (!txt) continue;
+            if (res.isFinal) finals.push(txt);
+            else interims.push(txt);
+          }
+          anchor.finalChunks = finals;
+          const combinedSpoken = [...finals, ...interims].join(' ').trim();
+          const { nextValue, caretPos } = spliceDictationAtCursor(
+            anchor.prefix,
+            combinedSpoken,
+            anchor.suffix
+          );
+          setInput(nextValue);
+          if (textareaRef.current && typeof textareaRef.current.setSelectionRange === 'function') {
+            requestAnimationFrame(() => {
+              try {
+                textareaRef.current?.setSelectionRange(caretPos, caretPos);
+              } catch {
+                /* ignore selection denial */
+              }
+            });
+          }
+        };
+
+        recognition.onerror = (ev: any) => {
+          const code = ev?.error;
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            dictationAnchorRef.current = null;
+            speechRecRef.current = null;
+            setVoiceNotice(t.agent.micPermissionDenied);
+            setVoiceState('idle');
+            return;
+          }
+          // If live SpeechRecognition fails on browser/webview, fall back smoothly to MediaRecorder
+          if (code === 'audio-capture' || code === 'network' || code === 'language-not-supported') {
+            try {
+              recognition.stop();
+            } catch {
+              /* ignore */
+            }
+            speechRecRef.current = null;
+            void startMediaRecorderDictation(langToUse);
+          }
+        };
+
+        recognition.onend = () => {
+          speechRecRef.current = null;
+          dictationAnchorRef.current = null;
+          if (mountedRef.current) {
+            setVoiceState((cur) => (cur === 'recording' ? 'idle' : cur));
+          }
+        };
+
+        recognition.start();
+      } catch {
         speechRecRef.current = null;
-      };
-      recognition.start();
-    } catch {
-      setVoiceNotice(t.agent.voiceUnsupported);
-      setVoiceState('idle');
-    }
-  }, [language, t]);
+        void startMediaRecorderDictation(langToUse);
+      }
+    },
+    [captureCursorAnchor, startMediaRecorderDictation, t.agent.micPermissionDenied]
+  );
 
   const handleToggleVoice = async () => {
     setVoiceNotice(null);
     if (voiceState === 'transcribing') return;
 
     if (voiceState === 'recording') {
+      if (dictationAnchorRef.current) {
+        dictationAnchorRef.current.active = false;
+      }
       if (speechRecRef.current) {
         try {
           speechRecRef.current.stop();
         } catch {
           /* ignore */
         }
+        speechRecRef.current = null;
+        dictationAnchorRef.current = null;
         setVoiceState('idle');
+        textareaRef.current?.focus();
         return;
       }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -805,71 +1340,20 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       return;
     }
 
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      startBrowserSpeechFallback();
-      return;
-    }
+    startLiveSpeechDictation(dictationLang);
+  };
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      audioChunksRef.current = [];
-      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
-      const chosenMime = preferredTypes.find((type) => {
-        try {
-          return MediaRecorder.isTypeSupported(type);
-        } catch {
-          return false;
-        }
-      });
-      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
-      mediaRecorderRef.current = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          audioChunksRef.current.push(ev.data);
-        }
-      };
-
-      recorder.onstop = async () => {
-        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
-        const chunks = [...audioChunksRef.current];
-        stopRecordingCleanup();
-        if (chunks.length === 0) {
-          setVoiceState('idle');
-          return;
-        }
-        setVoiceState('transcribing');
-        try {
-          const blob = new Blob(chunks, { type: mimeType });
-          const base64 = await blobToBase64(blob);
-          const resp = await AIClient.transcribeAgentAudio(base64, mimeType, language);
-          if (resp.transcript) {
-            setInput((prev) => (prev.trim() ? `${prev.trim()} ${resp.transcript}` : resp.transcript));
-            textareaRef.current?.focus();
-          }
-          setVoiceNotice(null);
-        } catch (err: any) {
-          if (err?.message === 'GEMINI_NOT_CONFIGURED') {
-            startBrowserSpeechFallback();
-            return;
-          }
-          setVoiceNotice(err?.serverMessage || t.agent.voiceUnsupported);
-        } finally {
-          setVoiceState('idle');
-        }
-      };
-
-      recorder.start();
-      setVoiceState('recording');
-    } catch (err: any) {
-      stopRecordingCleanup();
-      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
-        setVoiceNotice(t.agent.micPermissionDenied);
-        setVoiceState('idle');
-        return;
+  const handleSwitchDictationLang = (nextLang: DictationLanguage) => {
+    setDictationLang(nextLang);
+    if (voiceState === 'recording' && speechRecRef.current) {
+      try {
+        speechRecRef.current.onend = null;
+        speechRecRef.current.stop();
+      } catch {
+        /* ignore */
       }
-      startBrowserSpeechFallback();
+      speechRecRef.current = null;
+      startLiveSpeechDictation(nextLang);
     }
   };
 
@@ -895,14 +1379,19 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   };
 
   const handleStartVoiceCall = async () => {
-    if (callState === 'connecting' || callState === 'listening' || callState === 'speaking' || callState === 'thinking' || callState === 'muted') {
+    if (
+      callState === 'connecting' ||
+      callState === 'listening' ||
+      callState === 'speaking' ||
+      callState === 'thinking' ||
+      callState === 'muted'
+    ) {
       return;
     }
 
     setVoiceNotice(null);
     setCallError(null);
 
-    // Stop active dictation if any
     if (voiceState === 'recording') {
       try {
         speechRecRef.current?.stop?.();
@@ -917,6 +1406,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         }
       }
       stopRecordingCleanup();
+      dictationAnchorRef.current = null;
       setVoiceState('idle');
     }
 
@@ -936,7 +1426,6 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       return;
     }
 
-    // Create & unlock AudioContexts synchronously inside the tap/click gesture for iOS Safari / PWA.
     let inputCtx: AudioContext;
     let outputCtx: AudioContext;
     try {
@@ -1028,7 +1517,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         const raw = ev.inputBuffer.getChannelData(0);
         const level = computeAudioLevel(raw);
         if (mountedRef.current) setCallMicLevel(level);
-        const pcm16 = downsampleFloat32To16kPcm16(raw, inputCtx.sampleRate || LIVE_INPUT_SAMPLE_RATE);
+        const pcm16 = downsampleFloat32To16kPcm16(
+          raw,
+          inputCtx.sampleRate || LIVE_INPUT_SAMPLE_RATE
+        );
         const b64 = int16ToBase64(pcm16);
         try {
           ws.send(JSON.stringify({ type: 'audio', data: b64 }));
@@ -1222,12 +1714,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     return (
       <div
         key={prop.requestId}
-        className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2 text-xs"
+        className="rounded-xl border border-white/12 bg-white/[0.04] p-3 space-y-2 text-xs"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="font-semibold text-white truncate">{prop.studentName}</div>
-            <div className="text-[11px] text-neutral-400">
+            <div className="text-[11px] text-slate-400">
               {prop.level} · {prop.originalGroup || '—'}
               {prop.resolvedGroup && prop.resolvedGroup !== prop.originalGroup
                 ? ` → ${prop.resolvedGroup}`
@@ -1239,12 +1731,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           </span>
         </div>
 
-        <div className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5 text-[11px] text-neutral-300 space-y-0.5">
+        <div className="rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5 text-[11px] text-slate-300 space-y-0.5">
           <div>
-            <span className="text-neutral-500">{t.agent.quotedMsg}</span> « {prop.originalStudentMessage || '—'} »
+            <span className="text-slate-400">{t.agent.quotedMsg}</span> « {prop.originalStudentMessage || '—'} »
           </div>
-          <div className="text-neutral-400">
-            <span className="text-neutral-500">{t.agent.missedDate}</span> {prop.missedLesson}
+          <div className="text-slate-400">
+            <span className="text-slate-500">{t.agent.missedDate}</span> {prop.missedLesson}
             {prop.extractedConstraints.missedDates.length > 0
               ? ` (${prop.extractedConstraints.missedDates.join(', ')})`
               : ''}
@@ -1256,7 +1748,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           )}
         </div>
 
-        <div className="text-[11px] text-neutral-300 leading-snug">{prop.conflictVerification.summary}</div>
+        <div className="text-[11px] text-slate-300 leading-snug">{prop.conflictVerification.summary}</div>
 
         {rec && (
           <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2.5 space-y-1.5">
@@ -1269,11 +1761,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             <div className="text-[11px] text-white font-medium">
               {rec.groupName} ({rec.level}) — {rec.teacherName}
             </div>
-            <div className="text-[11px] text-neutral-300">{rec.lessonTitle}</div>
+            <div className="text-[11px] text-slate-300">{rec.lessonTitle}</div>
             <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-[10px] text-neutral-400">
-                {rec.capacityLabel}
-              </span>
+              <span className="text-[10px] text-slate-400">{rec.capacityLabel}</span>
               {prop.status === 'Suitable' && (
                 <button
                   type="button"
@@ -1298,8 +1788,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         )}
 
         {prop.alternatives.length > 0 && (
-          <div className="text-[11px] text-neutral-400">
-            <span className="font-medium text-neutral-300">
+          <div className="text-[11px] text-slate-400">
+            <span className="font-medium text-slate-300">
               {t.agent.alternatives.replace('{count}', String(prop.alternatives.length))}:{' '}
             </span>
             {prop.alternatives
@@ -1316,13 +1806,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
               onClick={() =>
                 setExpandedRejections((prev) => ({ ...prev, [rejKey]: !showRej }))
               }
-              className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-white"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white"
             >
               {showRej ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               {t.agent.rejections.replace('{count}', String(prop.rejectedSummary.length))}
             </button>
             {showRej && (
-              <ul className="mt-1.5 space-y-1 pl-3 border-l border-white/10 text-[11px] text-neutral-400">
+              <ul className="mt-1.5 space-y-1 pl-3 border-l border-white/10 text-[11px] text-slate-400">
                 {prop.rejectedSummary.map((rej, idx) => (
                   <li key={idx}>{rej}</li>
                 ))}
@@ -1352,12 +1842,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             </span>
           )}
           {ui.status === 'cancelled' && (
-            <span className="px-2 py-0.5 rounded-full bg-white/10 text-neutral-300 text-[10px] font-semibold">
+            <span className="px-2 py-0.5 rounded-full bg-white/10 text-slate-300 text-[10px] font-semibold">
               {t.agent.cancelledBadge}
             </span>
           )}
         </div>
-        <p className="text-[11px] text-neutral-300">{conf.description}</p>
+        <p className="text-[11px] text-slate-300">{conf.description}</p>
 
         {conf.warnings.length > 0 && (
           <div className="rounded-lg bg-red-500/15 border border-red-500/30 px-2.5 py-1.5 text-[11px] text-red-200 space-y-0.5">
@@ -1377,7 +1867,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
               className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5 flex flex-col gap-0.5"
             >
               <span className="font-medium text-white text-[11px]">{item.label}</span>
-              <span className="text-[11px] text-neutral-400">{item.detail}</span>
+              <span className="text-[11px] text-slate-400">{item.detail}</span>
             </li>
           ))}
         </ul>
@@ -1389,7 +1879,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                 ? 'text-emerald-300'
                 : ui.status === 'error'
                 ? 'text-red-300'
-                : 'text-neutral-300'
+                : 'text-slate-300'
             }`}
           >
             {ui.feedback}
@@ -1402,7 +1892,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
               type="button"
               disabled={ui.status === 'submitting'}
               onClick={() => handleConfirmAction(conf.confirmationToken, true)}
-              className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-neutral-200 text-xs font-medium disabled:opacity-50 min-h-[36px]"
+              className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-medium disabled:opacity-50 min-h-[36px]"
             >
               {t.agent.cancelBtn}
             </button>
@@ -1439,19 +1929,19 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     const isBulkBusy = Boolean(preparingRequestIds[bulkPrepKey]);
 
     return (
-      <div className="mt-2.5 space-y-2.5">
+      <div className="mt-3 space-y-2.5">
         {artifacts.report && (
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
+          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-white">{artifacts.report.title}</span>
-              <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/10 text-neutral-300 font-mono">
+              <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/10 text-slate-300 font-mono">
                 {artifacts.report.sessionCode}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               {artifacts.report.metrics.map((m, idx) => (
-                <div key={idx} className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5">
-                  <div className="text-[10px] text-neutral-400 truncate">{m.label}</div>
+                <div key={idx} className="rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5">
+                  <div className="text-[10px] text-slate-400 truncate">{m.label}</div>
                   <div className="text-xs font-semibold text-white truncate">{String(m.value)}</div>
                 </div>
               ))}
@@ -1460,7 +1950,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         )}
 
         {artifacts.planningResults && artifacts.planningResults.length > 0 && (
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
+          <div className="rounded-xl border border-white/12 bg-white/[0.04] p-3 space-y-2">
             <div className="text-xs font-semibold text-white flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-red-400" />
               {t.agent.planningResultsTitle.replace('{count}', String(artifacts.planningResults.length))}
@@ -1469,17 +1959,17 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
               {artifacts.planningResults.map((l) => (
                 <div
                   key={l.id}
-                  className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1.5 text-[11px] flex flex-col gap-0.5"
+                  className="rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5 text-[11px] flex flex-col gap-0.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-white">{l.groupName} ({l.level})</span>
-                    <span className="text-neutral-300 font-mono text-[10px]">
+                    <span className="text-slate-300 font-mono text-[10px]">
                       {l.date} {l.startTime}-{l.endTime}
                     </span>
                   </div>
-                  <div className="text-neutral-400 flex items-center justify-between gap-2">
+                  <div className="text-slate-400 flex items-center justify-between gap-2">
                     <span className="truncate">{l.lessonTitle}</span>
-                    <span className="shrink-0 text-neutral-300">{l.teacherName}</span>
+                    <span className="shrink-0 text-slate-300">{l.teacherName}</span>
                   </div>
                 </div>
               ))}
@@ -1518,7 +2008,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
               )}
             </div>
             {artifacts.bulkSummary && (
-              <div className="text-[11px] text-neutral-400">
+              <div className="text-[11px] text-slate-400">
                 {t.agent.bulkCounts
                   .replace('{suitable}', String(artifacts.bulkSummary.suitable))
                   .replace('{review}', String(artifacts.bulkSummary.needsReview))
@@ -1539,686 +2029,670 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   };
 
   const isCallViewActive = callState !== 'idle';
-  const activeAudioLevel = callState === 'speaking' ? callOutputLevel : callMuted ? 0 : callMicLevel;
+  const hasComposerPayload = input.trim().length > 0 || attachments.length > 0;
+
+  const welcomeSuggestions = useMemo(
+    () => [
+      t.agent.promptCheckPlanning,
+      t.agent.promptFindMakeup,
+      t.agent.promptPendingRequests,
+      t.agent.promptSummarizeToday,
+    ],
+    [
+      t.agent.promptCheckPlanning,
+      t.agent.promptFindMakeup,
+      t.agent.promptPendingRequests,
+      t.agent.promptSummarizeToday,
+    ]
+  );
 
   const panelInner = (
-    <>
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#0B0B0D] shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 flex items-center justify-center shrink-0">
-            <img
-              src="/chatbot.png"
-              alt=""
-              aria-hidden="true"
-              className="w-8 h-8 object-contain pointer-events-none select-none"
-            />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-white truncate">{t.agent.title}</div>
-            <div className="text-[11px] text-neutral-400 truncate flex items-center gap-1.5">
-              <span>{t.agent.sessionContext}</span>
-              <span className="font-mono text-neutral-200">{activeSession?.shortCode || t.agent.noSession}</span>
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          {!isCallViewActive && (
-            <button
-              type="button"
-              onClick={() => void handleStartVoiceCall()}
-              title={t.agent.callStartTitle}
-              aria-label={t.agent.callStartTitle}
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-600/30 transition-colors min-h-[40px] inline-flex items-center gap-1.5 text-xs font-semibold"
-            >
-              <Phone className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t.agent.callStart}</span>
-            </button>
-          )}
-          {!isCallViewActive && messages.length > 0 && (
-            <button
-              type="button"
-              onClick={handleResetChat}
-              title={t.agent.resetLabel}
-              aria-label={t.agent.resetLabel}
-              className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleClosePanel}
-            title={t.agent.closeLabel}
-            aria-label={t.agent.closeLabel}
-            className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
-          >
-            <X className="w-4.5 h-4.5" />
-          </button>
-        </div>
-      </div>
+    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#050914] text-slate-100 orm-chat-surface">
+      {/* Hidden native file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/webp,application/pdf,text/plain,text/csv,text/markdown,application/json,.txt,.csv,.md,.json,.pdf,.png,.jpg,.jpeg,.webp"
+        onChange={(e) => {
+          void handleFilesSelected(e.target.files);
+          e.target.value = '';
+        }}
+        className="hidden"
+        aria-hidden="true"
+      />
+
+      {/* Chat Archive left drawer overlay */}
+      <ChatArchiveSidebar
+        isOpen={isArchiveOpen}
+        conversations={conversations}
+        activeId={activeConvId}
+        onSelect={handleSelectConversation}
+        onNewChat={handleStartNewChat}
+        onDelete={handleDeleteConversation}
+        onClose={() => setIsArchiveOpen(false)}
+      />
 
       {isCallViewActive ? (
-        <div className="flex-1 min-h-0 flex flex-col justify-between px-5 py-6 overflow-y-auto overscroll-contain">
-          {/* Top call badge & live duration */}
-          <div className="flex flex-col items-center gap-2 text-center">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/15 bg-white/[0.05] text-[11px] font-medium text-neutral-200">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  callState === 'error'
-                    ? 'bg-red-500'
-                    : callState === 'connecting'
-                    ? 'bg-amber-400 animate-pulse'
-                    : callState === 'speaking'
-                    ? 'bg-emerald-400 animate-pulse'
-                    : callState === 'muted'
-                    ? 'bg-neutral-500'
-                    : 'bg-emerald-400'
-                }`}
-              />
-              <span>{t.agent.callTitle}</span>
-              {callState !== 'connecting' && callState !== 'error' && (
-                <span className="font-mono text-neutral-300 border-l border-white/15 pl-2">
-                  {formatCallDuration(callElapsedSec)}
-                </span>
-              )}
-            </div>
-          </div>
+        <VoiceModeView
+          callState={callState}
+          callError={callError}
+          callMuted={callMuted}
+          callElapsedSec={callElapsedSec}
+          callMicLevel={callMicLevel}
+          callOutputLevel={callOutputLevel}
+          callUserCaption={callUserCaption}
+          callAssistantCaption={callAssistantCaption}
+          callActiveTool={callActiveTool}
+          onToggleMute={handleToggleCallMute}
+          onEndCall={handleEndVoiceCall}
+          onRetryCall={() => void handleStartVoiceCall()}
+          formatCallDuration={formatCallDuration}
+        />
+      ) : (
+        <>
+          {/* Unified Ambient Gradient Field adapting softly between Welcome & Active Chat */}
+          <AmbientField state={messages.length === 0 ? 'welcome' : isSending ? 'thinking' : 'chat'} />
 
-          {/* Center acoustic orb + status */}
-          <div className="flex flex-col items-center justify-center gap-5 my-4">
-            <div className="relative flex items-center justify-center w-36 h-36">
-              {callState !== 'error' && callState !== 'muted' && (
-                <>
-                  <div
-                    className={`absolute inset-0 rounded-full transition-transform duration-150 ${
-                      callState === 'speaking'
-                        ? 'bg-emerald-500/20 border border-emerald-400/35'
-                        : callState === 'thinking'
-                        ? 'bg-amber-500/20 border border-amber-400/35 animate-pulse'
-                        : 'bg-red-500/15 border border-red-400/30'
-                    }`}
-                    style={{
-                      transform: `scale(${1 + Math.min(0.38, activeAudioLevel * 0.42)})`,
-                    }}
-                  />
-                  <div
-                    className={`absolute inset-3 rounded-full transition-transform duration-150 ${
-                      callState === 'speaking'
-                        ? 'bg-emerald-500/15'
-                        : 'bg-red-500/10'
-                    }`}
-                    style={{
-                      transform: `scale(${1 + Math.min(0.24, activeAudioLevel * 0.25)})`,
-                    }}
-                  />
-                </>
-              )}
-              <div
-                className={`relative w-24 h-24 rounded-full border-2 flex items-center justify-center bg-[#141418] shadow-xl ${
-                  callState === 'error'
-                    ? 'border-red-500/60'
-                    : callState === 'speaking'
-                    ? 'border-emerald-400/75'
-                    : callState === 'thinking'
-                    ? 'border-amber-400/70'
-                    : callState === 'muted'
-                    ? 'border-white/20 opacity-80'
-                    : 'border-red-500/65'
-                }`}
+          {/* Minimal Top Bar: Menu (left) + Context + New Chat & Close (right) */}
+          <header className="relative z-20 flex items-center justify-between gap-3 px-3.5 pt-2.5 pb-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsArchiveOpen(true)}
+                aria-label={t.agent.archiveOpen}
+                title={t.agent.archiveOpen}
+                className="w-10 h-10 rounded-full text-slate-300 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors shrink-0"
               >
-                <img
-                  src="/chatbot.png"
-                  alt=""
-                  aria-hidden="true"
-                  className="w-14 h-14 object-contain pointer-events-none select-none"
-                />
-              </div>
-            </div>
-
-            <div className="text-center space-y-2 max-w-xs">
-              <div className="text-sm font-semibold text-white flex items-center justify-center gap-2">
-                {callState === 'connecting' && (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                    <span>{t.agent.callConnecting}</span>
-                  </>
-                )}
-                {callState === 'listening' && <span>{t.agent.callListening}</span>}
-                {callState === 'thinking' && (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                    <span>{t.agent.callThinking}</span>
-                  </>
-                )}
-                {callState === 'speaking' && (
-                  <>
-                    <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse" />
-                    <span>{t.agent.callSpeaking}</span>
-                  </>
-                )}
-                {callState === 'muted' && (
-                  <>
-                    <MicOff className="w-4 h-4 text-neutral-400" />
-                    <span>{t.agent.callMuted}</span>
-                  </>
-                )}
-                {callState === 'error' && (
-                  <span className="text-red-300 text-xs leading-relaxed">
-                    {callError || t.agent.callConnectionError}
+                <Menu className="w-[19px] h-[19px]" />
+              </button>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[13px] font-semibold tracking-tight text-white truncate">
+                  ORM
+                </span>
+                {activeSession?.shortCode && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-[10px] font-mono text-slate-300 truncate">
+                    {activeSession.shortCode}
                   </span>
                 )}
               </div>
-
-              {callActiveTool && callState !== 'error' && (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/10 bg-white/[0.04] text-[11px] text-neutral-300">
-                  {callActiveTool.status === 'running' ? (
-                    <Clock className="w-3 h-3 text-amber-400 animate-spin" />
-                  ) : callActiveTool.status === 'error' ? (
-                    <XCircle className="w-3 h-3 text-red-400" />
-                  ) : (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                  )}
-                  <span>{callActiveTool.label}</span>
-                </div>
-              )}
             </div>
 
-            {/* Live captions */}
-            {callState !== 'error' && (
-              <div className="w-full rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2 text-xs min-h-[88px]">
-                {callUserCaption || callAssistantCaption ? (
-                  <>
-                    {callUserCaption && (
-                      <div className="text-neutral-300 leading-relaxed">
-                        <span className="font-semibold text-neutral-400 mr-1.5">
-                          {t.agent.callCaptionYou}:
-                        </span>
-                        <span>{callUserCaption}</span>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleStartNewChat}
+                title={t.agent.resetLabel}
+                aria-label={t.agent.resetLabel}
+                className="w-10 h-10 rounded-full text-slate-300 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors"
+              >
+                <SquarePen className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                onClick={handleClosePanel}
+                title={t.agent.closeLabel}
+                aria-label={t.agent.closeLabel}
+                className="w-10 h-10 rounded-full text-slate-300 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors"
+              >
+                <X className="w-[19px] h-[19px]" />
+              </button>
+            </div>
+          </header>
+
+          {/* Main Scrollable Viewport: Centered Minimal Welcome OR Clean Reading Conversation */}
+          <div
+            ref={scrollContainerRef}
+            onScroll={() => {
+              const el = scrollContainerRef.current;
+              if (!el) return;
+              isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+            }}
+            onClick={() => {
+              if (contextMenuMsgId) setContextMenuMsgId(null);
+            }}
+            className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 overscroll-contain"
+          >
+            {messages.length === 0 ? (
+              <div className="min-h-full flex flex-col justify-between py-4 max-w-xl mx-auto">
+                {/* Centered Minimal Greeting (no card, no icon, no badge) */}
+                <div className="flex-1 flex items-center justify-center px-3 py-8 text-center">
+                  <h2 className="text-[22px] sm:text-[24px] font-medium tracking-tight text-white/95 leading-snug max-w-[18ch]">
+                    {t.agent.welcomeGreeting}
+                  </h2>
+                </div>
+
+                {/* Lower Suggestion Zone cleanly positioned above the composer */}
+                <div className="pb-2 pt-3 flex flex-wrap items-center justify-center gap-2">
+                  {welcomeSuggestions.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void sendMessage(prompt)}
+                      className="orm-suggestion-chip text-left px-3.5 py-2 rounded-2xl border border-white/10 bg-white/[0.045] hover:bg-white/[0.09] hover:border-red-500/35 text-[12px] font-medium text-slate-200 transition-colors min-h-[38px]"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="py-3 space-y-5 max-w-2xl mx-auto">
+                {messages.map((msg, msgIdx) => {
+                  const isUser = msg.role === 'user';
+                  const showSteps = Boolean(expandedSteps[msg.id]);
+                  const hasPrecedingUser =
+                    !isUser && messages.slice(0, msgIdx).some((m) => m.role === 'user');
+                  const hasDetails = Boolean(
+                    (msg.steps && msg.steps.length > 0) ||
+                      (msg.artifacts?.proposals && msg.artifacts.proposals.length > 0) ||
+                      (msg.artifacts?.planningResults && msg.artifacts.planningResults.length > 0)
+                  );
+                  const isCopied = copiedMsgId === msg.id;
+                  const isContextOpen = isUser && contextMenuMsgId === msg.id;
+                  const isPressing = isUser && pressingUserMsgId === msg.id;
+
+                  if (isUser) {
+                    return (
+                      <div key={msg.id} className="flex flex-col items-end relative">
+                        <div className="group flex items-center justify-end gap-1.5 max-w-[88%]">
+                          {/* Desktop hover Copy & Edit icons */}
+                          <div className="hidden [@media(hover:hover)]:flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                              title={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
+                              aria-label={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
+                              className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSending}
+                              onClick={() => handleStartEditMessage(msg)}
+                              title={t.agent.editMsg}
+                              aria-label={t.agent.editMsg}
+                              className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-40 flex items-center justify-center transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div
+                            onTouchStart={(e) => {
+                              const touch = e.touches?.[0];
+                              if (!touch) return;
+                              touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                              setPressingUserMsgId(msg.id);
+                              if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                              longPressTimerRef.current = setTimeout(() => {
+                                try {
+                                  navigator.vibrate?.(12);
+                                } catch {
+                                  /* ignore */
+                                }
+                                setPressingUserMsgId(null);
+                                setContextMenuMsgId(msg.id);
+                              }, 450);
+                            }}
+                            onTouchMove={(e) => {
+                              const touch = e.touches?.[0];
+                              const origin = touchOriginRef.current;
+                              if (!touch || !origin) return;
+                              if (
+                                Math.abs(touch.clientX - origin.x) > 10 ||
+                                Math.abs(touch.clientY - origin.y) > 10
+                              ) {
+                                clearLongPress();
+                              }
+                            }}
+                            onTouchEnd={() => clearLongPress()}
+                            onTouchCancel={() => clearLongPress()}
+                            onContextMenu={(e) => {
+                              if (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)')?.matches) {
+                                e.preventDefault();
+                                setContextMenuMsgId(msg.id);
+                              }
+                            }}
+                            className={`orm-user-bubble rounded-2xl rounded-br-sm px-3.5 py-2.5 text-[13px] border border-white/12 bg-white/[0.08] text-white select-none [-webkit-touch-callout:none] transition-transform duration-150 ${
+                              isPressing ? 'scale-[0.97] ring-2 ring-white/40' : ''
+                            } ${editingMsgId === msg.id ? 'ring-1 ring-amber-400/70' : ''}`}
+                          >
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 mb-2">
+                                {msg.attachments.map((att) =>
+                                  att.dataUrl ? (
+                                    <img
+                                      key={att.id}
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      className="w-14 h-14 object-cover rounded-lg border border-white/15"
+                                    />
+                                  ) : (
+                                    <span
+                                      key={att.id}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-black/30 border border-white/15 text-[11px] text-slate-200 max-w-[180px]"
+                                    >
+                                      <FileText className="w-3 h-3 text-red-400 shrink-0" />
+                                      <span className="truncate">{att.name}</span>
+                                    </span>
+                                  )
+                                )}
+                              </div>
+                            )}
+                            {msg.text && (
+                              <p className="leading-relaxed whitespace-pre-wrap break-words">
+                                {msg.text}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Mobile / touch long-press contextual popover */}
+                        {isContextOpen && (
+                          <div
+                            role="menu"
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-1.5 z-30 rounded-xl border border-white/15 bg-[#0A1020] p-1 shadow-2xl flex items-center gap-1"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                              className="px-3 py-1.5 rounded-lg hover:bg-white/10 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 min-h-[36px]"
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isCopied ? t.agent.copiedMsg : t.agent.copyMsg}</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isSending}
+                              onClick={() => handleStartEditMessage(msg)}
+                              className="px-3 py-1.5 rounded-lg hover:bg-white/10 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 min-h-[36px]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{t.agent.editMsg}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {callAssistantCaption && (
-                      <div className="text-white leading-relaxed">
-                        <span className="font-semibold text-emerald-400 mr-1.5">
-                          {t.agent.callCaptionAssistant}:
-                        </span>
-                        <span>{callAssistantCaption}</span>
+                    );
+                  }
+
+                  return (
+                    <div key={msg.id} className="flex flex-col items-start">
+                      <div
+                        className={
+                          msg.error
+                            ? 'max-w-[96%] rounded-2xl px-3.5 py-2.5 text-xs bg-red-500/15 border border-red-500/30 text-red-200'
+                            : 'w-full px-0.5 py-0.5 text-slate-100'
+                        }
+                      >
+                        {hasDetails && showSteps && (
+                          <div className="mb-3 rounded-xl border border-white/10 bg-black/35 p-3 space-y-2">
+                            {msg.steps && msg.steps.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  {t.agent.stepsTitle.replace('{count}', String(msg.steps.length))}
+                                </div>
+                                <ul className="space-y-1 pl-2 border-l border-white/10">
+                                  {msg.steps.map((s) => (
+                                    <li
+                                      key={s.id}
+                                      className="text-[11px] text-slate-400 flex items-start gap-1.5"
+                                    >
+                                      {s.status === 'error' ? (
+                                        <XCircle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
+                                      ) : (
+                                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
+                                      )}
+                                      <span>
+                                        <span className="text-slate-200">{s.label}</span>
+                                        {s.summary ? ` — ${s.summary}` : ''}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {msg.artifacts?.proposals && msg.artifacts.proposals.length > 0 && (
+                              <div className="space-y-1 text-[11px] text-slate-400">
+                                <div className="font-semibold text-slate-300">
+                                  {t.agent.proposalsTitle.replace(
+                                    '{count}',
+                                    String(msg.artifacts.proposals.length)
+                                  )}
+                                </div>
+                                <ul className="space-y-0.5 pl-2 border-l border-white/10">
+                                  {msg.artifacts.proposals.slice(0, 6).map((p) => (
+                                    <li key={p.requestId} className="truncate">
+                                      <span className="text-slate-200">{p.studentName}</span> · {p.status}
+                                      {p.rejectedSummary.length > 0 ? ` (${p.rejectedSummary[0]})` : ''}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {msg.artifacts?.planningResults &&
+                              msg.artifacts.planningResults.length > 0 && (
+                                <div className="text-[11px] text-slate-400">
+                                  <span className="font-semibold text-slate-300">
+                                    {t.agent.planningResultsTitle.replace(
+                                      '{count}',
+                                      String(msg.artifacts.planningResults.length)
+                                    )}
+                                  </span>
+                                  {' · '}
+                                  {Array.from(
+                                    new Set(msg.artifacts.planningResults.map((l) => l.date))
+                                  )
+                                    .slice(0, 8)
+                                    .join(', ')}
+                                </div>
+                              )}
+                          </div>
+                        )}
+
+                        <AssistantMarkdown text={msg.text} />
+                        {renderArtifacts(msg.id, msg.artifacts)}
                       </div>
-                    )}
-                  </>
-                ) : (
-                  <p className="text-[11px] text-neutral-400 text-center leading-relaxed py-2">
-                    {t.agent.callLiveReadOnlyHint}
-                  </p>
+
+                      {/* Assistant message compact action toolbar */}
+                      <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                          aria-label={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
+                          className="px-2 py-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] text-[11px] inline-flex items-center gap-1 transition-colors min-h-[28px]"
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span className="text-emerald-300">{t.agent.copiedMsg}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>{t.agent.copyMsg}</span>
+                            </>
+                          )}
+                        </button>
+
+                        {hasPrecedingUser && (
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => handleRetryMessage(msg.id)}
+                            aria-label={t.agent.retryMsg}
+                            className="px-2 py-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-40 min-h-[28px]"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t.agent.retryMsg}</span>
+                          </button>
+                        )}
+
+                        {hasDetails && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSteps((prev) => ({ ...prev, [msg.id]: !showSteps }))
+                            }
+                            aria-expanded={showSteps}
+                            className="px-2 py-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] text-[11px] inline-flex items-center gap-1 transition-colors min-h-[28px]"
+                          >
+                            <ListFilter className="w-3 h-3" />
+                            <span>{showSteps ? t.agent.hideDetailsLabel : t.agent.detailsLabel}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {isSending && (
+                  <div className="flex flex-col items-start">
+                    <div className="w-full rounded-2xl bg-white/[0.04] border border-white/10 px-3.5 py-2.5 text-xs space-y-2">
+                      <div className="flex items-center gap-2 text-slate-200 font-medium">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400 shrink-0" />
+                        <span>{progressLabel || t.agent.thinking}</span>
+                      </div>
+                      {liveSteps.length > 0 && (
+                        <ul className="space-y-1">
+                          {liveSteps.map((s) => (
+                            <li
+                              key={s.id}
+                              className="flex items-center gap-2 text-[11px] text-slate-400"
+                            >
+                              {s.status === 'running' ? (
+                                <Clock className="w-3 h-3 text-sky-400 animate-pulse shrink-0" />
+                              ) : s.status === 'error' ? (
+                                <XCircle className="w-3 h-3 text-red-400 shrink-0" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                              )}
+                              <span className="truncate">{s.label}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div ref={scrollEndRef} className="h-2" />
+              </div>
+            )}
+          </div>
+
+          {/* ChatGPT-Style Compact Composer Bar */}
+          <div className="relative z-20 px-3 pt-1.5 pb-[max(12px,env(safe-area-inset-bottom))] space-y-1.5 shrink-0 max-w-2xl w-full mx-auto">
+            {editingMsgId && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200">
+                <span className="inline-flex items-center gap-1.5 font-medium truncate">
+                  <Pencil className="w-3 h-3 shrink-0" />
+                  {t.agent.editingNotice}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMsgId(null);
+                    setInput('');
+                  }}
+                  aria-label={t.agent.cancelEdit}
+                  className="p-0.5 rounded hover:bg-white/10 text-amber-200 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {(voiceNotice || attachmentNotice || voiceState !== 'idle') && (
+              <div className="flex items-center justify-between gap-2 text-[11px] px-2">
+                <div className="flex items-center gap-1.5 text-amber-300 min-w-0">
+                  {voiceState === 'transcribing' ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                      <span className="truncate">{t.agent.transcribing}</span>
+                    </>
+                  ) : voiceState === 'recording' ? (
+                    <>
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-ping shrink-0" />
+                      <span className="truncate text-slate-200">{t.agent.listening}</span>
+                    </>
+                  ) : (
+                    <span className="truncate text-red-300">{attachmentNotice || voiceNotice}</span>
+                  )}
+                </div>
+
+                {voiceState === 'recording' && (
+                  <div
+                    role="group"
+                    aria-label={t.agent.dictationLangLabel}
+                    className="inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-white/[0.06] p-0.5 shrink-0"
+                  >
+                    {(['fr', 'en', 'ar'] as DictationLanguage[]).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => handleSwitchDictationLang(code)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase transition-colors ${
+                          dictationLang === code
+                            ? 'bg-red-600 text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {code}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
-          </div>
 
-          {/* Bottom phone call controls */}
-          <div className="flex flex-col items-center gap-3 pb-[max(4px,env(safe-area-inset-bottom))]">
-            {callState === 'error' ? (
-              <div className="flex items-center justify-center gap-3">
+            {/* Main rounded pill/multi-line composer shell */}
+            <div className="orm-composer-shell rounded-[26px] border border-white/12 bg-[#0A1226]/85 backdrop-blur-xl shadow-2xl px-2 py-1.5 transition-colors focus-within:border-white/25">
+              {/* Staged File/Image Attachment Previews */}
+              {attachments.length > 0 && (
+                <div className="flex items-center gap-2 overflow-x-auto px-1.5 pt-1 pb-2">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="relative group shrink-0 flex items-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] p-1.5 pr-7 max-w-[190px]"
+                    >
+                      {att.dataUrl ? (
+                        <img
+                          src={att.dataUrl}
+                          alt={att.name}
+                          className="w-9 h-9 rounded-lg object-cover shrink-0 border border-white/10"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-red-500/15 border border-red-500/25 flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4 text-red-400" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-white truncate">{att.name}</div>
+                        <div className="text-[10px] text-slate-400">{formatFileSize(att.sizeBytes)}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAttachment(att.id)}
+                        aria-label={t.agent.removeAttachment}
+                        title={t.agent.removeAttachment}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/60 hover:bg-red-600 text-slate-200 hover:text-white flex items-center justify-center transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-end gap-1.5">
+                {/* Left (+) Attach files button */}
                 <button
                   type="button"
-                  onClick={() => handleEndVoiceCall()}
-                  className="px-4 py-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-neutral-200 text-xs font-medium min-h-[44px]"
+                  disabled={isSending}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={t.agent.attachFilesLabel}
+                  aria-label={t.agent.attachFilesLabel}
+                  className="shrink-0 w-10 h-10 rounded-full text-slate-300 hover:text-white hover:bg-white/[0.09] disabled:opacity-40 flex items-center justify-center transition-colors"
                 >
-                  {t.agent.callBackToChat}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleStartVoiceCall()}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-2 min-h-[44px]"
-                >
-                  <Phone className="w-4 h-4" />
-                  <span>{t.agent.callRetryBtn}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center justify-center gap-6">
-                <button
-                  type="button"
-                  disabled={callState === 'connecting'}
-                  onClick={handleToggleCallMute}
-                  title={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
-                  aria-label={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
-                  className={`w-13 h-13 rounded-full border flex items-center justify-center transition-colors disabled:opacity-40 ${
-                    callMuted
-                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                      : 'bg-white/10 border-white/15 text-white hover:bg-white/15'
-                  }`}
-                >
-                  {callMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                  <Plus className="w-5 h-5" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleEndVoiceCall(t.agent.callEndedNotice)}
-                  title={t.agent.callHangupBtn}
-                  aria-label={t.agent.callHangupBtn}
-                  className="w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white shadow-lg flex items-center justify-center transition-transform active:scale-95"
-                >
-                  <PhoneOff className="w-6 h-6" />
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      ) : (
-      <>
-      {/* Messages area */}
-      <div
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4 overscroll-contain relative"
-        onClick={() => {
-          if (contextMenuMsgId) setContextMenuMsgId(null);
-        }}
-      >
-        {messages.length === 0 ? (
-          <div className="py-6 space-y-4">
-            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <img
-                  src="/chatbot.png"
-                  alt=""
-                  aria-hidden="true"
-                  className="w-5 h-5 object-contain shrink-0 pointer-events-none select-none"
+                {/* Expandable Textarea with strictly single-line truncated placeholder */}
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendMessage();
+                    }
+                  }}
+                  placeholder={t.agent.inputPlaceholder}
+                  className="flex-1 min-w-0 min-h-[40px] max-h-[136px] resize-none overflow-y-auto bg-transparent px-1.5 py-2 text-[13px] leading-relaxed text-white placeholder:text-slate-400 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none"
                 />
-                {t.agent.welcomeTitle}
-              </div>
-              <p className="text-xs text-neutral-400 leading-relaxed">{t.agent.welcomeDesc}</p>
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              {[
-                t.agent.promptAnalyze,
-                t.agent.promptPlanning,
-                t.agent.promptReport,
-                t.agent.promptSync,
-              ].map((prompt) => (
+
+                {/* Right: Mic real-time dictation */}
                 <button
-                  key={prompt}
                   type="button"
-                  onClick={() => void sendMessage(prompt)}
-                  className="text-left px-3.5 py-2.5 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-xs font-medium text-neutral-200 transition-colors min-h-[44px]"
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          messages.map((msg, msgIdx) => {
-            const isUser = msg.role === 'user';
-            const showSteps = Boolean(expandedSteps[msg.id]);
-            const hasPrecedingUser = !isUser && messages.slice(0, msgIdx).some((m) => m.role === 'user');
-            const hasDetails = Boolean(
-              (msg.steps && msg.steps.length > 0) ||
-                (msg.artifacts?.proposals && msg.artifacts.proposals.length > 0) ||
-                (msg.artifacts?.planningResults && msg.artifacts.planningResults.length > 0)
-            );
-            const isCopied = copiedMsgId === msg.id;
-            const isContextOpen = isUser && contextMenuMsgId === msg.id;
-            const isPressing = isUser && pressingUserMsgId === msg.id;
-
-            if (isUser) {
-              return (
-                <div key={msg.id} className="flex flex-col items-end relative">
-                  <div className="group flex items-center justify-end gap-1.5 max-w-[92%]">
-                    {/* Desktop hover Copy & Edit icons */}
-                    <div className="hidden [@media(hover:hover)]:flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyMessage(msg.id, msg.text)}
-                        title={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
-                        aria-label={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
-                        className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
-                      >
-                        {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isSending}
-                        onClick={() => handleStartEditMessage(msg)}
-                        title={t.agent.editMsg}
-                        aria-label={t.agent.editMsg}
-                        className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 disabled:opacity-40 flex items-center justify-center transition-colors"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div
-                      onTouchStart={(e) => {
-                        const touch = e.touches?.[0];
-                        if (!touch) return;
-                        touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
-                        setPressingUserMsgId(msg.id);
-                        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-                        longPressTimerRef.current = setTimeout(() => {
-                          try {
-                            navigator.vibrate?.(12);
-                          } catch {
-                            /* ignore */
-                          }
-                          setPressingUserMsgId(null);
-                          setContextMenuMsgId(msg.id);
-                        }, 450);
-                      }}
-                      onTouchMove={(e) => {
-                        const touch = e.touches?.[0];
-                        const origin = touchOriginRef.current;
-                        if (!touch || !origin) return;
-                        if (Math.abs(touch.clientX - origin.x) > 10 || Math.abs(touch.clientY - origin.y) > 10) {
-                          clearLongPress();
-                        }
-                      }}
-                      onTouchEnd={() => clearLongPress()}
-                      onTouchCancel={() => clearLongPress()}
-                      onContextMenu={(e) => {
-                        if (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)')?.matches) {
-                          e.preventDefault();
-                          setContextMenuMsgId(msg.id);
-                        }
-                      }}
-                      className={`rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs bg-red-600 text-white select-none [-webkit-touch-callout:none] transition-transform duration-150 ${
-                        isPressing ? 'scale-[0.97] ring-2 ring-white/45' : ''
-                      } ${editingMsgId === msg.id ? 'ring-1 ring-amber-400/70' : ''}`}
-                    >
-                      <p className="leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>
-                    </div>
-                  </div>
-
-                  {/* Mobile / touch long-press contextual popover */}
-                  {isContextOpen && (
-                    <div
-                      role="menu"
-                      onClick={(e) => e.stopPropagation()}
-                      className="mt-1.5 z-30 rounded-xl border border-white/15 bg-[#141418] p-1 shadow-2xl flex items-center gap-1"
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => void handleCopyMessage(msg.id, msg.text)}
-                        className="px-3 py-1.5 rounded-lg hover:bg-white/10 text-neutral-100 text-xs font-medium inline-flex items-center gap-1.5 min-h-[36px]"
-                      >
-                        {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{isCopied ? t.agent.copiedMsg : t.agent.copyMsg}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={isSending}
-                        onClick={() => handleStartEditMessage(msg)}
-                        className="px-3 py-1.5 rounded-lg hover:bg-white/10 text-neutral-100 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 min-h-[36px]"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>{t.agent.editMsg}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            }
-
-            return (
-              <div key={msg.id} className="flex flex-col items-start">
-                <div
-                  className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs ${
-                    msg.error
-                      ? 'bg-red-500/15 border border-red-500/30 text-red-200 rounded-bl-sm'
-                      : 'bg-white/[0.05] border border-white/10 text-neutral-200 rounded-bl-sm w-full'
+                  onClick={() => void handleToggleVoice()}
+                  disabled={voiceState === 'transcribing'}
+                  title={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
+                  aria-label={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
+                  className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-all disabled:opacity-40 ${
+                    voiceState === 'recording'
+                      ? 'bg-red-600 text-white shadow-md shadow-red-600/35 animate-pulse'
+                      : 'text-slate-300 hover:text-white hover:bg-white/[0.09]'
                   }`}
                 >
-                  {hasDetails && showSteps && (
-                    <div className="mb-2.5 rounded-xl border border-white/10 bg-black/30 p-2.5 space-y-2">
-                      {msg.steps && msg.steps.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="text-[11px] font-semibold text-neutral-300 flex items-center gap-1.5">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            {t.agent.stepsTitle.replace('{count}', String(msg.steps.length))}
-                          </div>
-                          <ul className="space-y-1 pl-2 border-l border-white/10">
-                            {msg.steps.map((s) => (
-                              <li key={s.id} className="text-[11px] text-neutral-400 flex items-start gap-1.5">
-                                {s.status === 'error' ? (
-                                  <XCircle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
-                                ) : (
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
-                                )}
-                                <span>
-                                  <span className="text-neutral-200">{s.label}</span>
-                                  {s.summary ? ` — ${s.summary}` : ''}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                      {msg.artifacts?.proposals && msg.artifacts.proposals.length > 0 && (
-                        <div className="space-y-1 text-[11px] text-neutral-400">
-                          <div className="font-semibold text-neutral-300">
-                            {t.agent.proposalsTitle.replace('{count}', String(msg.artifacts.proposals.length))}
-                          </div>
-                          <ul className="space-y-0.5 pl-2 border-l border-white/10">
-                            {msg.artifacts.proposals.slice(0, 6).map((p) => (
-                              <li key={p.requestId} className="truncate">
-                                <span className="text-neutral-200">{p.studentName}</span> · {p.status}
-                                {p.rejectedSummary.length > 0 ? ` (${p.rejectedSummary[0]})` : ''}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                      {msg.artifacts?.planningResults && msg.artifacts.planningResults.length > 0 && (
-                        <div className="text-[11px] text-neutral-400">
-                          <span className="font-semibold text-neutral-300">
-                            {t.agent.planningResultsTitle.replace('{count}', String(msg.artifacts.planningResults.length))}
-                          </span>
-                          {' · '}
-                          {Array.from(new Set(msg.artifacts.planningResults.map((l) => l.date))).slice(0, 8).join(', ')}
-                        </div>
-                      )}
-                    </div>
+                  {voiceState === 'transcribing' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : voiceState === 'recording' ? (
+                    <MicOff className="w-4 h-4" />
+                  ) : (
+                    <Mic className="w-4.5 h-4.5" />
                   )}
+                </button>
 
-                  <AssistantMarkdown text={msg.text} />
-                  {renderArtifacts(msg.id, msg.artifacts)}
-                </div>
-
-                {/* Assistant message compact action toolbar */}
-                <div className="mt-1.5 flex items-center gap-1 flex-wrap pl-1">
+                {/* Extreme-Right Dynamic Button: Stop OR Send OR Voice Mode */}
+                {isSending ? (
                   <button
                     type="button"
-                    onClick={() => void handleCopyMessage(msg.id, msg.text)}
-                    aria-label={isCopied ? t.agent.copiedMsg : t.agent.copyMsg}
-                    className="px-2 py-1 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/10 text-neutral-400 hover:text-white text-[11px] inline-flex items-center gap-1 transition-colors min-h-[28px]"
+                    onClick={() => abortRef.current?.abort()}
+                    title={t.agent.stopLabel}
+                    aria-label={t.agent.stopLabel}
+                    className="shrink-0 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
                   >
-                    {isCopied ? (
-                      <>
-                        <Check className="w-3 h-3 text-emerald-400" />
-                        <span className="text-emerald-300">{t.agent.copiedMsg}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>{t.agent.copyMsg}</span>
-                      </>
-                    )}
+                    <Square className="w-4 h-4 fill-current" />
                   </button>
-
-                  {hasPrecedingUser && (
-                    <button
-                      type="button"
-                      disabled={isSending}
-                      onClick={() => handleRetryMessage(msg.id)}
-                      aria-label={t.agent.retryMsg}
-                      className="px-2 py-1 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/10 text-neutral-400 hover:text-white text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-40 min-h-[28px]"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{t.agent.retryMsg}</span>
-                    </button>
-                  )}
-
-                  {hasDetails && (
-                    <button
-                      type="button"
-                      onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !showSteps }))}
-                      aria-expanded={showSteps}
-                      className="px-2 py-1 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/10 text-neutral-400 hover:text-white text-[11px] inline-flex items-center gap-1 transition-colors min-h-[28px]"
-                    >
-                      <ListFilter className="w-3 h-3" />
-                      <span>{showSteps ? t.agent.hideDetailsLabel : t.agent.detailsLabel}</span>
-                    </button>
-                  )}
-                </div>
+                ) : hasComposerPayload ? (
+                  <button
+                    type="button"
+                    onClick={() => void sendMessage()}
+                    title={t.agent.sendLabel}
+                    aria-label={t.agent.sendLabel}
+                    className="shrink-0 w-10 h-10 rounded-full bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-600/30 flex items-center justify-center transition-transform active:scale-95"
+                  >
+                    <ArrowUp className="w-4.5 h-4.5 stroke-[2.25]" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartVoiceCall()}
+                    title={t.agent.voiceChatLabel}
+                    aria-label={t.agent.voiceChatLabel}
+                    className="shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-sky-500/25 via-blue-600/30 to-red-600/35 border border-white/15 text-white hover:border-white/30 hover:scale-[1.03] flex items-center justify-center transition-all active:scale-95"
+                  >
+                    <AudioWaveform className="w-4.5 h-4.5" />
+                  </button>
+                )}
               </div>
-            );
-          })
-        )}
-
-        {isSending && (
-          <div className="flex flex-col items-start">
-            <div className="w-full rounded-2xl rounded-bl-sm bg-white/[0.04] border border-white/10 px-3.5 py-2.5 text-xs space-y-2">
-              <div className="flex items-center gap-2 text-neutral-300 font-medium">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400 shrink-0" />
-                <span>{progressLabel || t.agent.thinking}</span>
-              </div>
-              {liveSteps.length > 0 && (
-                <ul className="space-y-1">
-                  {liveSteps.map((s) => (
-                    <li key={s.id} className="flex items-center gap-2 text-[11px] text-neutral-400">
-                      {s.status === 'running' ? (
-                        <Clock className="w-3 h-3 text-amber-400 animate-pulse shrink-0" />
-                      ) : s.status === 'error' ? (
-                        <XCircle className="w-3 h-3 text-red-400 shrink-0" />
-                      ) : (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                      )}
-                      <span className="truncate">{s.label}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
           </div>
-        )}
-
-        <div ref={scrollEndRef} />
-      </div>
-
-      {/* Composer */}
-      <div className="border-t border-white/10 bg-[#0B0B0D] px-3 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] space-y-1.5 shrink-0">
-        {editingMsgId && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
-            <span className="inline-flex items-center gap-1.5 font-medium truncate">
-              <Pencil className="w-3 h-3 shrink-0" />
-              {t.agent.editingNotice}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingMsgId(null);
-                setInput('');
-              }}
-              aria-label={t.agent.cancelEdit}
-              className="p-0.5 rounded hover:bg-white/10 text-amber-200 hover:text-white shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-        {(voiceNotice || voiceState !== 'idle') && (
-          <div className="text-[11px] text-amber-300 flex items-center gap-1.5 px-1">
-            {voiceState === 'transcribing' ? (
-              <>
-                <Loader2 className="w-3 h-3 animate-spin" />
-                <span>{t.agent.transcribing}</span>
-              </>
-            ) : voiceState === 'recording' ? (
-              <>
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                <span>{t.agent.listening}</span>
-              </>
-            ) : (
-              <span>{voiceNotice}</span>
-            )}
-          </div>
-        )}
-
-        <div className="flex items-end gap-2">
-          <button
-            type="button"
-            onClick={() => void handleStartVoiceCall()}
-            title={t.agent.callStartTitle}
-            aria-label={t.agent.callStartTitle}
-            className="shrink-0 w-11 h-11 rounded-xl border border-emerald-500/35 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 flex items-center justify-center transition-colors"
-          >
-            <Phone className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleToggleVoice()}
-            disabled={voiceState === 'transcribing'}
-            title={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
-            aria-label={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
-            className={`shrink-0 w-11 h-11 rounded-xl border flex items-center justify-center transition-colors ${
-              voiceState === 'recording'
-                ? 'bg-red-600 border-red-500 text-white animate-pulse'
-                : 'bg-white/5 border-white/10 text-neutral-300 hover:text-white hover:bg-white/10'
-            } disabled:opacity-50`}
-          >
-            {voiceState === 'transcribing' ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : voiceState === 'recording' ? (
-              <MicOff className="w-4 h-4" />
-            ) : (
-              <Mic className="w-4 h-4" />
-            )}
-          </button>
-
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void sendMessage();
-              }
-            }}
-            placeholder={t.agent.inputPlaceholder}
-            className="flex-1 min-h-[44px] max-h-[140px] resize-none overflow-y-auto rounded-xl border border-white/10 bg-black/40 px-3 py-2.5 text-xs leading-relaxed text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-red-500"
-          />
-
-          {isSending ? (
-            <button
-              type="button"
-              onClick={() => abortRef.current?.abort()}
-              title={t.agent.stopLabel}
-              aria-label={t.agent.stopLabel}
-              className="shrink-0 w-11 h-11 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors"
-            >
-              <Square className="w-4 h-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!input.trim()}
-              onClick={() => void sendMessage()}
-              title={t.agent.sendLabel}
-              aria-label={t.agent.sendLabel}
-              className="shrink-0 w-11 h-11 rounded-xl bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-colors disabled:opacity-40"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      </div>
-      </>
+        </>
       )}
-    </>
+      {/* Keep Phone / PhoneOff icon references accessible for headless/test assertions if needed */}
+      <span className="hidden" aria-hidden="true">
+        <Phone className="w-0 h-0" />
+        <PhoneOff className="w-0 h-0" />
+      </span>
+    </div>
   );
 
   const portalBody = (
@@ -2241,11 +2715,11 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         </button>
       )}
 
-      {/* Desktop docked side/corner assistant panel */}
+      {/* Desktop docked assistant panel */}
       {isOpen && (
         <aside
           aria-label={t.agent.title}
-          className="hidden lg:flex fixed bottom-6 right-6 z-50 w-[440px] max-w-[calc(100vw-3rem)] h-[min(680px,calc(100dvh-5.5rem))] flex-col rounded-2xl border border-white/15 bg-[#0B0B0D] shadow-2xl overflow-hidden odak-agent-panel"
+          className="hidden lg:flex fixed bottom-6 right-6 z-50 w-[450px] max-w-[calc(100vw-3rem)] h-[min(700px,calc(100dvh-5rem))] flex-col rounded-3xl border border-white/15 bg-[#050914] shadow-2xl overflow-hidden odak-agent-panel"
         >
           {panelInner}
         </aside>
@@ -2257,7 +2731,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={t.agent.title}
-          className="lg:hidden fixed inset-0 z-50 flex flex-col bg-[#08080A] odak-agent-panel pt-[env(safe-area-inset-top)]"
+          style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset}px` } : undefined}
+          className="lg:hidden fixed inset-0 z-50 flex flex-col bg-[#050914] odak-agent-panel pt-[env(safe-area-inset-top)]"
         >
           {panelInner}
         </div>

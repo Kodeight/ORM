@@ -164,6 +164,7 @@ export class AIClient {
   static async streamAgentChat(
     params: {
       message: string;
+      attachments?: AgentAttachmentPayload[];
       history: AgentHistoryItem[];
       activeSessionId?: string;
       language: 'fr' | 'en';
@@ -178,6 +179,7 @@ export class AIClient {
       signal: params.signal,
       body: JSON.stringify({
         message: params.message,
+        attachments: params.attachments && params.attachments.length > 0 ? params.attachments : undefined,
         history: params.history,
         activeSessionId: params.activeSessionId,
         language: params.language,
@@ -306,7 +308,7 @@ export class AIClient {
   static transcribeAgentAudio(
     audioBase64: string,
     mimeType: string,
-    language: 'fr' | 'en' = 'fr'
+    language: 'fr' | 'en' | 'ar' = 'fr'
   ): Promise<{ success: boolean; transcript: string; model: string }> {
     return postAI<{ success: boolean; transcript: string; model: string }>('/agent/transcribe', {
       audioBase64,
@@ -314,6 +316,12 @@ export class AIClient {
       language,
     });
   }
+}
+
+export interface AgentAttachmentPayload {
+  name: string;
+  mimeType: string;
+  data: string;
 }
 
 export interface AgentHistoryItem {

@@ -223,6 +223,13 @@ html[data-theme="light"] .odak-select {
 html[data-theme="light"] .odak-select {
   background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3e%3cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M19 9l-7 7-7-7'/%3e%3c/svg%3e");
 }
+@media (max-width: 639px) {
+  .odak-select.odak-select-compact-mobile {
+    padding: 0 1.85rem 0 0.625rem;
+    background-position: right 0.5rem center;
+    background-size: 1rem 1rem;
+  }
+}
 
 /* Portaled option list for the custom dark select (native option menus cannot
    be themed on desktop). */
@@ -1106,11 +1113,10 @@ html[data-theme="light"] .odak-mobile-capsule {
   background-color: #ffffff;
   border-color: var(--border-hairline);
   box-shadow: var(--shadow-popover), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --orm-nav-line-edge: rgba(220, 38, 38, 0.45);
-  --orm-nav-line-mid: rgba(220, 38, 38, 0.72);
-  --orm-nav-line-crown: rgba(220, 38, 38, 0.92);
-  --orm-nav-line-peak: rgba(220, 38, 38, 1);
-  --orm-nav-line-glow: rgba(220, 38, 38, 0.14);
+  --orm-nav-line-edge: rgba(220, 38, 38, 0.30);
+  --orm-nav-line-mid: rgba(220, 38, 38, 0.60);
+  --orm-nav-line-crown: rgba(220, 38, 38, 0.88);
+  --orm-nav-line-peak: rgba(220, 38, 38, 0.98);
 }
 
 html[data-theme="light"] .odak-agent-panel {
@@ -1159,3 +1165,100 @@ html[data-theme="light"] .odak-agent-panel .odak-agent-markdown blockquote {
   background-color: #f8fafc;
   color: #475569;
 }
+
+/* ORM AI Ambient Fluid Gradient & Futuristic Voice Field */
+@keyframes orm-ambient-drift-a {
+  0%, 100% {
+    transform: translate3d(-6%, -4%, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(7%, 6%, 0) scale(1.08) rotate(10deg);
+  }
+}
+@keyframes orm-ambient-drift-b {
+  0%, 100% {
+    transform: translate3d(6%, 5%, 0) scale(1.04) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-8%, -5%, 0) scale(0.95) rotate(-12deg);
+  }
+}
+@keyframes orm-ribbon-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.04);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+@keyframes orm-ribbon-counter {
+  0% {
+    transform: rotate(360deg) scale(1.03);
+  }
+  50% {
+    transform: rotate(180deg) scale(0.96);
+  }
+  100% {
+    transform: rotate(0deg) scale(1.03);
+  }
+}
+.orm-ambient-layer-a {
+  animation: orm-ambient-drift-a 16s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.orm-ambient-layer-b {
+  animation: orm-ambient-drift-b 20s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.orm-voice-ribbon-a {
+  animation: orm-ribbon-spin 18s linear infinite;
+  will-change: transform;
+}
+.orm-voice-ribbon-b {
+  animation: orm-ribbon-counter 24s linear infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orm-ambient-layer-a,
+  .orm-ambient-layer-b,
+  .orm-voice-ribbon-a,
+  .orm-voice-ribbon-b {
+    animation: none !important;
+  }
+}
+
+/* Light-mode readable contrast overrides for redesigned deep-navy ORM AI panel */
+html[data-theme="light"] .odak-agent-panel .orm-chat-surface {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+html[data-theme="light"] .odak-agent-panel .orm-composer-shell {
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.10);
+}
+html[data-theme="light"] .odak-agent-panel .orm-user-bubble {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  color: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .odak-agent-panel .orm-user-bubble p {
+  color: #f8fafc;
+}
+html[data-theme="light"] .odak-agent-panel .orm-suggestion-chip {
+  background-color: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #1e293b;
+}
+html[data-theme="light"] .odak-agent-panel .orm-suggestion-chip:hover {
+  background-color: #ffffff;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+html[data-theme="light"] .odak-agent-panel .orm-archive-drawer {
+  background-color: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.10);
+}
+

@@ -184,5 +184,42 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
     requests.includes('truncate') && header.includes('truncate')
   );
 
+  // 8. Dashboard mobile filter layout: compact two-column grid (Level left,
+  // Teacher right) below sm, preserving desktop hidden sm:flex bar untouched.
+  const mobileDashIdx = dashboard.indexOf('sm:hidden p-2.5');
+  const desktopDashIdx = dashboard.indexOf('hidden sm:flex flex-wrap items-center justify-between gap-3 p-2.5');
+  const mobileDashSlice =
+    mobileDashIdx !== -1 && desktopDashIdx > mobileDashIdx
+      ? dashboard.slice(mobileDashIdx, desktopDashIdx)
+      : '';
+  check(
+    'Dashboard splits mobile two-column filter bar (sm:hidden) from untouched desktop bar (hidden sm:flex)',
+    mobileDashIdx !== -1 && desktopDashIdx > mobileDashIdx,
+    'missing dedicated mobile/desktop filter split'
+  );
+  check(
+    'Dashboard mobile filter uses bounded minmax grid columns (level left, teacher right) with aligned labels',
+    mobileDashSlice.includes('grid-cols-[minmax(0,1.48fr)_minmax(0,1fr)]') &&
+      mobileDashSlice.includes('min-[410px]:grid-cols-[minmax(0,1.36fr)_minmax(0,1fr)]') &&
+      mobileDashSlice.includes('min-h-[18px]') &&
+      mobileDashSlice.includes('max-[409px]:hidden')
+  );
+  check(
+    'Dashboard mobile level track fits all 5 options without horizontal scrolling and keeps ORM red active styling',
+    mobileDashSlice.includes('odak-level-track') &&
+      mobileDashSlice.includes('grid-cols-[1.28fr_repeat(4,1fr)]') &&
+      mobileDashSlice.includes('SUPPORTED_DASHBOARD_LEVELS.map') &&
+      mobileDashSlice.includes('whitespace-nowrap') &&
+      mobileDashSlice.includes('bg-red-600 text-white') &&
+      !mobileDashSlice.includes('overflow-x-auto')
+  );
+  check(
+    'Dashboard mobile teacher select prevents column blowout via min-w-0, truncate, h-[44px], and compact chevron insets',
+    mobileDashSlice.includes('odak-select-compact-mobile') &&
+      mobileDashSlice.includes('w-full min-w-0 max-w-full h-[44px]') &&
+      mobileDashSlice.includes('truncate') &&
+      css.includes('.odak-select.odak-select-compact-mobile')
+  );
+
   return { passed, failed, logs };
 }

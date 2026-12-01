@@ -356,7 +356,92 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           config={{ material: 'regular', borderRadius: 12, appearance: 'dark', refractionMode: 'css' }}
           className="odak-liquid-host"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 p-2.5">
+          {/* Mobile compact two-column filter layout: Level (left) + Teacher (right) */}
+          <div className="sm:hidden p-2.5 space-y-2">
+            <div className="grid grid-cols-[minmax(0,1.48fr)_minmax(0,1fr)] min-[410px]:grid-cols-[minmax(0,1.36fr)_minmax(0,1fr)] gap-2 min-[410px]:gap-3 items-end">
+              {/* Left column — Level selector */}
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 mb-1.5 pl-0.5 min-h-[18px]">
+                  <Filter className="w-3 h-3 text-neutral-400 shrink-0" />
+                  <span className="text-[11px] font-semibold text-neutral-300 leading-none truncate">
+                    {d.levelFilter.replace(/\s*:\s*$/, '')}
+                  </span>
+                </div>
+                <div className="odak-level-track grid grid-cols-[1.28fr_repeat(4,1fr)] items-center gap-0.5 bg-black/40 border border-white/10 rounded-xl p-[3px] min-[410px]:p-1 h-[44px] w-full">
+                  <button
+                    type="button"
+                    onClick={() => setLevelFilter('ALL')}
+                    className={`h-full rounded-[9px] text-[11px] min-[410px]:text-xs font-medium whitespace-nowrap flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                      levelFilter === 'ALL'
+                        ? 'bg-white/12 text-white font-semibold shadow-xs odak-level-all-active'
+                        : 'text-neutral-400 hover:text-white hover:bg-white/5 odak-segmented-idle'
+                    }`}
+                  >
+                    {d.allLevels}
+                  </button>
+                  {SUPPORTED_DASHBOARD_LEVELS.map((lvl) => (
+                    <button
+                      type="button"
+                      key={lvl}
+                      onClick={() => setLevelFilter(lvl)}
+                      className={`h-full rounded-[9px] text-[11px] min-[410px]:text-xs font-medium whitespace-nowrap flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                        levelFilter === lvl
+                          ? 'bg-red-600 text-white font-semibold shadow-xs'
+                          : 'text-neutral-400 hover:text-white hover:bg-white/5 odak-segmented-idle'
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Right column — Teacher dropdown */}
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1 mb-1.5 px-0.5 min-h-[18px]">
+                  <span className="text-[11px] font-semibold text-neutral-300 leading-none truncate">
+                    {t.common.teacher}
+                  </span>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      title={d.resetFilters}
+                      aria-label={d.resetFilters}
+                      className="text-[10px] font-semibold text-red-400 hover:text-red-300 transition cursor-pointer inline-flex items-center gap-1 shrink-0 leading-none active:scale-95"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span className="max-[409px]:hidden">{d.resetFilters}</span>
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={teacherFilter}
+                  onChange={(e) => setTeacherFilter(e.target.value)}
+                  aria-label={d.allTeachers}
+                  className="odak-select odak-select-compact-mobile w-full min-w-0 max-w-full h-[44px] text-[11.5px] min-[410px]:text-xs font-medium rounded-xl truncate"
+                >
+                  <option value="ALL">
+                    {teacherOptions.length > 0 ? d.allTeachersCount.replace('{count}', String(teacherOptions.length)) : d.allTeachers}
+                  </option>
+                  {teacherOptions.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {requests.length === 0 && (
+              <div className="text-[11px] px-0.5">
+                <span className="text-amber-300">{d.noImportedData}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop / tablet filter layout (unchanged) */}
+          <div className="hidden sm:flex flex-wrap items-center justify-between gap-3 p-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-neutral-300 flex items-center gap-1.5 pl-1.5 mr-1">
                 <Filter className="w-3.5 h-3.5 text-neutral-400" />

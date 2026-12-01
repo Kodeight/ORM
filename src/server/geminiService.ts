@@ -808,6 +808,168 @@ export interface AgentConversationMessage {
   text: string;
 }
 
+export interface RawAgentAttachmentInput {
+  name?: unknown;
+  mimeType?: unknown;
+  data?: unknown;
+}
+
+export interface ValidatedAgentAttachment {
+  name: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' | 'text/plain' | 'text/csv' | 'text/markdown' | 'application/json';
+  kind: 'inline' | 'text';
+  base64?: string;
+  textContent?: string;
+  byteLength: number;
+}
+
+const MAX_AGENT_ATTACHMENTS = 4;
+const MAX_AGENT_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB decoded binary per image/PDF
+const MAX_AGENT_TEXT_BYTES = 512 * 1024; // 512 KB per text/CSV/JSON doc
+const MAX_AGENT_TOTAL_BYTES = 6 * 1024 * 1024; // 6 MB decoded total per turn
+const ALLOWED_TEXT_MIMES = new Set(['text/plain', 'text/csv', 'text/markdown', 'application/json']);
+
+function sanitizeAttachmentName(rawName: unknown, fallbackIndex: number): string {
+  const s = typeof rawName === 'string' ? rawName : '';
+  const base = s.split(/[/\\]/).pop() || '';
+  const cleaned = base.replace(/[\x00-\x1f<>:"|?*]/g, '_').trim().slice(0, 100);
+  return cleaned || `attachment_${fallbackIndex + 1}`;
+}
+
+function sniffBinaryMagicMime(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' | null {
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  const head = buf.subarray(0, 16).toString('latin1');
+  if (head.includes('%PDF-')) {
+    return 'application/pdf';
+  }
+  return null;
+}
+
+function isCleanUtf8Text(buf: Buffer): boolean {
+  for (let i = 0; i < buf.length; i++) {
+    const b = buf[i];
+    if (b === 0x00) return false;
+    if (b < 0x09 || (b > 0x0d && b < 0x20)) return false;
+  }
+  const decoded = buf.toString('utf-8');
+  return !decoded.includes('\ufffd') || buf.length < 4096;
+}
+
+/**
+ * Strictly validates user-uploaded attachments server-side (never trusting
+ * client-provided MIME type, filename, or reported size).
+ */
+export function validateAgentAttachments(raw: unknown): ValidatedAgentAttachment[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new GeminiError('GEMINI_BAD_RESPONSE', 'Format des pièces jointes invalide.', false);
+  }
+  if (raw.length > MAX_AGENT_ATTACHMENTS) {
+    throw new GeminiError(
+      'GEMINI_BAD_RESPONSE',
+      `Maximum ${MAX_AGENT_ATTACHMENTS} pièces jointes par message.`,
+      false
+    );
+  }
+  const validated: ValidatedAgentAttachment[] = [];
+  let totalBytes = 0;
+
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') {
+      throw new GeminiError('GEMINI_BAD_RESPONSE', 'Pièce jointe invalide.', false);
+    }
+    const obj = item as RawAgentAttachmentInput;
+    const rawData = typeof obj.data === 'string' ? obj.data.trim() : '';
+    const cleanB64 = rawData.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    if (!cleanB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64)) {
+      throw new GeminiError('GEMINI_BAD_RESPONSE', 'Contenu de pièce jointe invalide.', false);
+    }
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.byteLength === 0) {
+      throw new GeminiError('GEMINI_BAD_RESPONSE', 'Pièce jointe vide refusée.', false);
+    }
+    totalBytes += buf.byteLength;
+    if (totalBytes > MAX_AGENT_TOTAL_BYTES) {
+      throw new GeminiError(
+        'GEMINI_BAD_RESPONSE',
+        'Taille totale des pièces jointes trop élevée (max 6 Mo).',
+        false
+      );
+    }
+
+    const safeName = sanitizeAttachmentName(obj.name, i);
+    const claimedMime = typeof obj.mimeType === 'string' ? obj.mimeType.split(';')[0].trim().toLowerCase() : '';
+    const sniffed = sniffBinaryMagicMime(buf);
+
+    if (sniffed) {
+      if (buf.byteLength > MAX_AGENT_BINARY_BYTES) {
+        throw new GeminiError(
+          'GEMINI_BAD_RESPONSE',
+          `Fichier « ${safeName} » trop volumineux (max 4 Mo).`,
+          false
+        );
+      }
+      validated.push({
+        name: safeName,
+        mimeType: sniffed,
+        kind: 'inline',
+        base64: buf.toString('base64'),
+        byteLength: buf.byteLength,
+      });
+      continue;
+    }
+
+    if (ALLOWED_TEXT_MIMES.has(claimedMime) && isCleanUtf8Text(buf)) {
+      if (buf.byteLength > MAX_AGENT_TEXT_BYTES) {
+        throw new GeminiError(
+          'GEMINI_BAD_RESPONSE',
+          `Document texte « ${safeName} » trop volumineux (max 512 Ko).`,
+          false
+        );
+      }
+      validated.push({
+        name: safeName,
+        mimeType: claimedMime as ValidatedAgentAttachment['mimeType'],
+        kind: 'text',
+        textContent: buf.toString('utf-8').slice(0, 24000),
+        byteLength: buf.byteLength,
+      });
+      continue;
+    }
+
+    throw new GeminiError(
+      'GEMINI_BAD_RESPONSE',
+      `Type de fichier non pris en charge pour « ${safeName} ». Formats acceptés : PNG, JPEG, WebP, PDF, TXT, CSV, JSON, MD.`,
+      false
+    );
+  }
+
+  return validated;
+}
+
 export interface AgentToolStepLog {
   id: string;
   toolName: string;
@@ -1053,6 +1215,7 @@ async function defaultAgentProviderStep(args: {
 
 export async function runORMAgentTurn(params: {
   message: string;
+  attachments?: ValidatedAgentAttachment[];
   history?: AgentConversationMessage[];
   toolContext: AgentToolContext;
   todayAlgiers: string;
@@ -1064,7 +1227,8 @@ export async function runORMAgentTurn(params: {
   signal?: AbortSignal;
 }): Promise<AgentTurnResponse> {
   const userMessage = (params.message || '').trim().slice(0, 4000);
-  if (!userMessage) {
+  const attachments = params.attachments || [];
+  if (!userMessage && attachments.length === 0) {
     throw new GeminiError('GEMINI_BAD_RESPONSE', 'Message vide.', false);
   }
   if (params.signal?.aborted) {
@@ -1098,9 +1262,27 @@ export async function runORMAgentTurn(params: {
       parts: [{ text: m.text.trim().slice(0, 2500) }],
     }));
 
+  const userParts: Part[] = [];
+  for (const att of attachments) {
+    if (att.kind === 'inline' && att.base64) {
+      userParts.push({ inlineData: { data: att.base64, mimeType: att.mimeType } });
+    } else if (att.kind === 'text' && att.textContent !== undefined) {
+      userParts.push({
+        text: `[Attached document: ${att.name} (${att.mimeType})]\n${att.textContent}`,
+      });
+    }
+  }
+  userParts.push({
+    text:
+      userMessage ||
+      (lang === 'en'
+        ? 'Please analyze the attached file(s) in the context of ORM operations.'
+        : 'Veuillez analyser les pièces jointes ci-dessus dans le contexte des opérations ORM.'),
+  });
+
   const contents: Content[] = [
     ...safeHistory,
-    { role: 'user', parts: [{ text: userMessage }] },
+    { role: 'user', parts: userParts },
   ];
 
   const toolSteps: AgentToolStepLog[] = [];
@@ -1255,7 +1437,7 @@ const MAX_AUDIO_BASE64_LEN = 16 * 1024 * 1024; // ~12MB binary audio limit
 export async function transcribeVoiceAudio(
   audioBase64: string,
   mimeType: string,
-  opts?: { language?: 'fr' | 'en'; generate?: AudioTranscribeGenerateFn; timeoutMs?: number }
+  opts?: { language?: 'fr' | 'en' | 'ar'; generate?: AudioTranscribeGenerateFn; timeoutMs?: number }
 ): Promise<{ transcript: string; model: string }> {
   const cleanB64 = String(audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
   if (!cleanB64) {

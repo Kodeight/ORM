@@ -31,6 +31,8 @@ import {
   suggestGroupMatch,
   summarizeWorkload,
   transcribeVoiceAudio,
+  validateAgentAttachments,
+  ValidatedAgentAttachment,
   ValidatedProposalInput,
 } from './geminiService.ts';
 import { AuthenticatedUser } from './auth.ts';
@@ -560,9 +562,22 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       });
     }
 
-    const { message, history, activeSessionId, language, stream } = req.body || {};
-    if (typeof message !== 'string' || !message.trim()) {
-      return res.status(400).json({ error: 'MISSING_MESSAGE', message: 'Veuillez saisir un message.' });
+    const { message, attachments, history, activeSessionId, language, stream } = req.body || {};
+    const textMessage = typeof message === 'string' ? message : '';
+    let validatedAttachments: ValidatedAgentAttachment[] = [];
+    try {
+      validatedAttachments = validateAgentAttachments(attachments);
+    } catch (attErr: any) {
+      return res.status(400).json({
+        error: 'INVALID_ATTACHMENT',
+        message: attErr instanceof GeminiError ? attErr.message : 'Pièce jointe invalide.',
+      });
+    }
+    if (!textMessage.trim() && validatedAttachments.length === 0) {
+      return res.status(400).json({
+        error: 'MISSING_MESSAGE',
+        message: 'Veuillez saisir un message ou joindre un fichier.',
+      });
     }
 
     const lang: 'fr' | 'en' = language === 'en' ? 'en' : 'fr';
@@ -618,7 +633,8 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       }, 4000);
       try {
         const result = await runORMAgentTurn({
-          message,
+          message: textMessage,
+          attachments: validatedAttachments,
           history: cleanHistory,
           toolContext: ctx,
           todayAlgiers: getTodayInAlgiers(),
@@ -651,7 +667,8 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
 
     try {
       const result = await runORMAgentTurn({
-        message,
+        message: textMessage,
+        attachments: validatedAttachments,
         history: cleanHistory,
         toolContext: ctx,
         todayAlgiers: getTodayInAlgiers(),
@@ -743,8 +760,10 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       return res.status(400).json({ error: 'MISSING_AUDIO', message: 'Enregistrement audio requis.' });
     }
     try {
+      const langOpt: 'fr' | 'en' | 'ar' =
+        language === 'en' ? 'en' : language === 'ar' ? 'ar' : 'fr';
       const out = await transcribeVoiceAudio(audioBase64, String(mimeType || 'audio/webm'), {
-        language: language === 'en' ? 'en' : 'fr',
+        language: langOpt,
       });
       return res.json({ success: true, ...out });
     } catch (err: any) {

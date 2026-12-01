@@ -1,0 +1,1316 @@
+ORM AI — Complete Chatbot Experience Redesign & Voice Interaction Master Prompt
+
+Objective
+
+Redesign the ORM chatbot into a premium, modern, multimodal AI assistant inspired by the usability of the ChatGPT app, the fluid ambient gradients and transitions of Gemini, and the futuristic voice-assistant visuals from the provided Pinterest references.
+
+This is a complete chatbot experience redesign, not just a UI refresh.
+
+The goal is to create an assistant that feels intelligent, fluid, immersive, and genuinely useful for managing ORM operations, while maintaining a clean interface suitable for everyday administrative work.
+
+The experience should combine:
+
+* ChatGPT-like usability and chat interaction.
+* Gemini-inspired fluid gradient animations and ambient atmosphere.
+* Futuristic, immersive voice interaction inspired by the provided Pinterest references.
+* A minimal, premium dark interface.
+* Fully functional text, attachments, voice dictation, and live voice conversations.
+
+Do not turn this into a generic AI chatbot template. Do not use a generic AI avatar, robot face, sparkle icon, or emojis to represent the assistant.
+
+The ambient visual identity itself should be the assistant’s presence.
+
+⸻
+
+1. FIRST — INSPECT THE EXISTING ORM CHATBOT
+
+Before making any changes, thoroughly inspect the existing implementation.
+
+Understand:
+
+* The existing chatbot UI.
+* Chatbot opening and closing behavior.
+* Desktop floating chatbot panel.
+* Mobile chatbot experience.
+* Existing Gemini integration.
+* AI agent architecture.
+* Backend endpoints.
+* Tool registry.
+* Planning-related tools.
+* Makeup request logic.
+* Conversation state and history.
+* Existing microphone and voice functionality.
+* Current transcription implementation.
+* Existing authentication and permissions.
+* Existing attachment or file-processing capabilities, if any.
+
+The existing ORM chatbot is already an operational AI agent.
+
+Do not rebuild the AI backend or replace the existing agent architecture.
+
+The task is primarily to redesign the experience and improve the input/voice interaction layer while preserving all existing functionality.
+
+Reuse existing components, APIs, services, state management, and integrations wherever possible.
+
+Do not create a second Gemini integration, duplicate API configuration, duplicate agent, or parallel backend architecture.
+
+⸻
+
+2. DESIGN DIRECTION
+
+Visual identity
+
+Create a premium, immersive dark interface.
+
+Base colors
+
+* Deep navy.
+* Near-black blue.
+* Dark charcoal/navy surfaces.
+* ORM’s existing brand colors integrated into gradients.
+* Electric blue and cyan accents where appropriate.
+
+The exact colors should be derived from the existing ORM visual identity where possible.
+
+Avoid introducing a completely different brand palette.
+
+Visual characteristics
+
+* Fluid ambient gradients.
+* Organic flowing light.
+* Soft blurred illumination.
+* Subtle depth.
+* Smooth transitions.
+* Dark translucent surfaces.
+* Minimal controls.
+* Clean typography.
+* Premium spacing.
+* Subtle animations.
+* Carefully controlled glow.
+
+The interface should feel modern and futuristic without looking like a gaming interface, neon dashboard, or gimmicky AI product.
+
+Absolutely avoid
+
+* Sparkle icons.
+* Emojis representing the chatbot.
+* Robot avatars.
+* Generic AI assistant faces.
+* Cartoon characters.
+* A generic circular blue orb as the entire design.
+* Excessive glowing borders.
+* Rainbow gradients.
+* Purple/pink AI aesthetics.
+* Unnecessary cards.
+* Excessive UI clutter.
+* Randomly floating elements.
+* Overly aggressive animations.
+
+Do not use a sparkle icon as the assistant’s identity, including on the welcome screen.
+
+The visual identity should be created through ambient lighting, gradient movement, fluid shapes, and carefully designed transitions.
+
+⸻
+
+3. CHATBOT INITIAL EXPERIENCE
+
+When the chatbot opens and there is no active conversation, display a minimal welcome experience.
+
+Greeting
+
+Display:
+
+How can I help you today?
+
+The greeting should be centered within the available content area and visually balanced.
+
+Do not add:
+
+* An AI avatar.
+* A robot.
+* A sparkle icon.
+* An emoji.
+* A large logo.
+* An unnecessary welcome card.
+
+The greeting should feel naturally integrated into the interface rather than placed inside a boxed widget.
+
+Ambient background
+
+The welcome screen should feature a subtle animated ambient background.
+
+Create a layered gradient environment using ORM’s brand colors.
+
+Possible visual elements:
+
+* Blurred gradient fields.
+* Soft blue/cyan light.
+* Fluid light ribbons.
+* Organic gradient shapes.
+* Layered translucent lighting.
+* Slow morphing color fields.
+* Subtle movement across the background.
+* Ambient depth and glow.
+
+The visual should not be a static circle or obvious orb.
+
+Think of an abstract light environment that exists behind the interface.
+
+The effect should be visually rich when observed but subtle enough that the user can comfortably work with the chatbot for extended periods.
+
+Animation requirements
+
+* Smooth, continuous transitions.
+* Slow and organic motion.
+* No sudden jumps.
+* No aggressive pulsing.
+* No distracting flashing.
+* No excessive brightness.
+* No animation that interferes with readability.
+* Respect prefers-reduced-motion.
+* Optimize animations for performance.
+
+Prefer lightweight CSS animations, gradients, transforms, and opacity transitions.
+
+Avoid unnecessarily heavy WebGL, complex canvas rendering, or expensive animation libraries unless the existing project already uses an appropriate implementation and it is genuinely necessary.
+
+⸻
+
+4. CHAT SUGGESTIONS
+
+On the initial welcome screen, provide a few contextual suggestion prompts that help the user start interacting with ORM.
+
+Examples:
+
+* Check today’s planning.
+* Find a makeup session.
+* Show pending requests.
+* Check teacher availability.
+* Summarize today’s sessions.
+
+Suggestions should use real ORM capabilities.
+
+Do not create suggestions that imply tools or capabilities the chatbot does not actually support.
+
+Placement — critically important
+
+Suggestions must appear:
+
+* Above the chat input.
+* Close enough to the input to feel connected.
+* With a comfortable vertical gap.
+* In a clearly defined area.
+* Never directly on top of the chatbar.
+* Never in the middle of the screen.
+* Never randomly floating around the ambient background.
+
+The layout should visually follow this structure:
+
+                  Ambient background
+             How can I help you today?
+                 Welcome content
+        [ Suggestion ]  [ Suggestion ]
+        [ Suggestion ]  [ Suggestion ]
+                 Comfortable gap
+  ┌──────────────────────────────────────────┐
+  │ +   Ask ORM anything...       Mic     │
+  │                             Voice Chat │
+  └──────────────────────────────────────────┘
+
+The suggestions should be positioned within the lower portion of the welcome content, above the composer.
+
+On smaller screens, suggestions may become horizontally scrollable or adapt to available width, but they must never overlap the chatbar.
+
+Suggestions should disappear or adapt naturally once a conversation begins, so they do not interfere with the conversation.
+
+⸻
+
+5. AMBIENT GRADIENT SYSTEM
+
+The ambient visual is the core identity of the ORM chatbot.
+
+Do not create separate unrelated backgrounds for every screen.
+
+Create a reusable ambient visual system that evolves depending on the current chatbot state.
+
+The ambient background should adapt its:
+
+* Position.
+* Scale.
+* Intensity.
+* Opacity.
+* Blur.
+* Color distribution.
+* Shape.
+* Movement.
+* Animation speed.
+
+Depending on the current state, the ambient background may expand, contract, become brighter, move more actively, or become calmer.
+
+Ambient states
+
+Welcome / Idle
+
+* Calm ambient gradient.
+* Soft light.
+* Slow fluid movement.
+* Minimal visual intensity.
+
+Text conversation
+
+* Ambient background remains present.
+* Reduced visual intensity.
+* Less movement.
+* Messages remain the primary focus.
+* Gradient must not reduce readability.
+
+Listening
+
+* Background becomes more alive.
+* Fluid visual movement subtly reacts to microphone input when possible.
+* Soft energy changes based on voice activity.
+
+User speaking
+
+* Increased ambient movement.
+* Slightly stronger light.
+* Responsive visual behavior.
+
+Processing / Thinking
+
+* Smooth, focused movement.
+* Subtle transitions.
+* No aggressive spinner or distracting loading animation unless needed for feedback.
+
+AI speaking
+
+* Ambient visual reacts to audio output when technically possible.
+* More fluid movement and intensity.
+* Smooth wave-like behavior.
+
+Muted
+
+* Visual intensity decreases.
+* Clear muted state.
+
+Voice mode ending
+
+* Ambient visual smoothly transitions back to the chatbot interface.
+* No abrupt screen change.
+
+The transitions between these states should feel continuous.
+
+⸻
+
+6. CHAT ARCHIVE / CONVERSATION SIDEBAR
+
+Add a menu button in the top-left corner of the chatbot.
+
+Use a simple two-bar or three-bar menu icon.
+
+Do not use an emoji.
+
+Behavior
+
+Clicking the menu button opens a conversation archive/sidebar.
+
+The archive should:
+
+* Slide in smoothly from the left.
+* Display previous chatbot conversations.
+* Allow opening an existing conversation.
+* Allow starting a new conversation.
+* Preserve conversation history.
+* Display conversation titles.
+* Allow searching past conversations if practical and compatible with the existing architecture.
+* Clearly distinguish the active conversation.
+
+The archive should feel similar to ChatGPT’s conversation history.
+
+It must not navigate the user to a separate unrelated page.
+
+Prefer a sliding panel overlay that preserves the current chatbot context.
+
+On mobile, adapt the archive into an appropriate full-height or near-full-height panel.
+
+Conversation persistence
+
+* Existing conversations must not be deleted when starting a new chat.
+* Starting a new chat should create a new conversation context.
+* Previous conversations should remain accessible.
+* Preserve the current conversation when closing the chatbot.
+* Reopening the chatbot should restore the appropriate conversation state according to existing persistence behavior.
+* Do not lose conversation messages because the user closes the panel or navigates within ORM.
+
+⸻
+
+7. TOP-RIGHT CHATBOT CONTROLS
+
+Place two controls in the top-right corner.
+
+New chat
+
+Use a clean new-conversation icon such as a square-with-pencil icon.
+
+Behavior:
+
+* Starts a fresh conversation.
+* Clears the current message view.
+* Resets the active conversation context appropriately.
+* Does not delete the previous conversation.
+* Preserves archived conversations.
+* Does not reset or change the user’s ORM session.
+
+Close chatbot
+
+Use a simple X icon.
+
+Behavior:
+
+* Closes the chatbot.
+* Returns the user to the underlying ORM page.
+* Does not log the user out.
+* Does not delete the current conversation.
+* Does not interrupt or execute an ORM operation.
+* Preserves the conversation state.
+
+Both controls must be functional.
+
+⸻
+
+8. CHAT MESSAGE INTERFACE
+
+Once a conversation begins, switch to a clean chat layout.
+
+Messages
+
+* User messages should be visually distinct.
+* Assistant messages should be clean and readable.
+* Avoid unnecessarily large message bubbles.
+* Avoid excessive borders and cards.
+* Use the existing ORM typography.
+* Maintain good spacing.
+* Support long responses.
+* Support structured responses, lists, tables, and operational summaries where the existing chatbot supports them.
+* Ensure the conversation remains readable against the ambient background.
+
+The ambient background should become less prominent during active conversations.
+
+Messages must take visual priority.
+
+Scrolling
+
+* Automatically scroll to the latest message when appropriate.
+* Do not force-scroll the user when they are reading older messages.
+* Handle streaming responses smoothly.
+* Avoid layout jumps.
+* Keep the composer accessible at the bottom.
+
+⸻
+
+9. CHAT INPUT BAR — COMPLETE REDESIGN
+
+The chat input must resemble the usability and interaction model of the ChatGPT mobile/desktop app.
+
+It should be a compact, rounded, premium input container.
+
+Layout
+
+The composer contains:
+
+Far left
+
+A + button for attachments.
+
+Center
+
+A text input with a single-line placeholder when empty:
+
+Ask ORM anything…
+
+The placeholder must:
+
+* Stay on one line.
+* Not wrap.
+* Not occupy unnecessary height.
+* Disappear naturally when the user begins typing.
+
+The input should adapt to actual text content.
+
+It may expand vertically when the user enters longer content, but its empty state must remain compact.
+
+Right side
+
+A microphone button for voice dictation.
+
+Extreme right
+
+A dedicated voice conversation button when the input is empty.
+
+When text or attachments are present, the extreme-right action changes to a Send button.
+
+⸻
+
+10. DYNAMIC CHATBAR BEHAVIOR
+
+The composer must intelligently change its controls based on the current state.
+
+When the composer is empty
+
+Show:
+
+[ + ] [ Ask ORM anything... ] [ Mic ] [ Voice Chat ]
+
+* + = attachment menu.
+* Mic = voice dictation.
+* Voice Chat = immersive live AI conversation.
+
+When the user has typed text
+
+Show:
+
+[ + ] [ User's message... ] [ Mic ] [ Send ]
+
+The dedicated voice chat button should be replaced by the Send button in this state.
+
+The microphone dictation button must remain available.
+
+When attachments are added
+
+Show:
+
+[ + ] [ Attachment previews ] [ Mic ] [ Send ]
+
+Send becomes available even when the user has no text, as long as a valid attachment exists.
+
+When text and attachments exist
+
+Show:
+
+[ + ] [ Text + attachments ] [ Mic ] [ Send ]
+
+The user must be able to compose a multimodal message.
+
+During submission
+
+* Prevent duplicate submissions.
+* Show a clear sending state.
+* Disable Send only while appropriate.
+* Preserve the message if submission fails.
+* Do not silently clear the composer on failure.
+
+⸻
+
+11. ATTACHMENT BUTTON
+
+The + button must open a functional attachment interface.
+
+Allow users to import supported:
+
+* Images.
+* PDFs.
+* Documents.
+* Other file types supported by the existing ORM/Gemini architecture.
+
+Attachment behavior
+
+* Use the native file picker.
+* Validate supported types.
+* Respect file-size limits.
+* Support multiple files if the existing architecture permits.
+* Display selected files before sending.
+* Show image previews when appropriate.
+* Display readable filenames for documents.
+* Allow removing individual attachments.
+* Allow the user to continue typing while attachments are present.
+* Keep attachments in the composer until the message is successfully submitted or the user removes them.
+
+Attachments must actually be sent to the backend and processed through the supported AI integration.
+
+Do not implement fake attachments that only appear in the UI.
+
+Do not claim the AI can analyze a file if the backend cannot actually process that file type.
+
+Backend validation is mandatory.
+
+Never trust the client-provided filename, file type, file size, path, or metadata.
+
+⸻
+
+12. MICROPHONE BUTTON — VOICE DICTATION
+
+The microphone button is for dictating text into the current composer.
+
+It is NOT the dedicated voice chat button.
+
+This feature must allow the user to combine typing and speech into one message.
+
+Workflow
+
+1. User starts typing.
+2. User presses the microphone button.
+3. Recording and transcription begin.
+4. The transcription appears in the current input.
+5. User can continue typing.
+6. User can start recording again.
+7. Additional speech is appended to the same message.
+8. User can edit the entire composed message.
+9. User presses Send.
+
+Critical requirement: preserve existing typed text
+
+The microphone must never:
+
+* Clear existing text.
+* Replace existing text.
+* Reset the composer.
+* Discard typed instructions.
+* Rewrite existing text.
+
+Speech should be inserted into or appended to the existing text at an appropriate cursor position.
+
+Example:
+
+User types:
+
+Move the lesson to Thursday and
+
+Then dictates:
+
+Keep the same teacher and notify the students.
+
+The final composer should contain both:
+
+Move the lesson to Thursday and Keep the same teacher and notify the students.
+
+The user must be able to edit the final result before sending.
+
+Real-time transcription
+
+Transcription should be displayed as the user speaks.
+
+Requirements:
+
+* Show live/interim transcription.
+* Finalize recognized speech correctly.
+* Do not repeatedly append interim results.
+* Prevent duplicated words.
+* Maintain a stable finalized text buffer.
+* Keep interim text separate from committed text when necessary.
+* Allow the user to stop recording.
+* Allow recording to be restarted.
+* Support multiple dictation sessions within the same message.
+* Preserve punctuation where supported.
+* Preserve dates, names, negations, corrections, and specific instructions.
+* Do not summarize speech.
+* Do not paraphrase speech.
+* Do not interpret speech.
+* Do not silently correct the user’s words into different instructions.
+* Do not discard portions of speech simply because the recognition engine is uncertain.
+
+The transcription layer should be responsible for recognizing speech.
+
+Gemini should remain responsible for understanding the submitted message and interpreting the user’s intent.
+
+Transcription quality
+
+Investigate the existing transcription system before changing it.
+
+If the current provider is unreliable:
+
+* Determine why.
+* Check whether the problem is caused by microphone input, audio capture, language selection, recognition settings, or the transcription provider.
+* Reuse the existing integration where appropriate.
+* Replace or improve the transcription layer only if technically justified.
+* Verify provider compatibility, cost, limitations, and supported languages before introducing a new dependency.
+
+The ORM chatbot should support its existing languages where technically possible, particularly:
+
+* French.
+* English.
+* Arabic.
+
+Do not silently introduce an expensive paid transcription service.
+
+Recording visual state
+
+Provide subtle visual feedback when dictation is active.
+
+Possible indicators:
+
+* Microphone glow.
+* Small waveform.
+* Recording dot.
+* Subtle pulse.
+* Listening label.
+
+The interface must clearly communicate when the microphone is active.
+
+Avoid large layout changes when recording begins.
+
+⸻
+
+13. DEDICATED VOICE CONVERSATION MODE
+
+The voice conversation button is separate from voice dictation.
+
+It opens a dedicated immersive AI voice interface.
+
+This should be one of the most visually impressive parts of the chatbot.
+
+Voice mode design
+
+Use:
+
+* Deep navy background.
+* ORM brand gradients.
+* Blue and cyan ambient lighting.
+* Organic fluid energy visuals.
+* Soft glow.
+* Layered gradients.
+* Smooth morphing shapes.
+* Fluid motion.
+* Responsive audio visualizations.
+
+The visual does not have to be a bubble.
+
+Do not simply create a generic blue circular orb.
+
+Instead, use an abstract ambient visual inspired by the provided Pinterest references:
+
+* Flowing luminous energy.
+* Fluid waves.
+* Organic shapes.
+* Distorted light rings.
+* Layered gradient ribbons.
+* Ambient motion.
+* Soft blue light.
+* A sense of depth.
+
+The visual should feel like a living AI presence without depicting an actual character.
+
+Voice mode layout
+
+Keep it minimal.
+
+Top
+
+* Conversation/archive access where appropriate.
+* Close/end control.
+
+Center
+
+The ambient animated visual.
+
+Near the visual
+
+A small status indicator:
+
+* Listening.
+* Thinking.
+* Speaking.
+* Muted.
+
+Bottom
+
+* Microphone mute/unmute.
+* End conversation control.
+* Other controls only if supported and necessary.
+
+Do not clutter the voice interface with unnecessary buttons.
+
+Do not use emojis or sparkle icons.
+
+⸻
+
+14. VOICE VISUAL STATES
+
+The ambient visual must respond to the actual state of the voice interaction.
+
+Idle
+
+* Calm movement.
+* Soft light.
+* Slow ambient animation.
+
+Listening
+
+* Subtle fluid movement.
+* Visual reacts to microphone input when possible.
+* Slightly more active illumination.
+
+User speaking
+
+* Energy increases.
+* Movement reacts to voice amplitude where technically supported.
+* Fluid visual remains elegant.
+
+Thinking
+
+* Smooth transitions.
+* Subtle changes in movement.
+* Focused visual state.
+* Avoid generic loading spinners as the main animation.
+
+AI speaking
+
+* Ambient visual reacts to the generated audio where possible.
+* Fluid wave behavior.
+* Soft energy fluctuations.
+
+Muted
+
+* Dimmed visual.
+* Clear muted state.
+
+Ending
+
+* Smooth transition back to the normal chat.
+* Do not destroy conversation state.
+* Preserve messages and context.
+
+Do not simulate microphone reactivity if actual microphone amplitude is available.
+
+Do not simulate AI audio reactivity if actual playback data is available.
+
+Visual reactivity should use real interaction state wherever technically possible.
+
+⸻
+
+15. VOICE CONVERSATION FUNCTIONALITY
+
+Voice mode must preserve the existing ORM AI agent.
+
+It must not become a separate AI that lacks ORM knowledge or tools.
+
+The voice assistant should retain access to the same approved capabilities as text chat, including relevant:
+
+* Planning information.
+* Groups.
+* Levels.
+* Teachers.
+* Lessons.
+* Dates.
+* Makeup requests.
+* Scheduling information.
+* Conflict checking.
+* Synchronization information.
+* Approved operational actions.
+
+The existing backend agent remains responsible for interpreting instructions and executing approved tools.
+
+Voice mode must not bypass:
+
+* Backend validation.
+* Authentication.
+* Permissions.
+* Conflict detection.
+* Confirmation requirements.
+* Audit mechanisms.
+
+Voice interaction
+
+Verify the actual supported voice architecture before implementing.
+
+Do not assume Gemini supports every desired audio interaction directly.
+
+If voice input and output require separate components:
+
+* Implement them appropriately.
+* Preserve ORM agent functionality.
+* Keep the interaction as seamless as possible.
+* Handle errors gracefully.
+* Do not falsely indicate that the assistant is listening or speaking when it is not.
+
+⸻
+
+16. CHAT HISTORY AND NEW CONVERSATIONS
+
+Implement a proper conversation system UI using the existing conversation architecture.
+
+History
+
+* Accessible through the top-left menu.
+* Shows previous conversations.
+* Opens existing conversations.
+* Maintains their messages.
+* Allows the user to continue a conversation.
+* Supports titles where available.
+* Supports searching history if practical.
+
+New conversation
+
+The new chat button:
+
+* Starts a new conversation.
+* Clears the current visible message context.
+* Does not delete any previous conversation.
+* Does not delete archived messages.
+* Does not modify ORM data.
+* Does not log out the user.
+* Must not reset the underlying ORM session.
+
+Closing
+
+The close button:
+
+* Closes the chatbot.
+* Returns to the underlying ORM page.
+* Preserves the conversation.
+* Does not trigger logout.
+* Does not discard pending state unnecessarily.
+
+⸻
+
+17. DESKTOP EXPERIENCE
+
+On desktop:
+
+* Preserve the existing floating chatbot access button unless there is a strong technical reason to change it.
+* The chatbot should open in a well-sized, premium panel or expanded experience.
+* Avoid making it excessively narrow.
+* Avoid unnecessary full-screen takeover for normal text conversation.
+* Ensure the ambient background is visible without reducing text readability.
+* Keep the composer anchored.
+* Keep archive accessible.
+* Keep new chat and close controls visible.
+* Ensure proper z-index and layering.
+* Avoid interfering with existing ORM pages.
+
+The user should be able to interact with the chatbot while maintaining context from the underlying page whenever the current architecture supports it.
+
+⸻
+
+18. MOBILE EXPERIENCE
+
+On mobile:
+
+* The chatbot should feel like a native application experience.
+* Prefer a full-screen chatbot interface.
+* Respect safe-area insets.
+* Keep the input accessible above the keyboard.
+* Ensure buttons have comfortable touch targets.
+* Prevent accidental actions.
+* Keep the composer compact.
+* Support attachment previews.
+* Ensure voice mode is immersive and responsive.
+* Prevent background scrolling issues.
+* Prevent overlapping controls.
+* Ensure the conversation archive is easy to access.
+* Make close/new-chat controls comfortable to use.
+
+Do not allow the keyboard to cover the composer.
+
+Do not introduce excessive padding that creates large empty spaces.
+
+⸻
+
+19. ANIMATION AND TRANSITION QUALITY
+
+All transitions should feel smooth and intentional.
+
+Prioritize:
+
+* Welcome-to-chat transitions.
+* Ambient gradient transitions.
+* Opening/closing the archive.
+* Starting voice mode.
+* Ending voice mode.
+* Recording activation/deactivation.
+* Sending a message.
+* Receiving a response.
+* Switching between listening, thinking, and speaking.
+
+Use transitions that are subtle and premium.
+
+Avoid:
+
+* Excessive motion.
+* Flashing.
+* Abrupt changes.
+* Bounce-heavy animation.
+* Overly fast transitions.
+* Animations that delay interaction.
+* Constant motion that distracts during long conversations.
+
+Use performance-conscious animation techniques.
+
+Respect reduced-motion accessibility settings.
+
+⸻
+
+20. AI AGENT AND BACKEND — PRESERVE COMPLETELY
+
+The ORM chatbot is an operational AI agent, not a simple conversational bot.
+
+The existing Gemini integration and ORM tool architecture must remain intact.
+
+Gemini should continue using the existing restricted tool registry and backend service layer.
+
+The AI must not gain unrestricted database access.
+
+The backend must remain responsible for:
+
+* Validation.
+* Authorization.
+* Conflict detection.
+* Business rules.
+* Safe data access.
+* Confirmation.
+* Execution.
+* Auditing.
+
+Do not replace the existing AI architecture merely to implement the new UI.
+
+Do not create duplicate Gemini API keys, duplicate agent endpoints, or a separate unrestricted database-access layer.
+
+⸻
+
+21. MAKEUP REQUEST INTELLIGENCE — PRESERVE EXISTING RULES
+
+The chatbot’s existing makeup request intelligence must remain intact.
+
+Student request text is stored in the Date du cours manqué column and must be interpreted according to the existing ORM implementation.
+
+The agent must:
+
+* Extract explicit student preferences where present.
+* Treat preferences as soft constraints.
+* Find the closest valid planned session.
+* Respect the requirement that makeup sessions occur on an appropriate different day where applicable.
+* Reject candidates when the student’s own group already has a regular lesson on the proposed makeup date.
+* Check group and teacher conflicts where applicable.
+* Rank valid candidates.
+* Explain why candidates are recommended.
+* Explain why candidates were rejected.
+* Never invent dates, teachers, sessions, groups, or availability.
+
+Do not modify existing makeup request business logic as part of this UI redesign.
+
+⸻
+
+22. DATABASE SAFETY — ABSOLUTE REQUIREMENT
+
+The ORM database contains critical, irreplaceable production data.
+
+No database changes are required for this redesign.
+
+The following are strictly prohibited:
+
+* Deleting records.
+* Updating real records for testing.
+* Truncating tables.
+* Resetting the database.
+* Recreating the database.
+* Reseeding.
+* Changing database credentials.
+* Changing database connection targets.
+* Running destructive Prisma commands.
+* Running database migrations.
+* Running schema pushes.
+* Modifying schema structure.
+* Using production data as disposable test data.
+
+Do not perform bulk operations.
+
+Do not test attachments, transcription, conversations, or new features against real operational records if an isolated test environment is available.
+
+Use mock data or isolated testing where appropriate.
+
+If a database change appears necessary, STOP and explain why before doing anything.
+
+The AI must continue accessing operational information only through existing validated backend tools and service methods.
+
+⸻
+
+23. ERROR HANDLING
+
+Handle errors gracefully throughout the new experience.
+
+Consider:
+
+* Microphone permission denied.
+* Microphone unavailable.
+* Unsupported browser audio functionality.
+* Transcription failure.
+* Network interruption.
+* Gemini API failure.
+* Rate limits.
+* Attachment upload failure.
+* Unsupported file type.
+* File too large.
+* Voice output failure.
+* Session expiration.
+* Authentication failure.
+* Empty message submission.
+* Duplicate message submission.
+* Partial attachment upload.
+
+Do not expose:
+
+* Raw error codes.
+* Stack traces.
+* API keys.
+* Internal server details.
+* Database errors.
+
+Provide clear user feedback without destroying the user’s typed text or attachments.
+
+If an operation fails, preserve the composed message whenever possible so the user can retry.
+
+⸻
+
+24. RESPONSIVE AND ACCESSIBILITY REQUIREMENTS
+
+The chatbot must be usable across:
+
+* Desktop browsers.
+* Tablet.
+* Mobile browsers.
+* Installed PWA.
+
+Ensure:
+
+* Proper responsive layouts.
+* Accessible control labels.
+* Keyboard navigation.
+* Focus management.
+* Sufficient contrast.
+* Comfortable touch targets.
+* Reduced-motion support.
+* Proper safe-area handling.
+* No horizontal overflow.
+* No overlapping controls.
+* No unintended background scrolling.
+
+The interface must remain lightweight and responsive.
+
+⸻
+
+25. IMPLEMENTATION APPROACH
+
+Implement this in phases, but complete the task rather than stopping after a design proposal.
+
+Phase 1 — Audit
+
+Inspect existing chatbot architecture, components, voice/transcription functionality, conversation state, and backend integrations.
+
+Identify which parts can be reused.
+
+Phase 2 — Welcome experience
+
+Implement:
+
+* Dark ambient gradient background.
+* Fluid ambient visuals.
+* Centered greeting.
+* Contextual suggestions.
+* Correct suggestion positioning.
+* Initial compact composer.
+
+Phase 3 — Chat interface
+
+Implement:
+
+* Clean conversation layout.
+* Message rendering.
+* Ambient reduction during active chat.
+* Smooth message transitions.
+* Conversation scrolling.
+* Persistent composer.
+
+Phase 4 — Composer
+
+Implement:
+
+* Single-line placeholder.
+* Attachment + button.
+* Microphone dictation button.
+* Dedicated voice conversation button.
+* Dynamic Send button.
+* Attachment previews and removal.
+* Text + attachment composition.
+
+Phase 5 — Dictation
+
+Implement:
+
+* Real-time transcription.
+* Interim/final transcript handling.
+* Preservation of existing text.
+* Multiple recording sessions.
+* Editable transcript.
+* Recording state feedback.
+* Proper microphone permissions.
+
+Phase 6 — Voice mode
+
+Implement:
+
+* Dedicated immersive voice experience.
+* Ambient gradient expansion/transformation.
+* Listening/thinking/speaking states.
+* Microphone controls.
+* End conversation control.
+* Smooth transitions.
+* Existing ORM agent integration.
+
+Phase 7 — Archive and controls
+
+Implement:
+
+* Conversation archive.
+* Sliding sidebar.
+* Conversation selection.
+* New chat.
+* Close chatbot.
+* Proper state preservation.
+
+Phase 8 — Responsive optimization
+
+Verify desktop, mobile, tablet, and installed PWA behavior.
+
+Phase 9 — Testing and refinement
+
+Test every interaction.
+
+Fix visual inconsistencies, layout issues, performance problems, event conflicts, and functional bugs discovered during implementation.
+
+Do not stop at a visually attractive prototype.
+
+⸻
+
+26. FINAL VERIFICATION CHECKLIST
+
+Welcome screen
+
+* [ ]	Greeting displays How can I help you today?
+* [ ]	No sparkle icon.
+* [ ]	No emoji.
+* [ ]	No robot/avatar.
+* [ ]	Ambient gradient is visible and subtle.
+* [ ]	Background animations are smooth.
+* [ ]	Suggestions are positioned above the composer.
+* [ ]	Suggestions have comfortable spacing from the composer.
+* [ ]	Suggestions never overlap the composer.
+* [ ]	Suggestions invoke actual ORM capabilities.
+
+Chat
+
+* [ ]	Messages are readable.
+* [ ]	Ambient visual does not overpower messages.
+* [ ]	Messages render correctly.
+* [ ]	Streaming responses work.
+* [ ]	Scrolling behaves correctly.
+* [ ]	Composer remains accessible.
+* [ ]	Conversation context is preserved.
+
+Composer
+
+* [ ]	Placeholder is one line.
+* [ ]	Plus button works.
+* [ ]	Attachments are functional.
+* [ ]	Attachments can be previewed and removed.
+* [ ]	Microphone dictation works.
+* [ ]	Existing text is never overwritten by dictation.
+* [ ]	Transcription is editable.
+* [ ]	Multiple dictation sessions can be combined.
+* [ ]	Interim transcription does not duplicate text.
+* [ ]	Voice conversation button works.
+* [ ]	Send button dynamically appears when content exists.
+* [ ]	Text and attachments can be sent together.
+* [ ]	Duplicate submissions are prevented.
+* [ ]	Failed submissions preserve the message.
+
+Voice mode
+
+* [ ]	Voice mode opens correctly.
+* [ ]	Ambient visual transitions smoothly.
+* [ ]	Listening state is accurate.
+* [ ]	Thinking state is accurate.
+* [ ]	Speaking state is accurate.
+* [ ]	Microphone controls work.
+* [ ]	Audio-reactive visuals use actual input/output data where possible.
+* [ ]	End conversation works.
+* [ ]	Returning to chat preserves conversation context.
+
+Archive
+
+* [ ]	Archive opens from the top-left menu.
+* [ ]	Archive slides smoothly.
+* [ ]	Previous conversations are accessible.
+* [ ]	Conversations can be resumed.
+* [ ]	New chat does not delete old conversations.
+* [ ]	Close does not destroy conversation state.
+
+Responsive
+
+* [ ]	Desktop layout works.
+* [ ]	Mobile layout works.
+* [ ]	Tablet layout works.
+* [ ]	Installed PWA works.
+* [ ]	Safe areas are correct.
+* [ ]	Keyboard does not cover the composer.
+* [ ]	No overlapping elements.
+* [ ]	No horizontal overflow.
+
+ORM integrity
+
+* [ ]	Existing Gemini integration remains functional.
+* [ ]	Existing agent tools remain functional.
+* [ ]	Existing backend validation remains intact.
+* [ ]	Authentication and permissions remain intact.
+* [ ]	Makeup request intelligence remains intact.
+* [ ]	Conflict checking remains intact.
+* [ ]	Confirmation requirements remain intact.
+* [ ]	Audit mechanisms remain intact.
+* [ ]	No database changes were made.
+
+⸻
+
+27. FINAL REPORT
+
+When implementation is complete, provide a concise but accurate report containing:
+
+1. Summary of the redesign.
+2. Files modified.
+3. Components created or reused.
+4. Ambient visual and animation implementation.
+5. Chat composer functionality.
+6. Attachment implementation.
+7. Transcription implementation and provider.
+8. Voice conversation implementation.
+9. Conversation archive implementation.
+10. Desktop/mobile/PWA behavior.
+11. Tests performed.
+12. Known limitations.
+13. Confirmation that the ORM backend, AI agent, business logic, and database were preserved.
+
+Do not claim features work if they have not been implemented or tested.
+
+⸻
+
+FINAL DESIGN PRINCIPLE
+
+The chatbot should feel like a natural extension of ORM, not a third-party AI chatbot pasted into the application.
+
+The experience should be:
+
+ChatGPT-like in usability.
+Gemini-like in fluid visual atmosphere.
+Inspired by the futuristic voice visuals in the supplied Pinterest references.
+ORM-specific in intelligence and functionality.
+
+The welcome screen should be calm and minimal.
+
+The ambient gradient should provide the assistant’s visual identity.
+
+Suggestions should be positioned naturally above the composer.
+
+The composer should support text, files, dictation, and voice conversations without friction.
+
+Voice mode should feel immersive and alive, but not gimmicky.
+
+The interface should remain fast, practical, readable, and comfortable enough to use every day.
+
+Prioritize a coherent, polished, fully functional experience over adding unnecessary visual effects or features.
