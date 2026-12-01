@@ -71,9 +71,9 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   const trackShiftPct = ((-5 + activeIndex) / 11) * 100;
 
   const archCurvePath =
-    'M -80 52 L 496 52 C 512 52, 514 30, 522 18 C 528 9, 538 4, 550 4 C 562 4, 572 9, 578 18 C 586 30, 588 52, 604 52 L 1180 52';
+    'M -80 52.5 L 502 52.5 C 507.5 52.5, 509.5 48.2, 511 41 L 516 17 C 518.7 4, 524 4, 532 4 L 568 4 C 576 4, 581.3 4, 584 17 L 589 41 C 590.5 48.2, 592.5 52.5, 598 52.5 L 1180 52.5';
   const archFillPath =
-    'M 496 52 C 512 52, 514 30, 522 18 C 528 9, 538 4, 550 4 C 562 4, 572 9, 578 18 C 586 30, 588 52, 604 52 Z';
+    'M 502 52.5 C 507.5 52.5, 509.5 48.2, 511 41 L 516 17 C 518.7 4, 524 4, 532 4 L 568 4 C 576 4, 581.3 4, 584 17 L 589 41 C 590.5 48.2, 592.5 52.5, 598 52.5 Z';
 
   const navContent = (
     <>
@@ -105,18 +105,18 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               >
                 <defs>
                   <linearGradient id={fillGradId} x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stopColor="var(--orm-nav-arch-wash-top, rgba(220, 38, 38, 0.22))" />
-                    <stop offset="55%" stopColor="var(--orm-nav-arch-wash-mid, rgba(220, 38, 38, 0.08))" />
+                    <stop offset="0%" stopColor="var(--orm-nav-arch-wash-top, rgba(220, 38, 38, 0.20))" />
+                    <stop offset="55%" stopColor="var(--orm-nav-arch-wash-mid, rgba(220, 38, 38, 0.07))" />
                     <stop offset="100%" stopColor="rgba(220, 38, 38, 0)" />
                   </linearGradient>
                   <linearGradient id={strokeGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.34))" />
-                    <stop offset="44%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.48))" />
-                    <stop offset="47%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.92))" />
+                    <stop offset="0%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.25))" />
+                    <stop offset="43%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.48))" />
+                    <stop offset="46%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.90))" />
                     <stop offset="50%" stopColor="var(--orm-nav-line-peak, rgba(248, 113, 113, 0.98))" />
-                    <stop offset="53%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.92))" />
-                    <stop offset="56%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.48))" />
-                    <stop offset="100%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.34))" />
+                    <stop offset="54%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.90))" />
+                    <stop offset="57%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.48))" />
+                    <stop offset="100%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.25))" />
                   </linearGradient>
                 </defs>
                 <path d={archFillPath} fill={`url(#${fillGradId})`} />
