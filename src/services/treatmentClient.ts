@@ -3,7 +3,7 @@
  * Frontend client for the server-side treatment workflow (/api/treatment).
  * No secrets — all calls go through authenticated routes with the session.
  */
-import { getAuthHeaders } from './apiClient.ts';
+import { getAuthHeaders, notifySessionExpired } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import type { RankedCandidate } from '../server/treatmentRoutes.ts';
 
@@ -56,8 +56,11 @@ async function postTreatment<T>(
     if (timer !== null) clearTimeout(timer);
   }
 
+  if (res.status === 401) {
+    notifySessionExpired();
+    throw makeClientError('UNAUTHORIZED', 'Session expirée. Reconnectez-vous.', { status: 401, retryable: false });
+  }
   const json = await res.json().catch(() => null);
-  if (res.status === 401) throw makeClientError('UNAUTHORIZED', 'Session expirée. Reconnectez-vous.', { status: 401 });
   if (!res.ok || !json) {
     const code = (json?.error as string) || 'TREATMENT_REQUEST_FAILED';
     const message =
@@ -237,15 +240,20 @@ export class TreatmentClient {
       }
       // Graceful fallback if /recommend-bulk is unavailable (404): bounded concurrency 2
       let next = 0;
+      let unauthorizedError: unknown = null;
       const chunkOut: BulkRecommendItem[] = new Array(chunk.length);
       const workers = new Array(Math.min(2, chunk.length)).fill(null).map(async () => {
-        while (next < chunk.length) {
+        while (next < chunk.length && !unauthorizedError) {
           const idx = next++;
           const id = chunk[idx];
           try {
             const data = await TreatmentClient.recommend(id);
             chunkOut[idx] = { requestId: id, ok: true, data };
           } catch (e: any) {
+            if (e?.code === 'UNAUTHORIZED' || e?.status === 401) {
+              unauthorizedError = e;
+              break;
+            }
             chunkOut[idx] = {
               requestId: id,
               ok: false,
@@ -256,6 +264,7 @@ export class TreatmentClient {
         }
       });
       await Promise.all(workers);
+      if (unauthorizedError) throw unauthorizedError;
       results.push(...chunkOut);
     }
     return results;

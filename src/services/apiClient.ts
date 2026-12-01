@@ -40,6 +40,9 @@ try {
 
 export function setAuthToken(token: string | null): void {
   currentBearerToken = token;
+  if (token) {
+    sessionExpiredDispatched = false;
+  }
   clearInflight();
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
@@ -52,6 +55,10 @@ export function setAuthToken(token: string | null): void {
   } catch {}
 }
 
+export function getAuthToken(): string | null {
+  return currentBearerToken;
+}
+
 export function getAuthHeaders(): HeadersInit {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -60,6 +67,128 @@ export function getAuthHeaders(): HeadersInit {
     headers['Authorization'] = `Bearer ${currentBearerToken}`;
   }
   return headers;
+}
+
+// Centralized session-expiration coordination:
+// Any protected API 401 immediately clears the stored Bearer token, clears
+// shared in-flight caches, and notifies the application at most once per
+// active session so concurrent Requests-page calls or background polls never
+// trigger duplicate redirects or Error 20 cascades.
+type SessionExpiredListener = () => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
+let sessionExpiredDispatched = false;
+
+export function subscribeSessionExpired(listener: SessionExpiredListener): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+export function resetSessionExpiredNotification(): void {
+  sessionExpiredDispatched = false;
+}
+
+export function notifySessionExpired(): void {
+  setAuthToken(null);
+  if (sessionExpiredDispatched) return;
+  sessionExpiredDispatched = true;
+  for (const listener of Array.from(sessionExpiredListeners)) {
+    try {
+      listener();
+    } catch {
+      /* never let one subscriber break session teardown */
+    }
+  }
+}
+
+export function createUnauthorizedError(): Error {
+  const err = new Error('UNAUTHORIZED');
+  (err as any).code = 'UNAUTHORIZED';
+  (err as any).status = 401;
+  return err;
+}
+
+export function isUnauthorizedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const anyErr = err as { code?: unknown; message?: unknown; status?: unknown };
+  return (
+    anyErr.code === 'UNAUTHORIZED' ||
+    anyErr.message === 'UNAUTHORIZED' ||
+    anyErr.status === 401
+  );
+}
+
+/**
+ * Normalize client/fetch errors so browser DOMException codes (notably
+ * AbortError `.code === 20`) or raw numeric codes never leak into UI banners.
+ */
+export function normalizeClientError(
+  err: unknown,
+  fallbackCode = 'SERVER_UNAVAILABLE'
+): Error {
+  const anyErr = err as { name?: unknown; code?: unknown; status?: unknown; serverMessage?: unknown } | null;
+  if (anyErr && (anyErr.name === 'AbortError' || anyErr.code === 20 || anyErr.code === '20')) {
+    const timeoutErr = new Error('REQUEST_TIMEOUT');
+    (timeoutErr as any).code = 'REQUEST_TIMEOUT';
+    return timeoutErr;
+  }
+  if (
+    anyErr &&
+    typeof anyErr.code === 'string' &&
+    anyErr.code.trim().length > 0 &&
+    !/^\d+$/.test(anyErr.code.trim())
+  ) {
+    return err as Error;
+  }
+  const netErr = new Error(fallbackCode);
+  (netErr as any).code = fallbackCode;
+  return netErr;
+}
+
+export interface AuthErrorTranslations {
+  serverUnavailable: string;
+  invalidCredentials: string;
+  accountDisabled: string;
+  missingFields: string;
+  tooManyRequests: string;
+  sessionExpired: string;
+  passwordLength: string;
+  unexpectedError: string;
+}
+
+/**
+ * Strictly maps known authentication error codes to localized user messages.
+ * Never passes through raw numeric DOMException codes (such as `20` for
+ * AbortError), HTTP numbers, or unmapped technical strings.
+ */
+export function getLocalizedAuthErrorMessage(
+  errorCode: unknown,
+  authT: AuthErrorTranslations
+): string {
+  const code = typeof errorCode === 'string' ? errorCode.trim() : '';
+  switch (code) {
+    case 'SERVER_UNAVAILABLE':
+    case 'SERVER_ERROR':
+    case 'REQUEST_TIMEOUT':
+    case 'NETWORK_ERROR':
+      return authT.serverUnavailable;
+    case 'INVALID_CREDENTIALS':
+      return authT.invalidCredentials;
+    case 'ACCOUNT_DISABLED':
+      return authT.accountDisabled;
+    case 'MISSING_FIELDS':
+      return authT.missingFields;
+    case 'TOO_MANY_REQUESTS':
+      return authT.tooManyRequests;
+    case 'SESSION_EXPIRED':
+    case 'UNAUTHORIZED':
+      return authT.sessionExpired;
+    case 'PASSWORD_TOO_SHORT':
+      return authT.passwordLength;
+    default:
+      return authT.unexpectedError;
+  }
 }
 
 // In-flight request sharing: concurrent initialization, polling, and
@@ -108,7 +237,7 @@ export class ApiClient {
           headers: getAuthHeaders(),
           credentials: 'include',
         },
-        8000
+        10000
       );
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
@@ -117,11 +246,8 @@ export class ApiClient {
         throw err;
       }
       return data;
-    } catch (err: any) {
-      if (err.code) throw err;
-      const netErr = new Error('SERVER_UNAVAILABLE');
-      (netErr as any).code = 'SERVER_UNAVAILABLE';
-      throw netErr;
+    } catch (err: unknown) {
+      throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
     }
   }
 
@@ -148,11 +274,8 @@ export class ApiClient {
         throw err;
       }
       return data;
-    } catch (err: any) {
-      if (err.code) throw err;
-      const netErr = new Error('SERVER_UNAVAILABLE');
-      (netErr as any).code = 'SERVER_UNAVAILABLE';
-      throw netErr;
+    } catch (err: unknown) {
+      throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
     }
   }
 
@@ -184,11 +307,8 @@ export class ApiClient {
       }
 
       return data;
-    } catch (err: any) {
-      if (err.code) throw err;
-      const netErr = new Error('SERVER_UNAVAILABLE');
-      (netErr as any).code = 'SERVER_UNAVAILABLE';
-      throw netErr;
+    } catch (err: unknown) {
+      throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
     }
   }
 
@@ -241,6 +361,7 @@ export class ApiClient {
     } catch (err) {
       console.error('Logout error:', err);
     } finally {
+      sessionExpiredDispatched = false;
       setAuthToken(null);
     }
   }
@@ -252,17 +373,23 @@ export class ApiClient {
    */
   static getAppData(): Promise<AppDataPayload> {
     return shareInflight('data', async (): Promise<AppDataPayload> => {
-      const res = await fetchWithTimeout(
-        '/api/data',
-        {
-          headers: getAuthHeaders(),
-          credentials: 'include',
-        },
-        18000
-      );
+      let res: Response;
+      try {
+        res = await fetchWithTimeout(
+          '/api/data',
+          {
+            headers: getAuthHeaders(),
+            credentials: 'include',
+          },
+          18000
+        );
+      } catch (err: unknown) {
+        throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
+      }
 
       if (res.status === 401) {
-        throw new Error('UNAUTHORIZED');
+        notifySessionExpired();
+        throw createUnauthorizedError();
       }
 
       const json = await res.json().catch(() => null);
@@ -292,7 +419,8 @@ export class ApiClient {
     });
 
     if (res.status === 401) {
-      throw new Error('UNAUTHORIZED');
+      notifySessionExpired();
+      throw createUnauthorizedError();
     }
 
     const json = await res.json().catch(() => null);
@@ -322,6 +450,11 @@ export class ApiClient {
       credentials: 'include',
     });
 
+    if (res.status === 401) {
+      notifySessionExpired();
+      throw createUnauthorizedError();
+    }
+
     if (!res.ok) {
       throw new Error('Échec du chargement des fixtures de développement.');
     }
@@ -339,6 +472,11 @@ export class ApiClient {
       headers: getAuthHeaders(),
       credentials: 'include',
     });
+
+    if (res.status === 401) {
+      notifySessionExpired();
+      throw createUnauthorizedError();
+    }
 
     if (!res.ok) {
       throw new Error('Échec de la réinitialisation des données.');
@@ -358,10 +496,8 @@ export class ApiClient {
     });
 
     if (res.status === 401) {
-      const err = new Error('UNAUTHORIZED');
-      (err as any).code = 'UNAUTHORIZED';
-      (err as any).status = 401;
-      throw err;
+      notifySessionExpired();
+      throw createUnauthorizedError();
     }
 
     const json = await res.json().catch(() => null);
@@ -391,6 +527,11 @@ export class ApiClient {
       credentials: 'include',
       body: JSON.stringify(input),
     });
+
+    if (res.status === 401) {
+      notifySessionExpired();
+      throw createUnauthorizedError();
+    }
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json) {
@@ -425,10 +566,8 @@ export class ApiClient {
     });
 
     if (res.status === 401) {
-      const err = new Error('UNAUTHORIZED');
-      (err as any).code = 'UNAUTHORIZED';
-      (err as any).status = 401;
-      throw err;
+      notifySessionExpired();
+      throw createUnauthorizedError();
     }
 
     const json = await res.json().catch(() => null);

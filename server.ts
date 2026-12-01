@@ -41,6 +41,7 @@ import { dataWriteLimit, devLimit } from './src/server/rateLimit.ts';
 import { appWaf } from './src/server/waf.ts';
 import { createSheetsRouter } from './src/server/sheetsRoutes.ts';
 import { getHealth } from './src/server/health.ts';
+import { attachLiveVoiceWebSocketServer } from './src/server/liveVoiceService.ts';
 
 dotenv.config();
 
@@ -515,6 +516,7 @@ async function startServer() {
     console.log(`ODAK Rattrapage Server running on http://0.0.0.0:${PORT}`);
   });
   httpServer.requestTimeout = 0;
+  attachLiveVoiceWebSocketServer(httpServer, COOKIE_NAME);
 }
 
 startServer().catch((err) => {

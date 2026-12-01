@@ -11,7 +11,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { ApiClient, AuthStatusResponse } from '../../services/apiClient';
+import { ApiClient, AuthStatusResponse, getLocalizedAuthErrorMessage } from '../../services/apiClient';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { Logo } from '../layout/Logo';
 
@@ -23,9 +23,10 @@ export interface AuthenticatedUser {
 
 interface LoginViewProps {
   onLoginSuccess: (user: AuthenticatedUser) => void;
+  initialReason?: 'SESSION_EXPIRED' | null;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
+export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialReason = null }) => {
   const { t } = useLanguage();
   const shouldReduceMotion = useReducedMotion();
 
@@ -38,7 +39,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(() =>
+    initialReason === 'SESSION_EXPIRED' ? t.auth.sessionExpired : null
+  );
 
   // Provisioning form state
   const [setupPassword, setSetupPassword] = useState('');
@@ -47,27 +50,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [setupSuccessMessage, setSetupSuccessMessage] = useState<string | null>(null);
 
-  const getLocalizedErrorMessage = (errorCode: string): string => {
-    switch (errorCode) {
-      case 'SERVER_UNAVAILABLE':
-      case 'SERVER_ERROR':
-        return t.auth.serverUnavailable;
-      case 'INVALID_CREDENTIALS':
-        return t.auth.invalidCredentials;
-      case 'ACCOUNT_DISABLED':
-        return t.auth.accountDisabled;
-      case 'MISSING_FIELDS':
-        return t.auth.missingFields;
-      case 'TOO_MANY_REQUESTS':
-        return t.auth.tooManyRequests;
-      case 'SESSION_EXPIRED':
-        return t.auth.sessionExpired;
-      case 'PASSWORD_TOO_SHORT':
-        return t.auth.passwordLength;
-      default:
-        return errorCode || t.auth.unexpectedError;
+  const getLocalizedErrorMessage = (errorCode: unknown): string =>
+    getLocalizedAuthErrorMessage(errorCode, t.auth);
+
+  useEffect(() => {
+    if (initialReason === 'SESSION_EXPIRED') {
+      setErrorMessage(t.auth.sessionExpired);
     }
-  };
+  }, [initialReason, t.auth.sessionExpired]);
 
   const fetchStatus = async () => {
     try {
@@ -75,7 +65,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       const status = await ApiClient.getAuthStatus();
       setAuthStatus(status);
     } catch (err: any) {
-      setErrorMessage(getLocalizedErrorMessage(err.code || err.message));
+      if (initialReason !== 'SESSION_EXPIRED') {
+        setErrorMessage(getLocalizedErrorMessage(err?.code || err?.message));
+      }
     } finally {
       setIsCheckingStatus(false);
     }
@@ -104,7 +96,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         setErrorMessage(t.auth.invalidCredentials);
       }
     } catch (err: any) {
-      const code = err.code || err.message;
+      const code = err?.code || err?.message;
       setErrorMessage(getLocalizedErrorMessage(code));
     } finally {
       setIsLoading(false);
@@ -149,7 +141,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         }
       }, 500);
     } catch (err: any) {
-      setErrorMessage(getLocalizedErrorMessage(err.code || err.message));
+      setErrorMessage(getLocalizedErrorMessage(err?.code || err?.message));
     } finally {
       setIsProvisioning(false);
     }

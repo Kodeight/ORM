@@ -639,6 +639,7 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         }
         const code = err instanceof GeminiError ? err.code : 'AGENT_FAILED';
         const msg = err instanceof GeminiError ? err.message : 'Erreur lors de la réponse de l’assistant.';
+        console.warn(`[ai/agent/chat] stream failed (${code}): ${err?.message || 'unknown'}`);
         writeNdjson({ type: 'error', error: code, message: msg });
         if (!res.writableEnded) res.end();
         return;

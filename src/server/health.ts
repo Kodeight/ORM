@@ -142,7 +142,12 @@ function checkGemini(): GeminiHealth {
   // the key. Live analysis success/failure is reported per-request by
   // /api/ai/* with coded errors (GEMINI_AUTH_FAILED, GEMINI_QUOTA_EXHAUSTED…).
   const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const model = (process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash').slice(0, 80);
+  const raw = process.env.GEMINI_MODEL?.trim();
+  const model = (
+    !raw || raw === 'gemini-2.0-flash' || raw === 'gemini-1.5-flash'
+      ? 'gemini-4-hydrogen'
+      : raw
+  ).slice(0, 80);
   return {
     configured,
     model,

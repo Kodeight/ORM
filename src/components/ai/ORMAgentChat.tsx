@@ -16,11 +16,14 @@ import {
   Mic,
   MicOff,
   Pencil,
+  Phone,
+  PhoneOff,
   RotateCcw,
   Send,
   ShieldCheck,
   Square,
   Users,
+  Volume2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -32,6 +35,16 @@ import {
   AgentToolStep,
   AIClient,
 } from '../../services/aiClient';
+import { getAuthToken, notifySessionExpired } from '../../services/apiClient';
+import {
+  LIVE_INPUT_SAMPLE_RATE,
+  LIVE_OUTPUT_SAMPLE_RATE,
+  base64ToInt16,
+  computeAudioLevel,
+  downsampleFloat32To16kPcm16,
+  int16ToBase64,
+  pcm16ToFloat32,
+} from '../../services/liveVoiceAudio';
 import { SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 
@@ -76,6 +89,22 @@ function sanitizeSafeHref(raw?: string): string | null {
   const trimmed = raw.trim();
   if (/^(https?:|mailto:)/i.test(trimmed)) return trimmed;
   return null;
+}
+
+type LiveCallState =
+  | 'idle'
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'muted'
+  | 'error';
+
+function formatCallDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 const AssistantMarkdown: React.FC<{ text: string }> = ({ text }) => {
@@ -232,12 +261,195 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const audioChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<any>(null);
 
+  // Real-time phone call state
+  const [callState, setCallState] = useState<LiveCallState>('idle');
+  const [callError, setCallError] = useState<string | null>(null);
+  const [callMuted, setCallMuted] = useState(false);
+  const [callElapsedSec, setCallElapsedSec] = useState(0);
+  const [callMicLevel, setCallMicLevel] = useState(0);
+  const [callOutputLevel, setCallOutputLevel] = useState(0);
+  const [callUserCaption, setCallUserCaption] = useState('');
+  const [callAssistantCaption, setCallAssistantCaption] = useState('');
+  const [callActiveTool, setCallActiveTool] = useState<{
+    label: string;
+    status: 'running' | 'done' | 'error';
+  } | null>(null);
+
+  const callWsRef = useRef<WebSocket | null>(null);
+  const callInputCtxRef = useRef<AudioContext | null>(null);
+  const callOutputCtxRef = useRef<AudioContext | null>(null);
+  const callStreamRef = useRef<MediaStream | null>(null);
+  const callProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const callSourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const callZeroGainRef = useRef<GainNode | null>(null);
+  const callActiveSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const callNextStartTimeRef = useRef(0);
+  const callMutedRef = useRef(false);
+  const callReadyRef = useRef(false);
+  const callClosingRef = useRef(false);
+  const callTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const callUserTurnAccRef = useRef('');
+  const callAssistantTurnAccRef = useRef('');
+  const mountedRef = useRef(true);
+
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopQueuedOutputAudio = useCallback(() => {
+    for (const src of callActiveSourcesRef.current) {
+      try {
+        src.onended = null;
+        src.stop();
+      } catch {
+        /* ignore already-stopped source */
+      }
+    }
+    callActiveSourcesRef.current.clear();
+    callNextStartTimeRef.current = 0;
+    if (mountedRef.current) {
+      setCallOutputLevel(0);
+    }
+  }, []);
+
+  const flushCallTurnToHistory = useCallback(() => {
+    const userText = callUserTurnAccRef.current.trim();
+    const assistantText = callAssistantTurnAccRef.current.trim();
+    callUserTurnAccRef.current = '';
+    callAssistantTurnAccRef.current = '';
+    if (!userText && !assistantText) return;
+    if (!mountedRef.current) return;
+    const now = Date.now();
+    const appended: ChatMessage[] = [];
+    if (userText) {
+      appended.push({
+        id: `cu-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        text: userText,
+        createdAt: now,
+      });
+    }
+    if (assistantText) {
+      appended.push({
+        id: `ca-${(now + 1).toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'assistant',
+        text: assistantText,
+        createdAt: now + 1,
+      });
+    }
+    setMessages((prev) => [...prev, ...appended]);
+  }, []);
+
+  const teardownCallResources = useCallback(
+    (opts?: { sendHangup?: boolean; keepErrorState?: boolean }) => {
+      callClosingRef.current = true;
+      flushCallTurnToHistory();
+
+      if (callTimerRef.current) {
+        clearInterval(callTimerRef.current);
+        callTimerRef.current = null;
+      }
+
+      stopQueuedOutputAudio();
+
+      if (callProcessorRef.current) {
+        try {
+          callProcessorRef.current.onaudioprocess = null;
+          callProcessorRef.current.disconnect();
+        } catch {
+          /* ignore */
+        }
+        callProcessorRef.current = null;
+      }
+      if (callSourceNodeRef.current) {
+        try {
+          callSourceNodeRef.current.disconnect();
+        } catch {
+          /* ignore */
+        }
+        callSourceNodeRef.current = null;
+      }
+      if (callZeroGainRef.current) {
+        try {
+          callZeroGainRef.current.disconnect();
+        } catch {
+          /* ignore */
+        }
+        callZeroGainRef.current = null;
+      }
+      if (callStreamRef.current) {
+        callStreamRef.current.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+            /* ignore */
+          }
+        });
+        callStreamRef.current = null;
+      }
+      if (callInputCtxRef.current) {
+        try {
+          void callInputCtxRef.current.close();
+        } catch {
+          /* ignore */
+        }
+        callInputCtxRef.current = null;
+      }
+      if (callOutputCtxRef.current) {
+        try {
+          void callOutputCtxRef.current.close();
+        } catch {
+          /* ignore */
+        }
+        callOutputCtxRef.current = null;
+      }
+
+      const ws = callWsRef.current;
+      callWsRef.current = null;
+      if (ws) {
+        try {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          if (opts?.sendHangup !== false && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'hangup' }));
+          }
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close(1000, 'Call ended');
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
+      callReadyRef.current = false;
+      callMutedRef.current = false;
+      if (mountedRef.current) {
+        setCallMicLevel(0);
+        setCallOutputLevel(0);
+        setCallMuted(false);
+        setCallActiveTool(null);
+        if (!opts?.keepErrorState) {
+          setCallState('idle');
+          setCallError(null);
+          setCallUserCaption('');
+          setCallAssistantCaption('');
+        }
+      }
+    },
+    [flushCallTurnToHistory, stopQueuedOutputAudio]
+  );
+
+  const handleClosePanel = useCallback(() => {
+    if (callWsRef.current || callStreamRef.current || callState !== 'idle') {
+      teardownCallResources({ sendHangup: true });
+    }
+    onClose();
+  }, [callState, onClose, teardownCallResources]);
 
   useEffect(() => {
     if (isOpen) {
@@ -263,12 +475,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           setContextMenuMsgId(null);
           return;
         }
-        onClose();
+        handleClosePanel();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose, contextMenuMsgId]);
+  }, [isOpen, handleClosePanel, contextMenuMsgId]);
 
   const stopRecordingCleanup = useCallback(() => {
     if (mediaStreamRef.current) {
@@ -280,8 +492,11 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       stopRecordingCleanup();
+      teardownCallResources({ sendHangup: true, keepErrorState: true });
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
       if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       try {
@@ -291,7 +506,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       }
       abortRef.current?.abort();
     };
-  }, [stopRecordingCleanup]);
+  }, [stopRecordingCleanup, teardownCallResources]);
 
   const clearLongPress = useCallback(() => {
     if (longPressTimerRef.current) {
@@ -658,6 +873,327 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }
   };
 
+  const handleToggleCallMute = () => {
+    if (callState === 'idle' || callState === 'connecting' || callState === 'error') return;
+    const nextMuted = !callMutedRef.current;
+    callMutedRef.current = nextMuted;
+    setCallMuted(nextMuted);
+    if (nextMuted) {
+      setCallMicLevel(0);
+    }
+    setCallState((cur) => {
+      if (cur === 'speaking') return cur;
+      return nextMuted ? 'muted' : 'listening';
+    });
+  };
+
+  const handleEndVoiceCall = (reasonNotice?: string) => {
+    teardownCallResources({ sendHangup: true });
+    if (reasonNotice) {
+      setVoiceNotice(reasonNotice);
+    }
+  };
+
+  const handleStartVoiceCall = async () => {
+    if (callState === 'connecting' || callState === 'listening' || callState === 'speaking' || callState === 'thinking' || callState === 'muted') {
+      return;
+    }
+
+    setVoiceNotice(null);
+    setCallError(null);
+
+    // Stop active dictation if any
+    if (voiceState === 'recording') {
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {
+        /* ignore */
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+      stopRecordingCleanup();
+      setVoiceState('idle');
+    }
+
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext || (window as any).webkitAudioContext
+        : undefined;
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      !AudioCtx ||
+      typeof WebSocket === 'undefined'
+    ) {
+      setCallError(t.agent.voiceUnsupported);
+      setCallState('error');
+      return;
+    }
+
+    // Create & unlock AudioContexts synchronously inside the tap/click gesture for iOS Safari / PWA.
+    let inputCtx: AudioContext;
+    let outputCtx: AudioContext;
+    try {
+      try {
+        inputCtx = new AudioCtx({ sampleRate: LIVE_INPUT_SAMPLE_RATE });
+      } catch {
+        inputCtx = new AudioCtx();
+      }
+      try {
+        outputCtx = new AudioCtx({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
+      } catch {
+        outputCtx = new AudioCtx();
+      }
+      void inputCtx.resume().catch(() => {});
+      void outputCtx.resume().catch(() => {});
+    } catch {
+      setCallError(t.agent.voiceUnsupported);
+      setCallState('error');
+      return;
+    }
+
+    callClosingRef.current = false;
+    callReadyRef.current = false;
+    callMutedRef.current = false;
+    callUserTurnAccRef.current = '';
+    callAssistantTurnAccRef.current = '';
+    callNextStartTimeRef.current = 0;
+    callInputCtxRef.current = inputCtx;
+    callOutputCtxRef.current = outputCtx;
+
+    setCallMuted(false);
+    setCallElapsedSec(0);
+    setCallUserCaption('');
+    setCallAssistantCaption('');
+    setCallActiveTool(null);
+    setCallState('connecting');
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch (err: any) {
+      teardownCallResources({ sendHangup: false, keepErrorState: true });
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      setCallError(denied ? t.agent.micPermissionDenied : t.agent.voiceUnsupported);
+      setCallState('error');
+      return;
+    }
+
+    if (callClosingRef.current || !mountedRef.current) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    callStreamRef.current = stream;
+
+    try {
+      const source = inputCtx.createMediaStreamSource(stream);
+      const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+      const zeroGain = inputCtx.createGain();
+      zeroGain.gain.value = 0;
+      source.connect(processor);
+      processor.connect(zeroGain);
+      zeroGain.connect(inputCtx.destination);
+      callSourceNodeRef.current = source;
+      callProcessorRef.current = processor;
+      callZeroGainRef.current = zeroGain;
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${window.location.host}/api/ai/agent/live`;
+      const ws = new WebSocket(wsUrl);
+      callWsRef.current = ws;
+
+      processor.onaudioprocess = (ev: AudioProcessingEvent) => {
+        if (
+          callClosingRef.current ||
+          !callReadyRef.current ||
+          callMutedRef.current ||
+          ws.readyState !== WebSocket.OPEN
+        ) {
+          if (mountedRef.current && callMutedRef.current) setCallMicLevel(0);
+          return;
+        }
+        const raw = ev.inputBuffer.getChannelData(0);
+        const level = computeAudioLevel(raw);
+        if (mountedRef.current) setCallMicLevel(level);
+        const pcm16 = downsampleFloat32To16kPcm16(raw, inputCtx.sampleRate || LIVE_INPUT_SAMPLE_RATE);
+        const b64 = int16ToBase64(pcm16);
+        try {
+          ws.send(JSON.stringify({ type: 'audio', data: b64 }));
+        } catch {
+          /* ignore send on closing socket */
+        }
+      };
+
+      ws.onopen = () => {
+        if (callClosingRef.current) return;
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            token: getAuthToken() || undefined,
+            activeSessionId: activeSession?.id,
+            language,
+          })
+        );
+      };
+
+      ws.onmessage = (event) => {
+        if (callClosingRef.current || !mountedRef.current) return;
+        let msg: any;
+        try {
+          msg = JSON.parse(String(event.data || '{}'));
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'ready') {
+          callReadyRef.current = true;
+          setCallState('listening');
+          if (callTimerRef.current) clearInterval(callTimerRef.current);
+          callTimerRef.current = setInterval(() => {
+            if (mountedRef.current && !callClosingRef.current) {
+              setCallElapsedSec((s) => s + 1);
+            }
+          }, 1000);
+          return;
+        }
+
+        if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data) {
+          const outCtx = callOutputCtxRef.current;
+          if (!outCtx) return;
+          if (outCtx.state === 'suspended') {
+            void outCtx.resume().catch(() => {});
+          }
+          const int16 = base64ToInt16(msg.data);
+          if (int16.length === 0) return;
+          const float32 = pcm16ToFloat32(int16);
+          setCallOutputLevel(computeAudioLevel(float32));
+
+          const buf = outCtx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
+          buf.getChannelData(0).set(float32);
+
+          const now = outCtx.currentTime;
+          if (callNextStartTimeRef.current < now) {
+            callNextStartTimeRef.current = now;
+          }
+          const srcNode = outCtx.createBufferSource();
+          srcNode.buffer = buf;
+          srcNode.connect(outCtx.destination);
+          callActiveSourcesRef.current.add(srcNode);
+          srcNode.onended = () => {
+            callActiveSourcesRef.current.delete(srcNode);
+            if (callActiveSourcesRef.current.size === 0 && mountedRef.current && !callClosingRef.current) {
+              setCallOutputLevel(0);
+              setCallState((cur) =>
+                cur === 'speaking' ? (callMutedRef.current ? 'muted' : 'listening') : cur
+              );
+            }
+          };
+          srcNode.start(callNextStartTimeRef.current);
+          callNextStartTimeRef.current += buf.duration;
+          setCallState('speaking');
+          return;
+        }
+
+        if (msg.type === 'interrupted') {
+          stopQueuedOutputAudio();
+          flushCallTurnToHistory();
+          setCallAssistantCaption('');
+          setCallState(callMutedRef.current ? 'muted' : 'listening');
+          return;
+        }
+
+        if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
+          if (callAssistantTurnAccRef.current.trim()) {
+            flushCallTurnToHistory();
+            setCallAssistantCaption('');
+          }
+          callUserTurnAccRef.current += msg.text;
+          setCallUserCaption(callUserTurnAccRef.current.trim());
+          return;
+        }
+
+        if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
+          callAssistantTurnAccRef.current += msg.text;
+          setCallAssistantCaption(callAssistantTurnAccRef.current.trim());
+          return;
+        }
+
+        if (msg.type === 'tool') {
+          setCallActiveTool({
+            label: String(msg.label || msg.name || ''),
+            status: msg.status === 'done' ? 'done' : msg.status === 'error' ? 'error' : 'running',
+          });
+          if (msg.status === 'running') {
+            setCallState((cur) => (cur === 'speaking' ? cur : 'thinking'));
+          }
+          return;
+        }
+
+        if (msg.type === 'turnComplete') {
+          flushCallTurnToHistory();
+          if (callActiveSourcesRef.current.size === 0) {
+            setCallState(callMutedRef.current ? 'muted' : 'listening');
+          }
+          return;
+        }
+
+        if (msg.type === 'ended') {
+          teardownCallResources({ sendHangup: false });
+          setVoiceNotice(t.agent.callEndedNotice);
+          return;
+        }
+
+        if (msg.type === 'error') {
+          teardownCallResources({ sendHangup: false, keepErrorState: true });
+          if (msg.code === 'UNAUTHORIZED') {
+            notifySessionExpired();
+          }
+          const errText =
+            msg.code === 'UNAUTHORIZED'
+              ? t.requests.matchExpired
+              : msg.message || t.agent.callConnectionError;
+          setCallError(errText);
+          setCallState('error');
+        }
+      };
+
+      ws.onerror = () => {
+        if (callClosingRef.current || !mountedRef.current) return;
+        teardownCallResources({ sendHangup: false, keepErrorState: true });
+        setCallError(t.agent.callConnectionError);
+        setCallState('error');
+      };
+
+      ws.onclose = () => {
+        if (callClosingRef.current || !mountedRef.current) return;
+        if (!callReadyRef.current) {
+          teardownCallResources({ sendHangup: false, keepErrorState: true });
+          setCallError(t.agent.callConnectionError);
+          setCallState('error');
+        } else {
+          teardownCallResources({ sendHangup: false });
+        }
+      };
+    } catch {
+      teardownCallResources({ sendHangup: false, keepErrorState: true });
+      setCallError(t.agent.callConnectionError);
+      setCallState('error');
+    }
+  };
+
   const renderProposalCard = (msgId: string, prop: AgentMakeupProposalView) => {
     const statusStyles: Record<AgentMakeupProposalView['status'], { cls: string; label: string }> = {
       Suitable: {
@@ -1002,6 +1538,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     );
   };
 
+  const isCallViewActive = callState !== 'idle';
+  const activeAudioLevel = callState === 'speaking' ? callOutputLevel : callMuted ? 0 : callMicLevel;
+
   const panelInner = (
     <>
       {/* Header */}
@@ -1024,7 +1563,19 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {messages.length > 0 && (
+          {!isCallViewActive && (
+            <button
+              type="button"
+              onClick={() => void handleStartVoiceCall()}
+              title={t.agent.callStartTitle}
+              aria-label={t.agent.callStartTitle}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-600/30 transition-colors min-h-[40px] inline-flex items-center gap-1.5 text-xs font-semibold"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t.agent.callStart}</span>
+            </button>
+          )}
+          {!isCallViewActive && messages.length > 0 && (
             <button
               type="button"
               onClick={handleResetChat}
@@ -1037,7 +1588,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClosePanel}
             title={t.agent.closeLabel}
             aria-label={t.agent.closeLabel}
             className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
@@ -1047,6 +1598,215 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         </div>
       </div>
 
+      {isCallViewActive ? (
+        <div className="flex-1 min-h-0 flex flex-col justify-between px-5 py-6 overflow-y-auto overscroll-contain">
+          {/* Top call badge & live duration */}
+          <div className="flex flex-col items-center gap-2 text-center">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/15 bg-white/[0.05] text-[11px] font-medium text-neutral-200">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  callState === 'error'
+                    ? 'bg-red-500'
+                    : callState === 'connecting'
+                    ? 'bg-amber-400 animate-pulse'
+                    : callState === 'speaking'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : callState === 'muted'
+                    ? 'bg-neutral-500'
+                    : 'bg-emerald-400'
+                }`}
+              />
+              <span>{t.agent.callTitle}</span>
+              {callState !== 'connecting' && callState !== 'error' && (
+                <span className="font-mono text-neutral-300 border-l border-white/15 pl-2">
+                  {formatCallDuration(callElapsedSec)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Center acoustic orb + status */}
+          <div className="flex flex-col items-center justify-center gap-5 my-4">
+            <div className="relative flex items-center justify-center w-36 h-36">
+              {callState !== 'error' && callState !== 'muted' && (
+                <>
+                  <div
+                    className={`absolute inset-0 rounded-full transition-transform duration-150 ${
+                      callState === 'speaking'
+                        ? 'bg-emerald-500/20 border border-emerald-400/35'
+                        : callState === 'thinking'
+                        ? 'bg-amber-500/20 border border-amber-400/35 animate-pulse'
+                        : 'bg-red-500/15 border border-red-400/30'
+                    }`}
+                    style={{
+                      transform: `scale(${1 + Math.min(0.38, activeAudioLevel * 0.42)})`,
+                    }}
+                  />
+                  <div
+                    className={`absolute inset-3 rounded-full transition-transform duration-150 ${
+                      callState === 'speaking'
+                        ? 'bg-emerald-500/15'
+                        : 'bg-red-500/10'
+                    }`}
+                    style={{
+                      transform: `scale(${1 + Math.min(0.24, activeAudioLevel * 0.25)})`,
+                    }}
+                  />
+                </>
+              )}
+              <div
+                className={`relative w-24 h-24 rounded-full border-2 flex items-center justify-center bg-[#141418] shadow-xl ${
+                  callState === 'error'
+                    ? 'border-red-500/60'
+                    : callState === 'speaking'
+                    ? 'border-emerald-400/75'
+                    : callState === 'thinking'
+                    ? 'border-amber-400/70'
+                    : callState === 'muted'
+                    ? 'border-white/20 opacity-80'
+                    : 'border-red-500/65'
+                }`}
+              >
+                <img
+                  src="/chatbot.png"
+                  alt=""
+                  aria-hidden="true"
+                  className="w-14 h-14 object-contain pointer-events-none select-none"
+                />
+              </div>
+            </div>
+
+            <div className="text-center space-y-2 max-w-xs">
+              <div className="text-sm font-semibold text-white flex items-center justify-center gap-2">
+                {callState === 'connecting' && (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                    <span>{t.agent.callConnecting}</span>
+                  </>
+                )}
+                {callState === 'listening' && <span>{t.agent.callListening}</span>}
+                {callState === 'thinking' && (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                    <span>{t.agent.callThinking}</span>
+                  </>
+                )}
+                {callState === 'speaking' && (
+                  <>
+                    <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse" />
+                    <span>{t.agent.callSpeaking}</span>
+                  </>
+                )}
+                {callState === 'muted' && (
+                  <>
+                    <MicOff className="w-4 h-4 text-neutral-400" />
+                    <span>{t.agent.callMuted}</span>
+                  </>
+                )}
+                {callState === 'error' && (
+                  <span className="text-red-300 text-xs leading-relaxed">
+                    {callError || t.agent.callConnectionError}
+                  </span>
+                )}
+              </div>
+
+              {callActiveTool && callState !== 'error' && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/10 bg-white/[0.04] text-[11px] text-neutral-300">
+                  {callActiveTool.status === 'running' ? (
+                    <Clock className="w-3 h-3 text-amber-400 animate-spin" />
+                  ) : callActiveTool.status === 'error' ? (
+                    <XCircle className="w-3 h-3 text-red-400" />
+                  ) : (
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                  )}
+                  <span>{callActiveTool.label}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Live captions */}
+            {callState !== 'error' && (
+              <div className="w-full rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2 text-xs min-h-[88px]">
+                {callUserCaption || callAssistantCaption ? (
+                  <>
+                    {callUserCaption && (
+                      <div className="text-neutral-300 leading-relaxed">
+                        <span className="font-semibold text-neutral-400 mr-1.5">
+                          {t.agent.callCaptionYou}:
+                        </span>
+                        <span>{callUserCaption}</span>
+                      </div>
+                    )}
+                    {callAssistantCaption && (
+                      <div className="text-white leading-relaxed">
+                        <span className="font-semibold text-emerald-400 mr-1.5">
+                          {t.agent.callCaptionAssistant}:
+                        </span>
+                        <span>{callAssistantCaption}</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[11px] text-neutral-400 text-center leading-relaxed py-2">
+                    {t.agent.callLiveReadOnlyHint}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom phone call controls */}
+          <div className="flex flex-col items-center gap-3 pb-[max(4px,env(safe-area-inset-bottom))]">
+            {callState === 'error' ? (
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleEndVoiceCall()}
+                  className="px-4 py-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-neutral-200 text-xs font-medium min-h-[44px]"
+                >
+                  {t.agent.callBackToChat}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStartVoiceCall()}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-2 min-h-[44px]"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>{t.agent.callRetryBtn}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-center gap-6">
+                <button
+                  type="button"
+                  disabled={callState === 'connecting'}
+                  onClick={handleToggleCallMute}
+                  title={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
+                  aria-label={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
+                  className={`w-13 h-13 rounded-full border flex items-center justify-center transition-colors disabled:opacity-40 ${
+                    callMuted
+                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                      : 'bg-white/10 border-white/15 text-white hover:bg-white/15'
+                  }`}
+                >
+                  {callMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleEndVoiceCall(t.agent.callEndedNotice)}
+                  title={t.agent.callHangupBtn}
+                  aria-label={t.agent.callHangupBtn}
+                  className="w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white shadow-lg flex items-center justify-center transition-transform active:scale-95"
+                >
+                  <PhoneOff className="w-6 h-6" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+      <>
       {/* Messages area */}
       <div
         className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4 overscroll-contain relative"
@@ -1388,6 +2148,16 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         <div className="flex items-end gap-2">
           <button
             type="button"
+            onClick={() => void handleStartVoiceCall()}
+            title={t.agent.callStartTitle}
+            aria-label={t.agent.callStartTitle}
+            className="shrink-0 w-11 h-11 rounded-xl border border-emerald-500/35 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 flex items-center justify-center transition-colors"
+          >
+            <Phone className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleToggleVoice()}
             disabled={voiceState === 'transcribing'}
             title={voiceState === 'recording' ? t.agent.micStop : t.agent.micStart}
@@ -1446,6 +2216,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           )}
         </div>
       </div>
+      </>
+      )}
     </>
   );
 

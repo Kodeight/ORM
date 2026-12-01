@@ -28,7 +28,15 @@ import {
   TimetableSlot,
 } from './types';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
-import { ApiClient, getAuthHeaders } from './services/apiClient';
+import {
+  ApiClient,
+  getAuthHeaders,
+  isUnauthorizedError,
+  notifySessionExpired,
+  resetSessionExpiredNotification,
+  setAuthToken,
+  subscribeSessionExpired,
+} from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
 import { enrichSessionWithComputedStatus, enrichSessionsWithComputedStatus, applySessionSheetsUpdate } from './services/sessionService';
 import { collapseExactDuplicateIds, isAwaitingTreatment, isManualQueueCase, reconcileImport, repairFabricatedImportFields, resolveTeachers, restoreAutoReleasedRejections } from './services/planningManage';
@@ -47,6 +55,10 @@ export default function App() {
   // Authentication State — Initially unauthenticated until verified by server session
   const [isVerifyingSession, setIsVerifyingSession] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
+  const [loginReason, setLoginReason] = useState<'SESSION_EXPIRED' | null>(null);
+  const currentUserRef = useRef<AuthenticatedUser | null>(null);
+  const isLoggingOutRef = useRef(false);
+  const expirationHandledRef = useRef(false);
 
   // Administrative Workspace State — Real records persisted on server
   const [activeSessionId, setActiveSessionId] = useState<string>('');
@@ -240,6 +252,10 @@ export default function App() {
         credentials: 'include',
         body: JSON.stringify({ schoolSessionId: syncSession.id }),
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         const errorCode = data?.error;
@@ -309,15 +325,46 @@ export default function App() {
     };
   }, []);
 
+  // Centralized single-fire session-expiration handler:
+  // Clears auth token, stops polling/refreshes, clears stale workspace modal/detail
+  // state, and redirects cleanly once to LoginView with a clear expiration banner.
+  const handleSessionExpired = useCallback(() => {
+    if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) {
+      return;
+    }
+    expirationHandledRef.current = true;
+    currentUserRef.current = null;
+    setAuthToken(null);
+    syncInFlightRef.current = false;
+    setIsRefreshing(false);
+    loadFailuresRef.current = 0;
+    setPollPaused(false);
+    setDataError(null);
+    setSelectedRequestForDetail(null);
+    setIsAgentOpen(false);
+    setLoginReason('SESSION_EXPIRED');
+    setCurrentUser(null);
+  }, []);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
+  useEffect(() => {
+    return subscribeSessionExpired(handleSessionExpired);
+  }, [handleSessionExpired]);
+
   // Background polling every 30 seconds & window focus refresh for live dashboard updates
   useEffect(() => {
     if (!currentUser || pollPaused) return;
     const interval = setInterval(() => {
-      loadPersistedData();
+      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) return;
+      void loadPersistedData();
     }, 30000);
 
     const handleFocus = () => {
-      loadPersistedData();
+      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) return;
+      void loadPersistedData();
     };
 
     window.addEventListener('focus', handleFocus);
@@ -335,17 +382,24 @@ export default function App() {
         const me = await ApiClient.getCurrentUser();
         if (isMounted) {
           if (me.authenticated && me.user) {
+            currentUserRef.current = me.user;
+            expirationHandledRef.current = false;
+            setLoginReason(null);
             setCurrentUser(me.user);
             // Load persisted records asynchronously so the workspace shell and
             // DashboardView skeletons render immediately without stalling on
             // a fullscreen dark screen.
             void loadPersistedData();
           } else {
+            currentUserRef.current = null;
             setCurrentUser(null);
           }
         }
       } catch {
-        if (isMounted) setCurrentUser(null);
+        if (isMounted) {
+          currentUserRef.current = null;
+          setCurrentUser(null);
+        }
       } finally {
         if (isMounted) setIsVerifyingSession(false);
       }
@@ -363,10 +417,15 @@ export default function App() {
   // Returns true on success. Tracks consecutive failures for polling backoff
   // and never updates state after disposal.
   const loadPersistedData = async (): Promise<boolean> => {
+    if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) {
+      return false;
+    }
     try {
       const data = await ApiClient.getAppData();
       if (aliveRef.current) setDataReady(true);
-      if (!aliveRef.current) return false;
+      if (!aliveRef.current || !currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) {
+        return false;
+      }
       const rawSessions = data.schoolSessions || [];
       const enrichedSessions = enrichSessionsWithComputedStatus(rawSessions);
       setSchoolSessions(enrichedSessions);
@@ -410,8 +469,8 @@ export default function App() {
     } catch (err: any) {
       if (!aliveRef.current) return false;
       setDataReady(true);
-      if (err.message === 'UNAUTHORIZED') {
-        setCurrentUser(null);
+      if (isUnauthorizedError(err)) {
+        handleSessionExpired();
         return false;
       }
       setDataError(err.serverMessage || err.message || 'Échec du chargement des données.');
@@ -428,12 +487,15 @@ export default function App() {
   // Returns true only when the server confirms the commit; shows a real
   // error toast otherwise. Callers must handle `false` (e.g. rollback).
   const syncToServer = async (patch: any): Promise<boolean> => {
+    if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) {
+      return false;
+    }
     try {
       await ApiClient.saveAppData(patch);
       return true;
     } catch (err: any) {
-      if (err.message === 'UNAUTHORIZED') {
-        setCurrentUser(null);
+      if (isUnauthorizedError(err)) {
+        handleSessionExpired();
       } else if (err.serverMessage) {
         showToast(err.serverMessage, 'error');
       } else if (err.message === 'PAYLOAD_TOO_LARGE') {
@@ -468,6 +530,14 @@ export default function App() {
 
   // Authentication Handlers
   const handleLoginSuccess = (user: AuthenticatedUser) => {
+    isLoggingOutRef.current = false;
+    expirationHandledRef.current = false;
+    resetSessionExpiredNotification();
+    setLoginReason(null);
+    currentUserRef.current = user;
+    loadFailuresRef.current = 0;
+    setPollPaused(false);
+    setDataError(null);
     setDataReady(false);
     setCurrentUser(user);
     void loadPersistedData();
@@ -479,9 +549,22 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await ApiClient.logout();
+    isLoggingOutRef.current = true;
+    expirationHandledRef.current = false;
+    setLoginReason(null);
+    setSelectedRequestForDetail(null);
+    setIsAgentOpen(false);
+    setDataError(null);
+    loadFailuresRef.current = 0;
+    setPollPaused(false);
+    currentUserRef.current = null;
     setCurrentUser(null);
-    showToast(language === 'fr' ? 'Déconnexion effectuée.' : 'Logged out.', 'info');
+    try {
+      await ApiClient.logout();
+    } finally {
+      resetSessionExpiredNotification();
+      isLoggingOutRef.current = false;
+    }
   };
 
   // ---- Undo/Redo (session-scoped history) -------------------------------
@@ -953,8 +1036,10 @@ export default function App() {
       setRequests(data.requests);
       setExceptions(data.exceptions);
       showToast('Fixture de test ODAK chargée avec succès.');
-    } catch {
-      showToast('Échec du chargement de la fixture.', 'error');
+    } catch (err: unknown) {
+      if (!isUnauthorizedError(err)) {
+        showToast('Échec du chargement de la fixture.', 'error');
+      }
     }
   };
 
@@ -972,8 +1057,10 @@ export default function App() {
         setRequests([]);
         setExceptions([]);
         showToast('Toutes les données ont été réinitialisées à vide.', 'info');
-      } catch {
-        showToast('Échec de la réinitialisation.', 'error');
+      } catch (err: unknown) {
+        if (!isUnauthorizedError(err)) {
+          showToast('Échec de la réinitialisation.', 'error');
+        }
       }
     }
   };
@@ -997,7 +1084,7 @@ export default function App() {
 
   // 3. Unauthenticated Visitor Flow (RULE 4: NEVER opens directly on dashboard)
   if (!currentUser) {
-    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+    return <LoginView onLoginSuccess={handleLoginSuccess} initialReason={loginReason} />;
   }
 
   // 4. Authenticated Administrator Workspace Flow

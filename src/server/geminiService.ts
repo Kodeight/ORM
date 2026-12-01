@@ -16,7 +16,7 @@ if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/geminiService.ts is server-only and must never be loaded in browser bundles.');
 }
 
-import { GoogleGenAI, type Content, type Part } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type Content, type Part } from '@google/genai';
 import type { AgentArtifacts, AgentToolContext, ToolExecutionResult } from './agentTools.ts';
 
 // ---------------------------------------------------------------------------
@@ -236,12 +236,84 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
   });
 }
 
+const FALLBACK_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+] as const;
+
+const MODEL_COOLDOWN_MS = 3 * 60 * 1000;
+const modelCooldownUntil = new Map<string, number>();
+
+export function resetModelCooldownsForTests(): void {
+  modelCooldownUntil.clear();
+}
+
+function markModelCoolingDown(model: string): void {
+  modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+}
+
+function clearModelCooldown(model: string): void {
+  modelCooldownUntil.delete(model);
+}
+
 function buildFallbackModels(primary: string): string[] {
-  const models = [primary];
-  for (const fb of ['gemini-4-hydrogen', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']) {
-    if (!models.includes(fb)) models.push(fb);
+  const all = [primary];
+  for (const fb of FALLBACK_MODELS) {
+    if (!all.includes(fb)) all.push(fb);
   }
-  return models;
+  const now = Date.now();
+  const healthy: string[] = [];
+  const cooling: string[] = [];
+  for (const m of all) {
+    const until = modelCooldownUntil.get(m) || 0;
+    if (until > now) cooling.push(m);
+    else healthy.push(m);
+  }
+  return [...healthy, ...cooling];
+}
+
+function buildModelSpecificConfig(modelName: string): Record<string, unknown> {
+  if (modelName === 'gemini-4-hydrogen' || modelName === 'gemini-4-neon' || modelName === 'gemini-4-argon' || modelName === 'gemini-4-carbon') {
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
+  }
+  if (modelName === 'gemini-3.1-flash-lite') {
+    return { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } };
+  }
+  return {};
+}
+
+function isAuthError(err: any): boolean {
+  const status = err?.status ?? err?.code ?? err?.response?.status;
+  const msg = String(err?.message || '').toLowerCase();
+  if ((status === 401 || status === 403) && !msg.includes('quota')) return true;
+  if (msg.includes('api key not valid') || msg.includes('invalid api key') || msg.includes('permission_denied')) {
+    return !msg.includes('quota');
+  }
+  return false;
+}
+
+function shouldFallbackProviderError(err: any): boolean {
+  if (isAuthError(err)) return false;
+  const status = err?.status ?? err?.code ?? err?.response?.status;
+  const msg = String(err?.message || '').toLowerCase();
+  if (status === 503 || status === 504 || status === 502 || status === 500 || status === 429 || status === 408 || status === 404 || status === 400) {
+    return true;
+  }
+  if (
+    msg.includes('gemini-timeout-aborted') ||
+    msg.includes('deadline') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('timeout') ||
+    msg.includes('rate limit') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('not found')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 async function defaultGenerate(args: {
@@ -263,7 +335,10 @@ async function defaultGenerate(args: {
   const candidateModels = buildFallbackModels(args.model);
 
   let lastError: any = null;
-  for (const modelToTry of candidateModels) {
+  for (let idx = 0; idx < candidateModels.length; idx++) {
+    const modelToTry = candidateModels[idx];
+    const hasMore = idx < candidateModels.length - 1;
+    const effectiveTimeoutMs = args.timeoutMs > 0 ? args.timeoutMs : hasMore ? 12000 : 45000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const task = ai.models.generateContent({
@@ -273,26 +348,28 @@ async function defaultGenerate(args: {
           systemInstruction: args.systemInstruction,
           responseMimeType: 'application/json',
           responseSchema: args.responseSchema as any,
-        },
+          ...buildModelSpecificConfig(modelToTry),
+        } as any,
       });
-      const result =
-        args.timeoutMs > 0
-          ? await Promise.race([
-              task,
-              new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), args.timeoutMs);
-              }),
-            ])
-          : await task;
+      const result = await Promise.race([
+        task,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), effectiveTimeoutMs);
+        }),
+      ]);
+      clearModelCooldown(modelToTry);
       const text = (result as any)?.text;
       return typeof text === 'string'
         ? text
         : String((result as any)?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '');
     } catch (err: any) {
       lastError = err;
-      const status = err?.status ?? err?.code ?? err?.response?.status;
-      if (status === 503 || status === 404) {
+      if (shouldFallbackProviderError(err) && hasMore) {
+        markModelCoolingDown(modelToTry);
         continue;
+      }
+      if (shouldFallbackProviderError(err)) {
+        markModelCoolingDown(modelToTry);
       }
       break;
     } finally {
@@ -881,7 +958,10 @@ async function defaultAgentProviderStep(args: {
   const candidateModels = buildFallbackModels(args.model);
 
   let lastError: any = null;
-  for (const modelToTry of candidateModels) {
+  for (let idx = 0; idx < candidateModels.length; idx++) {
+    const modelToTry = candidateModels[idx];
+    const hasMore = idx < candidateModels.length - 1;
+    const effectiveTimeoutMs = args.timeoutMs > 0 ? args.timeoutMs : hasMore ? 12000 : 45000;
     if (args.signal?.aborted) {
       throw makeAbortError();
     }
@@ -894,18 +974,16 @@ async function defaultAgentProviderStep(args: {
         config: {
           systemInstruction: args.systemInstruction,
           tools: args.tools as any,
-          temperature: 0.2,
+          ...buildModelSpecificConfig(modelToTry),
           ...(args.signal ? { abortSignal: args.signal } : {}),
-        },
+        } as any,
       });
-      const racers: Array<Promise<any>> = [task];
-      if (args.timeoutMs > 0) {
-        racers.push(
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), args.timeoutMs);
-          })
-        );
-      }
+      const racers: Array<Promise<any>> = [
+        task,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), effectiveTimeoutMs);
+        }),
+      ];
       if (args.signal) {
         racers.push(
           new Promise<never>((_, reject) => {
@@ -918,7 +996,8 @@ async function defaultAgentProviderStep(args: {
           })
         );
       }
-      const result = racers.length === 1 ? await task : await Promise.race(racers);
+      const result = await Promise.race(racers);
+      clearModelCooldown(modelToTry);
       const parts: Part[] = (result as any)?.candidates?.[0]?.content?.parts || [];
       const sdkFunctionCalls = Array.isArray((result as any)?.functionCalls)
         ? (result as any).functionCalls
@@ -947,9 +1026,12 @@ async function defaultAgentProviderStep(args: {
         throw makeAbortError();
       }
       lastError = err;
-      const status = err?.status ?? err?.code ?? err?.response?.status;
-      if (status === 503 || status === 404) {
+      if (shouldFallbackProviderError(err) && hasMore) {
+        markModelCoolingDown(modelToTry);
         continue;
+      }
+      if (shouldFallbackProviderError(err)) {
+        markModelCoolingDown(modelToTry);
       }
       break;
     } finally {

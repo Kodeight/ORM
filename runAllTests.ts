@@ -13,6 +13,7 @@ import { runRoutingTests } from './src/services/routing.test.ts';
 import { runHistoryUtilsTests } from './src/services/historyUtils.test.ts';
 import { runPlanningManageTests } from './src/services/planningManage.test.ts';
 import { runAgentSystemTests } from './src/server/agentSystem.test.ts';
+import { runApiClientTests } from './src/services/apiClient.test.ts';
 
 async function main() {
   console.log('--- Running Complete ORM Test Suite ---');
@@ -98,6 +99,11 @@ async function main() {
   console.log(`agentSystem: ${agentRes.passed} passed, ${agentRes.failed} failed`);
   totalPassed += agentRes.passed;
   totalFailed += agentRes.failed;
+
+  const apiRes = await runApiClientTests();
+  console.log(`apiClient: ${apiRes.passed} passed, ${apiRes.failed} failed`);
+  totalPassed += apiRes.passed;
+  totalFailed += apiRes.failed;
 
   console.log(`\n========================================`);
   console.log(`TOTAL SUITE RESULTS: ${totalPassed} passed, ${totalFailed} failed`);

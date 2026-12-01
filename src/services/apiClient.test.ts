@@ -3,7 +3,23 @@
  * Regression tests for ApiClient hardening around large planning payloads
  * and initialization robustness (auth shape, concurrency, no fabrication).
  */
-import { ApiClient, clearInflight, getAuthHeaders, setAuthToken } from './apiClient.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ApiClient,
+  clearInflight,
+  getAuthHeaders,
+  getAuthToken,
+  getLocalizedAuthErrorMessage,
+  isUnauthorizedError,
+  normalizeClientError,
+  resetSessionExpiredNotification,
+  setAuthToken,
+  subscribeSessionExpired,
+} from './apiClient.ts';
+import { AIClient } from './aiClient.ts';
+import { TreatmentClient } from './treatmentClient.ts';
+import { translations } from '../i18n/translations.ts';
 
 export interface ApiClientTestSummary {
   passed: number;
@@ -309,6 +325,244 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
     } finally {
       restore();
     }
+  }
+
+  // 15. AbortError with DOMException numeric code 20 NEVER leaks `20` from getAuthStatus/login/getAppData.
+  {
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async () => {
+      const abortErr = new Error('The operation was aborted.');
+      abortErr.name = 'AbortError';
+      (abortErr as any).code = 20;
+      throw abortErr;
+    };
+    try {
+      let authStatusErr: any = null;
+      try {
+        await ApiClient.getAuthStatus();
+      } catch (e) {
+        authStatusErr = e;
+      }
+      let loginErr: any = null;
+      try {
+        await ApiClient.login('admin@odak.test', 'secret');
+      } catch (e) {
+        loginErr = e;
+      }
+      let dataErr: any = null;
+      try {
+        clearInflight();
+        await ApiClient.getAppData();
+      } catch (e) {
+        dataErr = e;
+      }
+      const norm = normalizeClientError({ name: 'AbortError', code: 20 });
+      check(
+        'DOMException AbortError code 20 normalizes to REQUEST_TIMEOUT (never 20)',
+        authStatusErr?.code === 'REQUEST_TIMEOUT' &&
+          loginErr?.code === 'REQUEST_TIMEOUT' &&
+          dataErr?.code === 'REQUEST_TIMEOUT' &&
+          (norm as any).code === 'REQUEST_TIMEOUT',
+        `codes=${authStatusErr?.code}/${loginErr?.code}/${dataErr?.code}`
+      );
+    } finally {
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 16. LoginView localized error mapper never outputs raw numeric codes like 20.
+  {
+    const frMsg20Num = getLocalizedAuthErrorMessage(20, translations.fr.auth);
+    const frMsg20Str = getLocalizedAuthErrorMessage('20', translations.fr.auth);
+    const frExpired = getLocalizedAuthErrorMessage('SESSION_EXPIRED', translations.fr.auth);
+    const enExpired = getLocalizedAuthErrorMessage('UNAUTHORIZED', translations.en.auth);
+    const frTimeout = getLocalizedAuthErrorMessage('REQUEST_TIMEOUT', translations.fr.auth);
+    check(
+      'LoginView error mapper blocks raw 20 and maps SESSION_EXPIRED/REQUEST_TIMEOUT cleanly',
+      frMsg20Num === translations.fr.auth.unexpectedError &&
+        frMsg20Str === translations.fr.auth.unexpectedError &&
+        !frMsg20Num.includes('20') &&
+        !frMsg20Str.includes('20') &&
+        frExpired === translations.fr.auth.sessionExpired &&
+        enExpired === translations.en.auth.sessionExpired &&
+        frTimeout === translations.fr.auth.serverUnavailable
+    );
+  }
+
+  // 17. Concurrent 401 responses across Requests-page clients (ApiClient, AIClient, TreatmentClient)
+  // clear the auth token immediately and notify the session-expiration listener ONCE.
+  {
+    const restore = mockFetch({
+      status: 401,
+      ok: false,
+      json: async () => ({ error: 'UNAUTHORIZED' }),
+    });
+    let notifyCount = 0;
+    resetSessionExpiredNotification();
+    setAuthToken('live-session-token');
+    const unsub = subscribeSessionExpired(() => {
+      notifyCount += 1;
+    });
+    try {
+      clearInflight();
+      const settled = await Promise.allSettled([
+        ApiClient.getAppData(),
+        ApiClient.saveAppData({ requests: [] }),
+        ApiClient.listUsers(),
+        AIClient.suggestGroupMatch('req-1'),
+        TreatmentClient.setStatus('req-1', 'UNTREATED'),
+      ]);
+      const allRejectedUnauthorized = settled.every(
+        (r) => r.status === 'rejected' && isUnauthorizedError(r.reason)
+      );
+      check(
+        'Concurrent protected 401s clear token and fire expiration handler once',
+        allRejectedUnauthorized && getAuthToken() === null && notifyCount === 1,
+        `notifyCount=${notifyCount}, token=${getAuthToken()}`
+      );
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      setAuthToken(null);
+      restore();
+    }
+  }
+
+  // 18. Bootstrap getCurrentUser() 401 and intentional logout() NEVER fire session-expired notifications.
+  {
+    const restore = mockFetch({ status: 401, ok: false, json: async () => ({}) });
+    let notifyCount = 0;
+    resetSessionExpiredNotification();
+    const unsub = subscribeSessionExpired(() => {
+      notifyCount += 1;
+    });
+    try {
+      clearInflight();
+      const me = await ApiClient.getCurrentUser();
+      setAuthToken('temp-token');
+      await ApiClient.logout();
+      check(
+        'Bootstrap 401 and intentional logout never emit SESSION_EXPIRED notification',
+        me.authenticated === false && getAuthToken() === null && notifyCount === 0,
+        `notifyCount=${notifyCount}`
+      );
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      setAuthToken(null);
+      restore();
+    }
+  }
+
+  // 19. Non-auth failures (500/413) do NOT trigger session expiration.
+  {
+    const restore = mockFetch({
+      status: 500,
+      ok: false,
+      json: async () => ({ error: 'SERVER_ERROR', message: 'Erreur DB' }),
+    });
+    let notifyCount = 0;
+    resetSessionExpiredNotification();
+    setAuthToken('valid-token');
+    const unsub = subscribeSessionExpired(() => {
+      notifyCount += 1;
+    });
+    try {
+      try {
+        await ApiClient.saveAppData({ timetable: [] });
+      } catch (err) {
+        check(
+          'Server 500 preserves token and does not emit SESSION_EXPIRED',
+          !isUnauthorizedError(err) && getAuthToken() === 'valid-token' && notifyCount === 0
+        );
+      }
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      setAuthToken(null);
+      restore();
+    }
+  }
+
+  // 20. TreatmentClient.recommendBulk stops immediately on 401 instead of continuing fallback chunks.
+  {
+    let fetchCalls = 0;
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async (url: RequestInfo | URL) => {
+      fetchCalls += 1;
+      if (String(url).includes('/recommend-bulk')) {
+        return { status: 404, ok: false, json: async () => ({}) } as unknown as Response;
+      }
+      return { status: 401, ok: false, json: async () => ({ error: 'UNAUTHORIZED' }) } as unknown as Response;
+    };
+    resetSessionExpiredNotification();
+    let expiredFired = 0;
+    const unsub = subscribeSessionExpired(() => {
+      expiredFired += 1;
+    });
+    try {
+      let caught: unknown = null;
+      try {
+        await TreatmentClient.recommendBulk(['r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+      } catch (e) {
+        caught = e;
+      }
+      check(
+        'TreatmentClient.recommendBulk aborts cleanly on 401',
+        isUnauthorizedError(caught) && expiredFired === 1 && fetchCalls <= 3,
+        `fetchCalls=${fetchCalls}, expiredFired=${expiredFired}`
+      );
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 21. Re-login reset allows a subsequent session expiration to trigger cleanly once.
+  {
+    const restore = mockFetch({ status: 401, ok: false, json: async () => ({}) });
+    let notifyCount = 0;
+    resetSessionExpiredNotification();
+    const unsub = subscribeSessionExpired(() => {
+      notifyCount += 1;
+    });
+    try {
+      setAuthToken('session-1');
+      try { await ApiClient.saveAppData({}); } catch {}
+      setAuthToken('session-2');
+      try { await ApiClient.saveAppData({}); } catch {}
+      check(
+        'New session token re-arms single-fire expiration handler',
+        notifyCount === 2,
+        `notifyCount=${notifyCount}`
+      );
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      setAuthToken(null);
+      restore();
+    }
+  }
+
+  // 22. Structural checks across App.tsx, LoginView.tsx, ImportView.tsx, SchoolSessionsView.tsx
+  {
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
+    const loginSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'auth', 'LoginView.tsx'), 'utf-8');
+    const importSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'imports', 'ImportView.tsx'), 'utf-8');
+    const sessionsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'sessions', 'SchoolSessionsView.tsx'), 'utf-8');
+    check(
+      'App & views wire session expiration cleanly without persisting stale banner across reload',
+      appSrc.includes('subscribeSessionExpired') &&
+        appSrc.includes('handleSessionExpired') &&
+        appSrc.includes("setLoginReason('SESSION_EXPIRED')") &&
+        appSrc.includes('initialReason={loginReason}') &&
+        !/sessionStorage\.setItem\([^)]*(loginReason|SESSION_EXPIRED)/.test(appSrc) &&
+        !/localStorage\.setItem\([^)]*(loginReason|SESSION_EXPIRED)/.test(appSrc) &&
+        loginSrc.includes('getLocalizedAuthErrorMessage') &&
+        importSrc.includes('notifySessionExpired') &&
+        sessionsSrc.includes('notifySessionExpired')
+    );
   }
 
   return { passed, failed, logs };

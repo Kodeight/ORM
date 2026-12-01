@@ -14,7 +14,7 @@ import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { ModalShell } from '../layout/ModalShell';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
-import { getAuthHeaders } from '../../services/apiClient';
+import { getAuthHeaders, notifySessionExpired } from '../../services/apiClient';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import {
@@ -140,6 +140,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
         credentials: 'include',
         body: JSON.stringify({ spreadsheetId: normalizedId }),
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       const data = await res.json();
       if (data.connected) {
         setTestResult({ success: true, message: data.message });

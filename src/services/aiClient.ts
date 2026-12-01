@@ -3,7 +3,7 @@
  * Frontend client for the server-side Gemini intelligence layer.
  * No keys, no secrets — all AI calls go through authenticated /api/ai routes.
  */
-import { getAuthHeaders } from './apiClient.ts';
+import { createUnauthorizedError, getAuthHeaders, notifySessionExpired } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import { RequestIntelligenceCounts } from './aiAnalysisUtils.ts';
 
@@ -14,8 +14,11 @@ async function postAI<T>(path: string, body: unknown): Promise<T> {
     credentials: 'include',
     body: JSON.stringify(body),
   });
+  if (res.status === 401) {
+    notifySessionExpired();
+    throw createUnauthorizedError();
+  }
   const json = await res.json().catch(() => null);
-  if (res.status === 401) throw new Error('UNAUTHORIZED');
   if (!res.ok || !json) {
     const err = new Error((json?.error as string) || 'AI_REQUEST_FAILED');
     (err as any).serverMessage = json?.message;
@@ -96,7 +99,10 @@ export interface GroupMatchResponse {
 export class AIClient {
   static async getStatus(): Promise<AIStatusResponse> {
     const res = await fetch('/api/ai/status', { headers: getAuthHeaders(), credentials: 'include' });
-    if (res.status === 401) throw new Error('UNAUTHORIZED');
+    if (res.status === 401) {
+      notifySessionExpired();
+      throw createUnauthorizedError();
+    }
     if (!res.ok) throw new Error('AI_STATUS_FAILED');
     return res.json();
   }
@@ -141,8 +147,11 @@ export class AIClient {
       credentials: 'include',
       body: JSON.stringify({ lessonId, schoolSessionId, patch, baseUpdatedAt }),
     });
+    if (res.status === 401) {
+      notifySessionExpired();
+      throw createUnauthorizedError();
+    }
     const json = await res.json().catch(() => null);
-    if (res.status === 401) throw new Error('UNAUTHORIZED');
     if (!res.ok || !json) {
       const err = new Error((json as any)?.error || 'LESSON_UPDATE_FAILED');
       (err as any).serverMessage = (json as any)?.message;
@@ -176,11 +185,20 @@ export class AIClient {
       }),
     });
 
-    if (res.status === 401) throw new Error('UNAUTHORIZED');
+    if (res.status === 401) {
+      notifySessionExpired();
+      throw createUnauthorizedError();
+    }
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
       const err = new Error(errJson?.error || 'AGENT_FAILED');
-      (err as any).serverMessage = errJson?.message;
+      (err as any).serverMessage =
+        errJson?.message ||
+        (res.status === 504 || res.status === 502 || res.status === 503
+          ? params.language === 'en'
+            ? `Assistant service temporarily unavailable (${res.status}). Please try again.`
+            : `Service assistant temporairement indisponible (${res.status}). Réessayez dans un instant.`
+          : undefined);
       throw err;
     }
 
@@ -259,7 +277,12 @@ export class AIClient {
     }
 
     if (!finalResult) {
-      throw new Error('AGENT_INCOMPLETE_STREAM');
+      const err = new Error('AGENT_INCOMPLETE_STREAM');
+      (err as any).serverMessage =
+        params.language === 'en'
+          ? 'The connection to the assistant was interrupted before completion. Please try again.'
+          : 'La connexion avec l’assistant a été interrompue avant la fin de la réponse. Réessayez.';
+      throw err;
     }
     return finalResult;
   }

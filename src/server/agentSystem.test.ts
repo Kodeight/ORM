@@ -1512,5 +1512,150 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     }
   }
 
+  // =========================================================================
+  // PART F: Live Voice Phone Call, Audio Resampling, WAF Mic & Model Fallback
+  // =========================================================================
+  {
+    const {
+      Behavior,
+    } = await import('@google/genai');
+    const {
+      resetModelCooldownsForTests,
+    } = await import('./geminiService.ts');
+    const {
+      LIVE_INPUT_SAMPLE_RATE,
+      LIVE_OUTPUT_SAMPLE_RATE,
+      downsampleFloat32To16kPcm16,
+      int16ToBase64,
+      base64ToInt16,
+      pcm16ToFloat32,
+      computeAudioLevel,
+    } = await import('../services/liveVoiceAudio.ts');
+    const {
+      LIVE_VOICE_WS_PATH,
+      LIVE_VOICE_PRIMARY_MODEL,
+      LIVE_VOICE_FALLBACK_MODEL,
+      parseCookieHeader,
+      resolveLiveAuthSession,
+      buildLiveVoiceReadTools,
+      buildLiveVoiceSystemInstruction,
+    } = await import('./liveVoiceService.ts');
+    const { createSession, invalidateSession } = await import('./auth.ts');
+
+    // 1. PCM-16 audio helpers: 48kHz -> 16kHz downsampling, base64 round-trip & RMS level
+    const input48k = new Float32Array(4800);
+    for (let i = 0; i < input48k.length; i++) {
+      input48k[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.5;
+    }
+    const down16k = downsampleFloat32To16kPcm16(input48k, 48000);
+    const same16k = downsampleFloat32To16kPcm16(new Float32Array([0.25, -0.25, 0.5, -0.5]), LIVE_INPUT_SAMPLE_RATE);
+    const b64Roundtrip = int16ToBase64(same16k);
+    const decoded16 = base64ToInt16(b64Roundtrip);
+    const backFloat = pcm16ToFloat32(decoded16);
+    const lvl = computeAudioLevel(input48k);
+    check(
+      'liveVoiceAudio downsamples 48kHz->16kHz (1/3 ratio), round-trips Int16/base64, and computes RMS level',
+      LIVE_INPUT_SAMPLE_RATE === 16000 &&
+        LIVE_OUTPUT_SAMPLE_RATE === 24000 &&
+        down16k.length === 1600 &&
+        decoded16.length === same16k.length &&
+        decoded16.every((v, idx) => v === same16k[idx]) &&
+        Math.abs(backFloat[0] - 0.25) < 0.01 &&
+        lvl > 0.5 &&
+        lvl <= 1
+    );
+
+    // 2. Live voice WS path, cookie parsing, and session resolution
+    const testSess = createSession(ADMIN_USER);
+    const parsedCookies = parseCookieHeader(`foo=bar; odak_session=${encodeURIComponent(testSess.token)}; theme=dark`);
+    const resolvedByCookie = resolveLiveAuthSession(parsedCookies.odak_session, undefined);
+    const resolvedByToken = resolveLiveAuthSession(undefined, testSess.token);
+    const resolvedMissing = resolveLiveAuthSession('bad-token', 'other-bad');
+    invalidateSession(testSess.token);
+    check(
+      'liveVoiceService parses cookies and enforces authenticated session lookup',
+      LIVE_VOICE_WS_PATH === '/api/ai/agent/live' &&
+        LIVE_VOICE_PRIMARY_MODEL === 'gemini-3.8-live-extended-thinking' &&
+        LIVE_VOICE_FALLBACK_MODEL === 'gemini-3.8-live' &&
+        resolvedByCookie?.user.id === ADMIN_USER.id &&
+        resolvedByToken?.user.id === ADMIN_USER.id &&
+        resolvedMissing === null
+    );
+
+    // 3. Read-only NON_BLOCKING Live tool declarations (excludes all propose_* mutations)
+    const liveReadTools = buildLiveVoiceReadTools();
+    const liveInstruction = buildLiveVoiceSystemInstruction({
+      language: 'fr',
+      todayAlgiers: '2026-12-01',
+      activeSessionCode: 'DEC26',
+      activeSessionId: session.id,
+      userName: ADMIN_USER.name,
+    });
+    check(
+      'liveVoiceService exposes strictly read-only NON_BLOCKING ORM tools and DEC26 phone-call instruction',
+      liveReadTools.length > 0 &&
+        liveReadTools.every((t) => !String(t.name).startsWith('propose_') && t.behavior === Behavior.NON_BLOCKING) &&
+        liveInstruction.includes('DEC26') &&
+        liveInstruction.includes('read-only')
+    );
+
+    // 4. Fallback & transient 504/429 resilience in runORMAgentTurn
+    resetModelCooldownsForTests();
+    let retryStepCount = 0;
+    const retryTurn = await runORMAgentTurn({
+      message: 'Combien de demandes en attente ?',
+      history: [],
+      toolContext: {
+        user: ADMIN_USER,
+        activeSessionId: session.id,
+        activeSessionCode: 'DEC26',
+        language: 'fr',
+        referenceDate: REF_DATE,
+        artifacts: {},
+      },
+      todayAlgiers: '2026-12-01',
+      tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+      executeTool: (name, args, c) => executeAgentTool(name, args, c, data),
+      agentGenerate: async () => {
+        retryStepCount += 1;
+        if (retryStepCount === 1) {
+          throw new GeminiError('GEMINI_TIMEOUT', 'Transient upstream 504', true);
+        }
+        return { text: 'Réponse récupérée après bascule automatique.' };
+      },
+    });
+    check(
+      'runORMAgentTurn retries transient provider failures cleanly and succeeds on second attempt',
+      retryStepCount === 2 && retryTurn.text === 'Réponse récupérée après bascule automatique.'
+    );
+    resetModelCooldownsForTests();
+
+    // 5. WAF Permissions-Policy + metadata.json + ORMAgentChat Phone Call UI + prohibited tokens
+    const wafPath = path.resolve(process.cwd(), 'src/server/waf.ts');
+    const metaPath = path.resolve(process.cwd(), 'metadata.json');
+    const chatPath = path.resolve(process.cwd(), 'src/components/ai/ORMAgentChat.tsx');
+    const mobileNavPath = path.resolve(process.cwd(), 'src/components/layout/MobileNav.tsx');
+    const wafSrc = fs.readFileSync(wafPath, 'utf-8');
+    const metaSrc = fs.readFileSync(metaPath, 'utf-8');
+    const chatSrc = fs.readFileSync(chatPath, 'utf-8');
+    const mobileNavSrc = fs.readFileSync(mobileNavPath, 'utf-8');
+
+    check(
+      'WAF and metadata.json allow microphone=(self) for voice call capture',
+      wafSrc.includes('microphone=(self)') &&
+        !wafSrc.includes('microphone=()') &&
+        metaSrc.includes('"microphone"')
+    );
+    check(
+      'ORMAgentChat integrates real-time WebSocket phone call controls with zero forbidden tokens',
+      chatSrc.includes('/api/ai/agent/live') &&
+        chatSrc.includes('Phone') &&
+        chatSrc.includes('PhoneOff') &&
+        chatSrc.includes('LIVE_INPUT_SAMPLE_RATE') &&
+        chatSrc.includes('downsampleFloat32To16kPcm16') &&
+        !/Sparkles|gemini-|GEMINI_API_KEY|pink/i.test(chatSrc + mobileNavSrc)
+    );
+  }
+
   return { passed, failed, logs };
 }

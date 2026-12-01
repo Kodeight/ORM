@@ -18,7 +18,7 @@ import {
 import { ImportPreviewRow, MakeUpRequest, SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { parseCSVLine } from '../../services/timetableParser';
-import { getAuthHeaders } from '../../services/apiClient';
+import { getAuthHeaders, notifySessionExpired } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
 import { mapSheetRowsToPreview, buildHeaderMap, resolvePreviewRow, previewRowToRequest } from '../../services/sheetsPreview';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
@@ -146,6 +146,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
         credentials: 'include',
         body: JSON.stringify({ confirm: true }),
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         setDeleteReport(`${t.deleteAll.failed} (${data?.error || `HTTP_${res.status}`})`);
@@ -201,6 +205,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
         credentials: 'include',
         body: JSON.stringify({ schoolSessionId: activeSession.id, confirm: true }),
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         setResetReport(`${t.reset.failed} (${data?.error || `HTTP_${res.status}`})`);
@@ -234,6 +242,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
         headers: getAuthHeaders(),
         credentials: 'include',
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         setServerStatus(data);
@@ -346,6 +358,11 @@ export const ImportView: React.FC<ImportViewProps> = ({
         }),
       });
 
+      if (res.status === 401) {
+        notifySessionExpired();
+        setIsSimulatingSync(false);
+        return;
+      }
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
         setIsSimulatingSync(false);
@@ -451,6 +468,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
         headers: getAuthHeaders(),
         credentials: 'include',
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
         setSyncStatus({ cronConfigured: Boolean(data.cronConfigured), sessions: data.sessions || [] });
@@ -484,6 +505,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
         credentials: 'include',
         body: JSON.stringify(syncPayload),
       });
+      if (res.status === 401) {
+        notifySessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         setAutoSyncResult(
