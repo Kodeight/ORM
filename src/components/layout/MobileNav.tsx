@@ -37,8 +37,8 @@ export const MobileNav: React.FC<MobileNavProps> = ({
 }) => {
   const { t } = useLanguage();
   const svgUid = useId().replace(/:/g, '');
-  const fillGradId = `orm-nav-arch-fill-${svgUid}`;
-  const strokeGradId = `orm-nav-arch-stroke-${svgUid}`;
+  const glowGradId = `orm-nav-contour-glow-${svgUid}`;
+  const strokeGradId = `orm-nav-contour-stroke-${svgUid}`;
 
   const leftTabs: { id: NavSection; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
@@ -55,7 +55,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   const TimetableIcon = timetableTab.icon;
   const timetableActive = currentSection === 'timetable' && !isAgentOpen;
 
-  // Map active state to one of the 5 grid columns (0..4) for the sliding arch indicator
+  // Map active state to one of the 5 grid columns (0..4) for the sliding contour
   const activeIndex = isAgentOpen
     ? 2
     : currentSection === 'dashboard'
@@ -66,14 +66,14 @@ export const MobileNav: React.FC<MobileNavProps> = ({
           ? 3
           : 4;
 
-  // 11-slot wide curve track (220% of grid width), arch centered at x=550 (slot 5.5).
-  // Shifting by (-5 + activeIndex) / 11 * 100% aligns x=550 directly with slot activeIndex.
+  // 11-slot wide contour track (220% of grid width, 70 SVG units per slot, 56 height ≈ 1:1 px),
+  // arch centered at x=385 (slot 5.5). Shifting by (-5 + activeIndex) / 11 * 100% aligns x=385 with activeIndex.
   const trackShiftPct = ((-5 + activeIndex) / 11) * 100;
 
-  const archCurvePath =
-    'M -80 52.5 L 502 52.5 C 507.5 52.5, 509.5 48.2, 511 41 L 516 17 C 518.7 4, 524 4, 532 4 L 568 4 C 576 4, 581.3 4, 584 17 L 589 41 C 590.5 48.2, 592.5 52.5, 598 52.5 L 1180 52.5';
-  const archFillPath =
-    'M 502 52.5 C 507.5 52.5, 509.5 48.2, 511 41 L 516 17 C 518.7 4, 524 4, 532 4 L 568 4 C 576 4, 581.3 4, 584 17 L 589 41 C 590.5 48.2, 592.5 52.5, 598 52.5 Z';
+  // G2-continuous Bezier contour (collinear tangent handles through inflection points (358,28) and (412,28))
+  // emerging seamlessly from the lower contour (y=52) into a smooth rounded arch (y=4) with zero corners or straight vertical segments.
+  const contourPath =
+    'M -70 52 L 336 52 C 346 52, 351.4 41.2, 358 28 C 364.6 14.8, 370 4, 385 4 C 400 4, 405.4 14.8, 412 28 C 418.6 41.2, 424 52, 434 52 L 840 52';
 
   const navContent = (
     <>
@@ -83,12 +83,12 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         className="lg:hidden pointer-events-none fixed inset-x-0 bottom-0 h-20 z-30 odak-mobile-nav-gradient"
       />
 
-      {/* Floating Rounded Capsule Mobile Navbar with centered red icons & curved active arch */}
+      {/* Floating Rounded Capsule Mobile Navbar with centered red icons & flowing red contour */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-2.5 inset-x-3 z-40 rounded-full bg-[#0B0B0D] border border-white/12 shadow-2xl px-1.5 odak-mobile-capsule"
+        className="lg:hidden fixed bottom-2.5 inset-x-3 z-40 rounded-full bg-[#0B0B0D] border border-white/[0.08] shadow-2xl px-1.5 odak-mobile-capsule"
       >
-        {/* Clipped curved active-arch layer aligned to the 5-column grid */}
+        {/* Clipped continuous red contour layer aligned to the 5-column grid */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 rounded-full overflow-hidden odak-mobile-curve-mask z-0"
@@ -99,33 +99,44 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               style={{ transform: `translate3d(${trackShiftPct}%, 0, 0)` }}
             >
               <svg
-                viewBox="0 0 1100 56"
+                viewBox="0 0 770 56"
                 preserveAspectRatio="none"
                 className="w-full h-full overflow-visible"
               >
                 <defs>
-                  <linearGradient id={fillGradId} x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stopColor="var(--orm-nav-arch-wash-top, rgba(220, 38, 38, 0.20))" />
-                    <stop offset="55%" stopColor="var(--orm-nav-arch-wash-mid, rgba(220, 38, 38, 0.07))" />
+                  <linearGradient id={glowGradId} x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="rgba(220, 38, 38, 0)" />
+                    <stop offset="35%" stopColor="var(--orm-nav-line-glow, rgba(220, 38, 38, 0.14))" />
+                    <stop offset="50%" stopColor="var(--orm-nav-line-glow, rgba(239, 68, 68, 0.28))" />
+                    <stop offset="65%" stopColor="var(--orm-nav-line-glow, rgba(220, 38, 38, 0.14))" />
                     <stop offset="100%" stopColor="rgba(220, 38, 38, 0)" />
                   </linearGradient>
                   <linearGradient id={strokeGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.25))" />
-                    <stop offset="43%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.48))" />
-                    <stop offset="46%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.90))" />
+                    <stop offset="0%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.42))" />
+                    <stop offset="28%" stopColor="var(--orm-nav-line-mid, rgba(220, 38, 38, 0.68))" />
+                    <stop offset="44%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.90))" />
                     <stop offset="50%" stopColor="var(--orm-nav-line-peak, rgba(248, 113, 113, 0.98))" />
-                    <stop offset="54%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.90))" />
-                    <stop offset="57%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.48))" />
-                    <stop offset="100%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.25))" />
+                    <stop offset="56%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.90))" />
+                    <stop offset="72%" stopColor="var(--orm-nav-line-mid, rgba(220, 38, 38, 0.68))" />
+                    <stop offset="100%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.42))" />
                   </linearGradient>
                 </defs>
-                <path d={archFillPath} fill={`url(#${fillGradId})`} />
                 <path
-                  d={archCurvePath}
+                  d={contourPath}
+                  fill="none"
+                  stroke={`url(#${glowGradId})`}
+                  strokeWidth="4.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <path
+                  d={contourPath}
                   fill="none"
                   stroke={`url(#${strokeGradId})`}
                   strokeWidth="1.5"
                   strokeLinecap="round"
+                  strokeLinejoin="round"
                   vectorEffect="non-scaling-stroke"
                 />
               </svg>

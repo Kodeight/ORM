@@ -1059,16 +1059,16 @@ html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
 .odak-mobile-capsule {
   background: linear-gradient(
     180deg,
-    rgba(24, 24, 29, 0.94) 0%,
-    rgba(11, 11, 13, 0.97) 100%
+    rgba(22, 22, 27, 0.95) 0%,
+    rgba(11, 11, 13, 0.98) 100%
   );
   -webkit-backdrop-filter: blur(18px) saturate(150%);
   backdrop-filter: blur(18px) saturate(150%);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
     0 14px 32px -10px rgba(0, 0, 0, 0.85),
     0 4px 12px -2px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 @media (prefers-reduced-transparency: reduce) {
   .odak-mobile-capsule {
@@ -1080,17 +1080,17 @@ html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
 .odak-mobile-curve-mask {
   -webkit-mask-image: linear-gradient(
     to right,
-    transparent 0%,
-    #000 7%,
-    #000 93%,
-    transparent 100%
+    transparent 1.5%,
+    #000 6%,
+    #000 94%,
+    transparent 98.5%
   );
   mask-image: linear-gradient(
     to right,
-    transparent 0%,
-    #000 7%,
-    #000 93%,
-    transparent 100%
+    transparent 1.5%,
+    #000 6%,
+    #000 94%,
+    transparent 98.5%
   );
 }
 html[data-theme="light"] .odak-mobile-nav-gradient {
@@ -1106,11 +1106,11 @@ html[data-theme="light"] .odak-mobile-capsule {
   background-color: #ffffff;
   border-color: var(--border-hairline);
   box-shadow: var(--shadow-popover), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --orm-nav-arch-wash-top: rgba(220, 38, 38, 0.12);
-  --orm-nav-arch-wash-mid: rgba(220, 38, 38, 0.04);
-  --orm-nav-line-edge: rgba(220, 38, 38, 0.28);
-  --orm-nav-line-crown: rgba(220, 38, 38, 0.85);
-  --orm-nav-line-peak: rgba(220, 38, 38, 0.96);
+  --orm-nav-line-edge: rgba(220, 38, 38, 0.45);
+  --orm-nav-line-mid: rgba(220, 38, 38, 0.72);
+  --orm-nav-line-crown: rgba(220, 38, 38, 0.92);
+  --orm-nav-line-peak: rgba(220, 38, 38, 1);
+  --orm-nav-line-glow: rgba(220, 38, 38, 0.14);
 }
 
 html[data-theme="light"] .odak-agent-panel {
