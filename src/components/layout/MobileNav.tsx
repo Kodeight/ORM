@@ -22,10 +22,10 @@ interface MobileNavProps {
 const PRIMARY_ROUTE_IDS = new Set<NavSection>(['dashboard', 'requests', 'timetable']);
 
 /**
- * Mobile-only floating rounded capsule bottom navigation (5 items):
+ * Mobile-only floating rounded capsule bottom navigation (5 icon-only items):
  * 1. Dashboard  2. Demandes  3. Centered AI Chatbot (chatbot.png)  4. Plannings  5. Plus (MorePage)
- * Preserves exact positioning, spacing, safe-area/PWA behavior, routes, order, and labels
- * while rendering an integrated curved red active-item arch inside the dark frosted pill.
+ * Preserves exact positioning, spacing, safe-area/PWA behavior, routes, and order
+ * with centered red icons and an integrated curved red active-item arch.
  */
 export const MobileNav: React.FC<MobileNavProps> = ({
   currentSection,
@@ -83,7 +83,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         className="lg:hidden pointer-events-none fixed inset-x-0 bottom-0 h-20 z-30 odak-mobile-nav-gradient"
       />
 
-      {/* Floating Rounded Capsule Mobile Navbar with integrated curved active arch */}
+      {/* Floating Rounded Capsule Mobile Navbar with centered red icons & curved active arch */}
       <nav
         aria-label="Mobile Navigation"
         className="lg:hidden fixed bottom-2.5 inset-x-3 z-40 rounded-full bg-[#0B0B0D] border border-white/12 shadow-2xl px-1.5 odak-mobile-capsule"
@@ -147,17 +147,16 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                   if (isAgentOpen) onToggleAgent();
                   onSelectSection(tab.id);
                 }}
+                aria-label={tab.label}
                 aria-current={isActive ? 'page' : undefined}
-                className={`group flex flex-col items-center justify-center h-full min-h-[44px] relative rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 focus-visible:ring-inset ${
-                  isActive ? 'text-white font-semibold' : 'text-neutral-400 hover:text-neutral-200'
-                }`}
+                className="group flex items-center justify-center h-full min-h-[44px] relative rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 focus-visible:ring-inset"
               >
-                <div className="relative">
+                <div className="relative flex items-center justify-center">
                   <Icon
-                    className={`w-[18px] h-[18px] transition-transform duration-200 ease-out motion-reduce:transition-none ${
+                    className={`w-5 h-5 transition-all duration-200 ease-out motion-reduce:transition-none ${
                       isActive
-                        ? 'text-red-500 scale-[1.06] drop-shadow-[0_0_8px_rgba(220,38,38,0.45)]'
-                        : 'text-current scale-100'
+                        ? 'text-red-500 scale-110 drop-shadow-[0_0_8px_rgba(220,38,38,0.55)]'
+                        : 'text-red-500/75 group-hover:text-red-500 scale-100'
                     }`}
                   />
                   {tab.badge && tab.badge > 0 ? (
@@ -166,13 +165,6 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                     </span>
                   ) : null}
                 </div>
-                <span
-                  className={`text-[10px] mt-0.5 truncate max-w-[54px] leading-tight transition-colors duration-200 ${
-                    isActive ? 'text-white font-semibold' : 'text-neutral-400 font-medium group-hover:text-neutral-200'
-                  }`}
-                >
-                  {tab.label}
-                </span>
               </a>
             );
           })}
@@ -205,25 +197,17 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               if (isAgentOpen) onToggleAgent();
               onSelectSection(timetableTab.id);
             }}
+            aria-label={timetableTab.label}
             aria-current={timetableActive ? 'page' : undefined}
-            className={`group flex flex-col items-center justify-center h-full min-h-[44px] rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 focus-visible:ring-inset ${
-              timetableActive ? 'text-white font-semibold' : 'text-neutral-400 hover:text-neutral-200'
-            }`}
+            className="group flex items-center justify-center h-full min-h-[44px] rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 focus-visible:ring-inset"
           >
             <TimetableIcon
-              className={`w-[18px] h-[18px] transition-transform duration-200 ease-out motion-reduce:transition-none ${
+              className={`w-5 h-5 transition-all duration-200 ease-out motion-reduce:transition-none ${
                 timetableActive
-                  ? 'text-red-500 scale-[1.06] drop-shadow-[0_0_8px_rgba(220,38,38,0.45)]'
-                  : 'text-current scale-100'
+                  ? 'text-red-500 scale-110 drop-shadow-[0_0_8px_rgba(220,38,38,0.55)]'
+                  : 'text-red-500/75 group-hover:text-red-500 scale-100'
               }`}
             />
-            <span
-              className={`text-[10px] mt-0.5 truncate max-w-[54px] leading-tight transition-colors duration-200 ${
-                timetableActive ? 'text-white font-semibold' : 'text-neutral-400 font-medium group-hover:text-neutral-200'
-              }`}
-            >
-              {timetableTab.label}
-            </span>
           </a>
 
           {/* 5. Plus (Restored MorePage navigation) */}
@@ -236,16 +220,14 @@ export const MobileNav: React.FC<MobileNavProps> = ({
             }}
             aria-current={moreActive ? 'page' : undefined}
             aria-label={t.nav.more}
-            className={`group flex flex-col items-center justify-center h-full min-h-[44px] relative rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 focus-visible:ring-inset ${
-              moreActive ? 'text-white font-semibold' : 'text-neutral-400 hover:text-neutral-200'
-            }`}
+            className="group flex items-center justify-center h-full min-h-[44px] relative rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 focus-visible:ring-inset"
           >
-            <div className="relative">
+            <div className="relative flex items-center justify-center">
               <LayoutGrid
-                className={`w-[18px] h-[18px] transition-transform duration-200 ease-out motion-reduce:transition-none ${
+                className={`w-5 h-5 transition-all duration-200 ease-out motion-reduce:transition-none ${
                   moreActive
-                    ? 'text-red-500 scale-[1.06] drop-shadow-[0_0_8px_rgba(220,38,38,0.45)]'
-                    : 'text-current scale-100'
+                    ? 'text-red-500 scale-110 drop-shadow-[0_0_8px_rgba(220,38,38,0.55)]'
+                    : 'text-red-500/75 group-hover:text-red-500 scale-100'
                 }`}
               />
               {exceptionsCount > 0 && (
@@ -255,13 +237,6 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                 />
               )}
             </div>
-            <span
-              className={`text-[10px] mt-0.5 leading-tight transition-colors duration-200 ${
-                moreActive ? 'text-white font-semibold' : 'text-neutral-400 font-medium group-hover:text-neutral-200'
-              }`}
-            >
-              {t.nav.more}
-            </span>
           </a>
         </div>
       </nav>
