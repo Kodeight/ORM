@@ -37,6 +37,10 @@ import {
 } from './geminiService.ts';
 import { AuthenticatedUser } from './auth.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import {
+  createLiveVoiceEphemeralToken,
+  executeLiveVoiceReadTool,
+} from './liveVoiceService.ts';
 import { evaluateCandidateSlots, DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
 import {
   computeIntelligenceCounts,
@@ -779,6 +783,99 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       return res.status(status).json({
         error: code,
         message: err instanceof GeminiError ? err.message : 'Transcription vocale indisponible.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/live-token — Issues a single-use constrained ephemeral token
+   * for direct browser-to-Live WebSocket fallback (e.g., serverless deployments without WS upgrades).
+   * Never exposes GEMINI_API_KEY.
+   */
+  router.post('/agent/live-token', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'admin@odak.local', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const userKey = String(authUser.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`livetok:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        error: 'AI_RATE_LIMITED',
+        message: 'Trop de tentatives d’appel vocal. Réessayez dans un instant.',
+      });
+    }
+
+    const { activeSessionId, language } = req.body || {};
+    const lang: 'fr' | 'en' = language === 'en' ? 'en' : 'fr';
+    const sessionId =
+      typeof activeSessionId === 'string' && activeSessionId.trim()
+        ? activeSessionId.trim()
+        : undefined;
+
+    try {
+      const tokenPayload = await createLiveVoiceEphemeralToken({
+        user: authUser,
+        activeSessionId: sessionId,
+        language: lang,
+      });
+      return res.json({ success: true, ...tokenPayload });
+    } catch (err: any) {
+      const code = String(err?.code || 'LIVE_UNAVAILABLE');
+      const status =
+        code === 'GEMINI_NOT_CONFIGURED'
+          ? 503
+          : code === 'GEMINI_QUOTA_EXHAUSTED'
+          ? 429
+          : 502;
+      const message =
+        code === 'GEMINI_NOT_CONFIGURED'
+          ? lang === 'en'
+            ? 'Voice call unavailable: GEMINI_API_KEY is not configured on the server.'
+            : 'Appel vocal indisponible : GEMINI_API_KEY non configurée côté serveur.'
+          : code === 'GEMINI_AUTH_FAILED'
+          ? lang === 'en'
+            ? 'Voice assistant authentication failed. Check server API configuration.'
+            : 'Authentification vocale refusée par le fournisseur IA. Vérifiez la configuration serveur.'
+          : code === 'GEMINI_QUOTA_EXHAUSTED'
+          ? lang === 'en'
+            ? 'Voice quota reached. Please try again later.'
+            : 'Quota vocal temporairement atteint. Réessayez plus tard.'
+          : lang === 'en'
+          ? 'Live voice assistant is temporarily unavailable. Please try again.'
+          : 'L’appel vocal avec l’assistant est temporairement indisponible. Réessayez.';
+      return res.status(status).json({ error: code, message });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/live-tool — Executes a strictly read-only ORM tool
+   * when running via constrained ephemeral-token live voice fallback.
+   */
+  router.post('/agent/live-tool', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'admin@odak.local', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const { toolName, args, activeSessionId, language } = req.body || {};
+    if (typeof toolName !== 'string' || !toolName.trim()) {
+      return res.status(400).json({ error: 'MISSING_TOOL', message: 'Nom d’outil requis.' });
+    }
+    const lang: 'fr' | 'en' = language === 'en' ? 'en' : 'fr';
+    const sessionId =
+      typeof activeSessionId === 'string' && activeSessionId.trim()
+        ? activeSessionId.trim()
+        : undefined;
+
+    try {
+      const out = await executeLiveVoiceReadTool({
+        toolName: toolName.trim(),
+        args: args && typeof args === 'object' ? args : {},
+        user: authUser,
+        activeSessionId: sessionId,
+        language: lang,
+      });
+      return res.json({ success: true, ...out });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        ok: false,
+        error: 'TOOL_ERROR',
+        summary: err?.message || 'Erreur lors de la consultation ORM.',
       });
     }
   });

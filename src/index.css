@@ -17,6 +17,14 @@ html[data-theme="light"] body {
 
 /* Theme tokens for canvas-drawn surfaces (recharts reads these at render). */
 :root {
+  --orm-bg: #08080a;
+  --orm-surface: #0b0b0d;
+  --orm-surface-elevated: #121216;
+  --orm-border: rgba(255, 255, 255, 0.1);
+  --orm-accent-red: #dc2626;
+  --orm-accent-crimson: #991b1b;
+  --orm-accent-orange: #ea580c;
+  --orm-accent-amber: #f59e0b;
   --chart-grid: rgba(255, 255, 255, 0.06);
   --chart-tick: #a3a3a3;
   --chart-tip-bg: #0b0b0d;
@@ -25,6 +33,10 @@ html[data-theme="light"] body {
   --chart-tip-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
 }
 html[data-theme="light"] {
+  --orm-bg: #f8fafc;
+  --orm-surface: #ffffff;
+  --orm-surface-elevated: #f1f5f9;
+  --orm-border: #e5e7eb;
   --chart-grid: rgba(15, 23, 42, 0.07);
   --chart-tick: #64748b;
   --chart-tip-bg: #ffffff;
@@ -1166,99 +1178,128 @@ html[data-theme="light"] .odak-agent-panel .odak-agent-markdown blockquote {
   color: #475569;
 }
 
-/* ORM AI Ambient Fluid Gradient & Futuristic Voice Field */
+/* ORM AI Ambient Fluid Gradient & Organic Voice Field (ORM Red / Orange / Amber) */
 @keyframes orm-ambient-drift-a {
   0%, 100% {
-    transform: translate3d(-6%, -4%, 0) scale(1) rotate(0deg);
+    transform: translate3d(-8%, -4%, 0) scale(1) rotate(-4deg);
   }
-  50% {
-    transform: translate3d(7%, 6%, 0) scale(1.08) rotate(10deg);
+  33% {
+    transform: translate3d(6%, 3%, 0) scale(1.08) rotate(6deg);
+  }
+  66% {
+    transform: translate3d(-2%, 8%, 0) scale(0.96) rotate(2deg);
   }
 }
 @keyframes orm-ambient-drift-b {
   0%, 100% {
-    transform: translate3d(6%, 5%, 0) scale(1.04) rotate(0deg);
+    transform: translate3d(8%, 2%, 0) scale(1.05) rotate(5deg);
   }
-  50% {
-    transform: translate3d(-8%, -5%, 0) scale(0.95) rotate(-12deg);
+  38% {
+    transform: translate3d(-7%, -5%, 0) scale(0.95) rotate(-7deg);
   }
-}
-@keyframes orm-ribbon-spin {
-  0% {
-    transform: rotate(0deg) scale(1);
-  }
-  50% {
-    transform: rotate(180deg) scale(1.04);
-  }
-  100% {
-    transform: rotate(360deg) scale(1);
+  72% {
+    transform: translate3d(3%, 7%, 0) scale(1.09) rotate(-2deg);
   }
 }
-@keyframes orm-ribbon-counter {
-  0% {
-    transform: rotate(360deg) scale(1.03);
+@keyframes orm-ambient-drift-c {
+  0%, 100% {
+    transform: translate3d(0%, -6%, 0) scale(0.96) rotate(0deg);
   }
   50% {
-    transform: rotate(180deg) scale(0.96);
+    transform: translate3d(-5%, 5%, 0) scale(1.1) rotate(8deg);
   }
-  100% {
-    transform: rotate(0deg) scale(1.03);
+}
+@keyframes orm-aurora-morph {
+  0%, 100% {
+    transform: translate3d(-3%, 0%, 0) scale(1, 0.94);
+  }
+  50% {
+    transform: translate3d(3%, -2%, 0) scale(1.06, 1.04);
   }
 }
 .orm-ambient-layer-a {
-  animation: orm-ambient-drift-a 16s ease-in-out infinite;
+  animation: orm-ambient-drift-a 14s ease-in-out infinite;
   will-change: transform, opacity;
 }
 .orm-ambient-layer-b {
-  animation: orm-ambient-drift-b 20s ease-in-out infinite;
+  animation: orm-ambient-drift-b 18s ease-in-out infinite;
   will-change: transform, opacity;
 }
-.orm-voice-ribbon-a {
-  animation: orm-ribbon-spin 18s linear infinite;
-  will-change: transform;
+.orm-ambient-layer-c {
+  animation: orm-ambient-drift-c 22s ease-in-out infinite;
+  will-change: transform, opacity;
 }
-.orm-voice-ribbon-b {
-  animation: orm-ribbon-counter 24s linear infinite;
+.orm-aurora-morph {
+  animation: orm-aurora-morph 7s ease-in-out infinite;
   will-change: transform;
 }
 @media (prefers-reduced-motion: reduce) {
   .orm-ambient-layer-a,
   .orm-ambient-layer-b,
-  .orm-voice-ribbon-a,
-  .orm-voice-ribbon-b {
+  .orm-ambient-layer-c,
+  .orm-aurora-morph {
     animation: none !important;
   }
 }
 
-/* Light-mode readable contrast overrides for redesigned deep-navy ORM AI panel */
+/* ORM Chatbot panel & light-mode readable contrast overrides (zero blue/navy) */
+.odak-agent-panel,
+.orm-chat-surface {
+  background-color: var(--orm-bg, #08080a);
+}
+.orm-composer-shell {
+  background-color: rgba(18, 18, 22, 0.88);
+}
+.orm-archive-drawer {
+  background-color: rgba(11, 11, 13, 0.96);
+}
+.orm-context-menu {
+  background-color: #121216;
+}
+
+html[data-theme="light"] .odak-agent-panel,
 html[data-theme="light"] .odak-agent-panel .orm-chat-surface {
-  background-color: #f8fafc;
+  background-color: var(--orm-bg, #f8fafc);
   color: #0f172a;
 }
+html[data-theme="light"] .odak-agent-panel .orm-ambient-gradients {
+  opacity: 0.45;
+}
+html[data-theme="light"] .odak-agent-panel .text-slate-100 { color: #0f172a; }
+html[data-theme="light"] .odak-agent-panel .text-slate-200 { color: #1e293b; }
+html[data-theme="light"] .odak-agent-panel .text-slate-300 { color: #475569; }
+html[data-theme="light"] .odak-agent-panel .text-slate-400 { color: #64748b; }
+html[data-theme="light"] .odak-agent-panel .text-slate-500 { color: #64748b; }
 html[data-theme="light"] .odak-agent-panel .orm-composer-shell {
   background-color: #ffffff;
   border-color: rgba(15, 23, 42, 0.14);
   box-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.10);
 }
 html[data-theme="light"] .odak-agent-panel .orm-user-bubble {
-  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-  color: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.12);
+  background: linear-gradient(135deg, #18181b 0%, #27272a 100%);
+  color: #fafafa;
+  border-color: rgba(24, 24, 27, 0.14);
 }
 html[data-theme="light"] .odak-agent-panel .orm-user-bubble p {
-  color: #f8fafc;
+  color: #fafafa;
 }
 html[data-theme="light"] .odak-agent-panel .orm-suggestion-chip {
-  background-color: rgba(255, 255, 255, 0.88);
+  background-color: #ffffff;
   border-color: rgba(15, 23, 42, 0.12);
-  color: #1e293b;
+  color: #18181b;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 html[data-theme="light"] .odak-agent-panel .orm-suggestion-chip:hover {
-  background-color: #ffffff;
+  background-color: #fef2f2;
   border-color: rgba(220, 38, 38, 0.35);
 }
 html[data-theme="light"] .odak-agent-panel .orm-archive-drawer {
-  background-color: #f8fafc;
+  background-color: #ffffff;
   border-color: rgba(15, 23, 42, 0.10);
 }
+html[data-theme="light"] .odak-agent-panel .orm-context-menu {
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
 

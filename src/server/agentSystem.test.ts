@@ -1810,5 +1810,134 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     );
   }
 
+  // =========================================================================
+  // PART H: Live Voice Session Race Fix, Ephemeral Fallback & ORM Visual Audit
+  // =========================================================================
+  {
+    const {
+      establishLiveVoiceSession,
+      executeLiveVoiceReadTool,
+      LIVE_VOICE_FALLBACK_MODEL,
+    } = await import('./liveVoiceService.ts');
+
+    // 1. Reproduce SDK behavior where onmessage({ setupComplete: {} }) runs BEFORE connectSession returns session
+    let attemptCount = 0;
+    const mockSession = {
+      sendRealtimeInput: () => {},
+      sendToolResponse: () => {},
+      close: () => {},
+    };
+    const established = await establishLiveVoiceSession({
+      systemInstruction: 'test',
+      isClosed: () => false,
+      onMessage: () => {},
+      onRuntimeError: () => {},
+      onRuntimeClose: () => {},
+      connectSession: async ({ callbacks }) => {
+        attemptCount += 1;
+        if (attemptCount === 1) {
+          throw new Error('Model unavailable on extended-thinking candidate');
+        }
+        // Replay setupComplete BEFORE connectSession resolves — exact @google/genai behavior
+        callbacks.onmessage({ setupComplete: {} } as any);
+        return mockSession;
+      },
+    });
+    check(
+      'establishLiveVoiceSession cascades candidates cleanly and resolves a non-null Session after setupComplete replay',
+      attemptCount === 2 &&
+        established.session === mockSession &&
+        established.model === LIVE_VOICE_FALLBACK_MODEL
+    );
+
+    // 2. Auth/quota fatal error stops cascading immediately without wasting retries
+    let fatalAttemptCount = 0;
+    let fatalCodeCaptured = '';
+    try {
+      await establishLiveVoiceSession({
+        systemInstruction: 'test',
+        isClosed: () => false,
+        onMessage: () => {},
+        onRuntimeError: () => {},
+        onRuntimeClose: () => {},
+        connectSession: async () => {
+          fatalAttemptCount += 1;
+          throw new Error('403 PERMISSION_DENIED: API key not valid');
+        },
+      });
+    } catch (err: any) {
+      fatalCodeCaptured = String(err?.fatalCode || '');
+    }
+    check(
+      'establishLiveVoiceSession aborts cascading immediately on fatal auth error',
+      fatalAttemptCount === 1 && fatalCodeCaptured === 'GEMINI_AUTH_FAILED'
+    );
+
+    // 3. executeLiveVoiceReadTool strictly blocks propose_* mutation tools during live voice call
+    const blockedMut = await executeLiveVoiceReadTool({
+      toolName: 'propose_makeup_assignments',
+      args: { items: [] },
+      user: ADMIN_USER,
+      language: 'fr',
+    });
+    check(
+      'executeLiveVoiceReadTool blocks mutation tools with VOICE_READ_ONLY',
+      blockedMut.ok === false && blockedMut.error === 'VOICE_READ_ONLY'
+    );
+
+    // 4. Visual & ORM brand audit across chatbot components + CSS
+    const ambientSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/AmbientField.tsx'),
+      'utf-8'
+    );
+    const voiceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/VoiceModeView.tsx'),
+      'utf-8'
+    );
+    const archiveSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/ChatArchiveSidebar.tsx'),
+      'utf-8'
+    );
+    const chatSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/ORMAgentChat.tsx'),
+      'utf-8'
+    );
+    const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf-8');
+    const combinedChatbotSrc = `${ambientSrc}\n${voiceSrc}\n${archiveSrc}\n${chatSrc}`;
+
+    check(
+      'Chatbot UI components use zero off-brand blue/cyan/navy colors',
+      !/#050914|#09132B|#0A1226|#060A15|#0A1020|\bsky-|\bblue-/i.test(combinedChatbotSrc)
+    );
+    check(
+      'AmbientField anchors fluid layers in upper container and separates audio scale from CSS keyframes',
+      ambientSrc.includes('h-[62%]') &&
+        ambientSrc.includes('orm-ambient-layer-a') &&
+        ambientSrc.includes('orm-ambient-layer-b') &&
+        ambientSrc.includes('orm-ambient-layer-c') &&
+        !ambientSrc.includes('rgba(5, 9, 20')
+    );
+    check(
+      'VoiceModeView implements organic harmonic wave field with reconnecting/closing states and zero Loader2/XCircle',
+      voiceSrc.includes('<svg') &&
+        voiceSrc.includes('reconnecting') &&
+        voiceSrc.includes('closing') &&
+        !voiceSrc.includes('Loader2') &&
+        !voiceSrc.includes('XCircle')
+    );
+    const aiClientSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/aiClient.ts'),
+      'utf-8'
+    );
+    check(
+      'ORMAgentChat left-aligns suggestions inside max-w-2xl and avoids double bottom safe-area on open keyboard',
+      chatSrc.includes('items-start justify-start') &&
+        chatSrc.includes("keyboardOffset > 0 ? 'pb-3'") &&
+        chatSrc.includes('getLiveVoiceToken') &&
+        aiClientSrc.includes('/agent/live-token') &&
+        cssSrc.includes('--orm-bg: #08080a;')
+    );
+  }
+
   return { passed, failed, logs };
 }

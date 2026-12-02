@@ -18,8 +18,12 @@ interface AmbientFieldProps {
 }
 
 /**
- * Reusable fluid deep-navy / ORM-crimson / electric-blue atmospheric background.
- * Adapts smoothly across welcome, reading-focused chat, and live voice interaction states.
+ * Fluid ORM-brand atmospheric gradient field (red / crimson / warm orange / amber).
+ * Concentrated in the upper viewport and fading cleanly into the exact shell
+ * background (--orm-bg) so the lower composer and PWA safe-area stay unified.
+ *
+ * Audio-driven scale lives on outer wrappers while inner layers run CSS keyframe
+ * animations uninterrupted (zero inline transform override).
  */
 export const AmbientField: React.FC<AmbientFieldProps> = ({
   state,
@@ -32,90 +36,125 @@ export const AmbientField: React.FC<AmbientFieldProps> = ({
 
   const energy =
     state === 'speaking'
-      ? Math.max(0.25, safeOut)
+      ? Math.max(0.24, safeOut)
       : state === 'user-speaking'
-      ? Math.max(0.25, safeMic)
+      ? Math.max(0.24, safeMic)
       : state === 'listening'
-      ? Math.max(0.12, safeMic * 0.6)
+      ? Math.max(0.1, safeMic * 0.65)
       : state === 'thinking'
-      ? 0.35
+      ? 0.32
       : state === 'welcome'
-      ? 0.24
+      ? 0.22
       : state === 'muted' || state === 'ending'
-      ? 0.04
-      : 0.1;
+      ? 0.03
+      : 0.08;
 
   const isChatReading = state === 'chat';
   const isMutedOrEnding = state === 'muted' || state === 'ending';
 
-  const blueScale = 1 + energy * 0.22;
-  const crimsonScale = 1 + (state === 'speaking' || state === 'user-speaking' ? energy * 0.28 : energy * 0.12);
+  const redScale = 1 + energy * 0.18;
+  const orangeScale =
+    1 + (state === 'speaking' || state === 'user-speaking' ? energy * 0.22 : energy * 0.12);
+  const amberScale = 1 + energy * 0.14;
 
-  const blueOpacity = isChatReading
-    ? 0.24
+  const redOpacity = isChatReading
+    ? 0.28
     : isMutedOrEnding
     ? 0.16
-    : state === 'listening' || state === 'thinking'
-    ? 0.62 + energy * 0.22
-    : 0.48 + energy * 0.24;
+    : state === 'speaking' || state === 'user-speaking'
+    ? 0.72 + energy * 0.2
+    : state === 'welcome'
+    ? 0.62
+    : 0.56 + energy * 0.2;
 
-  const crimsonOpacity = isChatReading
-    ? 0.16
+  const orangeOpacity = isChatReading
+    ? 0.2
     : isMutedOrEnding
     ? 0.1
-    : state === 'speaking' || state === 'user-speaking'
-    ? 0.56 + energy * 0.3
+    : state === 'speaking' || state === 'thinking'
+    ? 0.64 + energy * 0.22
     : state === 'welcome'
-    ? 0.36
-    : 0.26 + energy * 0.18;
+    ? 0.52
+    : 0.44 + energy * 0.22;
+
+  const amberOpacity = isChatReading
+    ? 0.14
+    : isMutedOrEnding
+    ? 0.08
+    : state === 'thinking' || state === 'speaking'
+    ? 0.48 + energy * 0.22
+    : 0.34 + energy * 0.16;
 
   return (
     <div
       aria-hidden="true"
       className={`pointer-events-none absolute inset-0 overflow-hidden select-none ${className}`}
+      style={{ backgroundColor: 'var(--orm-bg, #08080a)' }}
     >
-      {/* Deep midnight navy atmospheric base */}
+      {/* Upper fluid atmospheric field — fades smoothly before reaching composer/safe-area */}
       <div
-        className="absolute inset-0 transition-opacity duration-500"
+        className="orm-ambient-gradients absolute inset-x-0 top-0 h-[62%] overflow-hidden"
         style={{
-          background:
-            'radial-gradient(120% 90% at 50% 0%, #09132B 0%, #050914 55%, #040710 100%)',
+          WebkitMaskImage:
+            'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 44%, rgba(0,0,0,0.34) 76%, rgba(0,0,0,0) 100%)',
+          maskImage:
+            'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 44%, rgba(0,0,0,0.34) 76%, rgba(0,0,0,0) 100%)',
         }}
-      />
+      >
+        {/* Ribbon A: Primary ORM Crimson / Scarlet flow */}
+        <div
+          className="absolute -inset-x-1/4 -top-1/3 h-[125%] transition-all duration-500 ease-out"
+          style={{
+            opacity: redOpacity,
+            transform: `scale(${redScale.toFixed(3)})`,
+          }}
+        >
+          <div
+            className="w-full h-full orm-ambient-layer-a"
+            style={{
+              background:
+                'radial-gradient(ellipse 68% 62% at 28% 36%, rgba(220, 38, 38, 0.58) 0%, rgba(185, 28, 28, 0.30) 42%, rgba(220, 38, 38, 0) 76%)',
+              filter: 'blur(42px)',
+            }}
+          />
+        </div>
 
-      {/* Sweeping electric blue & cyan fluid ribbon layer */}
-      <div
-        className="absolute -inset-x-1/4 -top-1/3 h-[92%] orm-ambient-layer-a transition-all duration-500 ease-out"
-        style={{
-          opacity: blueOpacity,
-          transform: `scale(${blueScale.toFixed(3)})`,
-          background:
-            'radial-gradient(ellipse 68% 58% at 62% 28%, rgba(37, 99, 235, 0.42) 0%, rgba(14, 165, 233, 0.22) 38%, rgba(5, 9, 20, 0) 76%)',
-          filter: 'blur(42px)',
-        }}
-      />
+        {/* Ribbon B: Warm Burnt-Orange counter-current */}
+        <div
+          className="absolute -inset-x-1/4 -top-1/4 h-[118%] transition-all duration-500 ease-out"
+          style={{
+            opacity: orangeOpacity,
+            transform: `scale(${orangeScale.toFixed(3)})`,
+          }}
+        >
+          <div
+            className="w-full h-full orm-ambient-layer-b"
+            style={{
+              background:
+                'radial-gradient(ellipse 62% 56% at 72% 32%, rgba(234, 88, 12, 0.50) 0%, rgba(220, 38, 38, 0.24) 44%, rgba(234, 88, 12, 0) 76%)',
+              filter: 'blur(44px)',
+            }}
+          />
+        </div>
 
-      {/* Fluid ORM red-crimson counter-flow layer */}
-      <div
-        className="absolute -inset-x-1/4 -bottom-1/4 h-[85%] orm-ambient-layer-b transition-all duration-500 ease-out"
-        style={{
-          opacity: crimsonOpacity,
-          transform: `scale(${crimsonScale.toFixed(3)})`,
-          background:
-            'radial-gradient(ellipse 65% 55% at 32% 72%, rgba(220, 38, 38, 0.44) 0%, rgba(185, 28, 28, 0.2) 42%, rgba(5, 9, 20, 0) 78%)',
-          filter: 'blur(46px)',
-        }}
-      />
-
-      {/* Subtle horizon luminous mist blending red & blue near bottom composer */}
-      <div
-        className="absolute inset-x-0 bottom-0 h-40 transition-opacity duration-500"
-        style={{
-          opacity: isChatReading ? 0.28 : 0.55,
-          background:
-            'linear-gradient(to top, rgba(5, 9, 20, 0.92) 0%, rgba(9, 17, 38, 0.35) 55%, rgba(5, 9, 20, 0) 100%)',
-        }}
-      />
+        {/* Ribbon C: Soft Amber / Coral upper crest shimmer */}
+        <div
+          className="absolute inset-x-0 -top-1/4 h-[105%] transition-all duration-500 ease-out"
+          style={{
+            opacity: amberOpacity,
+            transform: `scale(${amberScale.toFixed(3)})`,
+          }}
+        >
+          <div
+            className="w-full h-full orm-ambient-layer-c"
+            style={{
+              background:
+                'radial-gradient(ellipse 52% 48% at 50% 24%, rgba(245, 158, 11, 0.34) 0%, rgba(239, 68, 68, 0.18) 46%, rgba(245, 158, 11, 0) 78%)',
+              filter: 'blur(38px)',
+            }}
+          />
+        </div>
+      </div>
     </div>
   );
 };

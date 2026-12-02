@@ -316,6 +316,43 @@ export class AIClient {
       language,
     });
   }
+
+  static getLiveVoiceToken(
+    activeSessionId?: string,
+    language: 'fr' | 'en' = 'fr'
+  ): Promise<LiveVoiceTokenResponse> {
+    return postAI<LiveVoiceTokenResponse>('/agent/live-token', {
+      activeSessionId,
+      language,
+    });
+  }
+
+  static runLiveVoiceTool(params: {
+    toolName: string;
+    args?: Record<string, unknown>;
+    activeSessionId?: string;
+    language?: 'fr' | 'en';
+  }): Promise<LiveVoiceToolResponse> {
+    return postAI<LiveVoiceToolResponse>('/agent/live-tool', params);
+  }
+}
+
+export interface LiveVoiceTokenResponse {
+  success: boolean;
+  token: string;
+  wsUrl: string;
+  model: string;
+  sessionCode: string | null;
+  systemInstruction: string;
+}
+
+export interface LiveVoiceToolResponse {
+  success: boolean;
+  ok: boolean;
+  label?: string;
+  summary: string;
+  error?: string;
+  data?: unknown;
 }
 
 export interface AgentAttachmentPayload {

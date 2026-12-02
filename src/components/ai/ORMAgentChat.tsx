@@ -397,6 +397,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   } | null>(null);
 
   const callWsRef = useRef<WebSocket | null>(null);
+  const callTransportRef = useRef<'proxy' | 'ephemeral' | null>(null);
+  const callFallbackTriedRef = useRef(false);
+  const callWsOpenedRef = useRef(false);
+  const callServerErrorRef = useRef<string | null>(null);
   const callInputCtxRef = useRef<AudioContext | null>(null);
   const callOutputCtxRef = useRef<AudioContext | null>(null);
   const callStreamRef = useRef<MediaStream | null>(null);
@@ -606,14 +610,16 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       }
 
       const ws = callWsRef.current;
+      const prevTransport = callTransportRef.current;
       callWsRef.current = null;
+      callTransportRef.current = null;
       if (ws) {
         try {
           ws.onopen = null;
           ws.onmessage = null;
           ws.onerror = null;
           ws.onclose = null;
-          if (opts?.sendHangup !== false && ws.readyState === WebSocket.OPEN) {
+          if (opts?.sendHangup !== false && prevTransport === 'proxy' && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'hangup' }));
           }
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
@@ -626,6 +632,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
       callReadyRef.current = false;
       callMutedRef.current = false;
+      callWsOpenedRef.current = false;
       if (mountedRef.current) {
         setCallMicLevel(0);
         setCallOutputLevel(0);
@@ -1358,7 +1365,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   };
 
   const handleToggleCallMute = () => {
-    if (callState === 'idle' || callState === 'connecting' || callState === 'error') return;
+    if (
+      callState === 'idle' ||
+      callState === 'connecting' ||
+      callState === 'reconnecting' ||
+      callState === 'closing' ||
+      callState === 'error'
+    ) {
+      return;
+    }
     const nextMuted = !callMutedRef.current;
     callMutedRef.current = nextMuted;
     setCallMuted(nextMuted);
@@ -1372,15 +1387,233 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   };
 
   const handleEndVoiceCall = (reasonNotice?: string) => {
+    if (callState !== 'idle' && callState !== 'error') {
+      setCallState('closing');
+    }
     teardownCallResources({ sendHangup: true });
     if (reasonNotice) {
       setVoiceNotice(reasonNotice);
     }
   };
 
+  const playIncomingPcmChunk = (b64Audio: string) => {
+    const outCtx = callOutputCtxRef.current;
+    if (!outCtx || !b64Audio) return;
+    if (outCtx.state === 'suspended') {
+      void outCtx.resume().catch(() => {});
+    }
+    const int16 = base64ToInt16(b64Audio);
+    if (int16.length === 0) return;
+    const float32 = pcm16ToFloat32(int16);
+    setCallOutputLevel(computeAudioLevel(float32));
+
+    const buf = outCtx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
+    buf.getChannelData(0).set(float32);
+
+    const now = outCtx.currentTime;
+    if (callNextStartTimeRef.current < now) {
+      callNextStartTimeRef.current = now;
+    }
+    const srcNode = outCtx.createBufferSource();
+    srcNode.buffer = buf;
+    srcNode.connect(outCtx.destination);
+    callActiveSourcesRef.current.add(srcNode);
+    srcNode.onended = () => {
+      callActiveSourcesRef.current.delete(srcNode);
+      if (callActiveSourcesRef.current.size === 0 && mountedRef.current && !callClosingRef.current) {
+        setCallOutputLevel(0);
+        setCallState((cur) =>
+          cur === 'speaking' ? (callMutedRef.current ? 'muted' : 'listening') : cur
+        );
+      }
+    };
+    srcNode.start(callNextStartTimeRef.current);
+    callNextStartTimeRef.current += buf.duration;
+    setCallState('speaking');
+  };
+
+  const markVoiceCallReady = () => {
+    callReadyRef.current = true;
+    setCallState('listening');
+    if (callTimerRef.current) clearInterval(callTimerRef.current);
+    callTimerRef.current = setInterval(() => {
+      if (mountedRef.current && !callClosingRef.current) {
+        setCallElapsedSec((s) => s + 1);
+      }
+    }, 1000);
+  };
+
+  const parseWsFrameJson = async (raw: unknown): Promise<any | null> => {
+    try {
+      if (typeof raw === 'string') {
+        return JSON.parse(raw);
+      }
+      if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+        const txt = await raw.text();
+        return JSON.parse(txt);
+      }
+      if (raw instanceof ArrayBuffer) {
+        const txt = new TextDecoder().decode(raw);
+        return JSON.parse(txt);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const connectEphemeralFallback = async () => {
+    if (callClosingRef.current || !mountedRef.current) return;
+    setCallState('reconnecting');
+    try {
+      const tok = await AIClient.getLiveVoiceToken(activeSession?.id, language);
+      if (callClosingRef.current || !mountedRef.current) return;
+      if (!tok?.wsUrl) {
+        throw new Error('LIVE_UNAVAILABLE');
+      }
+
+      const directWs = new WebSocket(tok.wsUrl);
+      callTransportRef.current = 'ephemeral';
+      callWsRef.current = directWs;
+      callWsOpenedRef.current = false;
+
+      directWs.onopen = () => {
+        if (callClosingRef.current || !mountedRef.current) return;
+        callWsOpenedRef.current = true;
+        const wireModel = tok.model.startsWith('models/') ? tok.model : `models/${tok.model}`;
+        directWs.send(JSON.stringify({ setup: { model: wireModel } }));
+      };
+
+      directWs.onmessage = (event) => {
+        void (async () => {
+          if (callClosingRef.current || !mountedRef.current) return;
+          const msg = await parseWsFrameJson(event.data);
+          if (!msg) return;
+
+          if (msg.setupComplete && !callReadyRef.current) {
+            markVoiceCallReady();
+          }
+
+          const sc = msg.serverContent;
+          if (sc?.inputTranscription?.text) {
+            if (callAssistantTurnAccRef.current.trim()) {
+              flushCallTurnToHistory();
+              setCallAssistantCaption('');
+            }
+            callUserTurnAccRef.current += sc.inputTranscription.text;
+            setCallUserCaption(callUserTurnAccRef.current.trim());
+          }
+          if (sc?.outputTranscription?.text) {
+            callAssistantTurnAccRef.current += sc.outputTranscription.text;
+            setCallAssistantCaption(callAssistantTurnAccRef.current.trim());
+          }
+          if (Array.isArray(sc?.modelTurn?.parts)) {
+            for (const part of sc.modelTurn.parts) {
+              if (part?.inlineData?.data) {
+                playIncomingPcmChunk(String(part.inlineData.data));
+              }
+            }
+          }
+          if (sc?.interrupted) {
+            stopQueuedOutputAudio();
+            flushCallTurnToHistory();
+            setCallAssistantCaption('');
+            setCallState(callMutedRef.current ? 'muted' : 'listening');
+          }
+          if (sc?.turnComplete) {
+            flushCallTurnToHistory();
+            if (callActiveSourcesRef.current.size === 0) {
+              setCallState(callMutedRef.current ? 'muted' : 'listening');
+            }
+          }
+          if (sc?.interactionStatus) {
+            const st = String(sc.interactionStatus);
+            if (st === 'IN_PROGRESS') {
+              setCallState((cur) => (cur === 'speaking' ? cur : 'thinking'));
+            } else if (callActiveSourcesRef.current.size === 0) {
+              setCallState((cur) => (cur === 'thinking' ? (callMutedRef.current ? 'muted' : 'listening') : cur));
+            }
+          }
+
+          const calls = msg.toolCall?.functionCalls;
+          if (Array.isArray(calls) && calls.length > 0) {
+            setCallState((cur) => (cur === 'speaking' ? cur : 'thinking'));
+            for (const call of calls) {
+              const toolName = String(call?.name || '');
+              setCallActiveTool({ label: toolName, status: 'running' });
+              void AIClient.runLiveVoiceTool({
+                toolName,
+                args: (call?.args as Record<string, unknown>) || {},
+                activeSessionId: activeSession?.id,
+                language,
+              })
+                .then((toolRes) => {
+                  if (callClosingRef.current || !mountedRef.current) return;
+                  setCallActiveTool({
+                    label: toolRes.label || toolName,
+                    status: toolRes.ok ? 'done' : 'error',
+                  });
+                  if (directWs.readyState === WebSocket.OPEN) {
+                    directWs.send(
+                      JSON.stringify({
+                        toolResponse: {
+                          functionResponses: [
+                            {
+                              id: call.id,
+                              name: toolName,
+                              response: {
+                                ok: toolRes.ok,
+                                summary: toolRes.summary,
+                                ...(toolRes.error ? { error: toolRes.error } : {}),
+                                ...(toolRes.data !== undefined ? { data: toolRes.data } : {}),
+                              },
+                              scheduling: 'WHEN_IDLE',
+                            },
+                          ],
+                        },
+                      })
+                    );
+                  }
+                })
+                .catch(() => {
+                  if (callClosingRef.current || !mountedRef.current) return;
+                  setCallActiveTool({ label: toolName, status: 'error' });
+                });
+            }
+          }
+        })();
+      };
+
+      directWs.onerror = () => {
+        if (callClosingRef.current || !mountedRef.current) return;
+        teardownCallResources({ sendHangup: false, keepErrorState: true });
+        setCallError(t.agent.callConnectionError);
+        setCallState('error');
+      };
+
+      directWs.onclose = () => {
+        if (callClosingRef.current || !mountedRef.current) return;
+        if (!callReadyRef.current) {
+          teardownCallResources({ sendHangup: false, keepErrorState: true });
+          setCallError(t.agent.callConnectionError);
+          setCallState('error');
+        } else {
+          teardownCallResources({ sendHangup: false });
+        }
+      };
+    } catch (err: any) {
+      if (callClosingRef.current || !mountedRef.current) return;
+      teardownCallResources({ sendHangup: false, keepErrorState: true });
+      setCallError(err?.serverMessage || t.agent.callConnectionError);
+      setCallState('error');
+    }
+  };
+
   const handleStartVoiceCall = async () => {
     if (
       callState === 'connecting' ||
+      callState === 'reconnecting' ||
+      callState === 'closing' ||
       callState === 'listening' ||
       callState === 'speaking' ||
       callState === 'thinking' ||
@@ -1450,6 +1683,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     callClosingRef.current = false;
     callReadyRef.current = false;
     callMutedRef.current = false;
+    callWsOpenedRef.current = false;
+    callServerErrorRef.current = null;
+    callFallbackTriedRef.current = false;
+    callTransportRef.current = null;
     callUserTurnAccRef.current = '';
     callAssistantTurnAccRef.current = '';
     callNextStartTimeRef.current = 0;
@@ -1502,14 +1739,17 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${window.location.host}/api/ai/agent/live`;
       const ws = new WebSocket(wsUrl);
+      callTransportRef.current = 'proxy';
       callWsRef.current = ws;
 
       processor.onaudioprocess = (ev: AudioProcessingEvent) => {
+        const activeWs = callWsRef.current;
         if (
           callClosingRef.current ||
           !callReadyRef.current ||
           callMutedRef.current ||
-          ws.readyState !== WebSocket.OPEN
+          !activeWs ||
+          activeWs.readyState !== WebSocket.OPEN
         ) {
           if (mountedRef.current && callMutedRef.current) setCallMicLevel(0);
           return;
@@ -1523,7 +1763,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         );
         const b64 = int16ToBase64(pcm16);
         try {
-          ws.send(JSON.stringify({ type: 'audio', data: b64 }));
+          if (callTransportRef.current === 'ephemeral') {
+            activeWs.send(
+              JSON.stringify({
+                realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } },
+              })
+            );
+          } else {
+            activeWs.send(JSON.stringify({ type: 'audio', data: b64 }));
+          }
         } catch {
           /* ignore send on closing socket */
         }
@@ -1531,6 +1779,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
       ws.onopen = () => {
         if (callClosingRef.current) return;
+        callWsOpenedRef.current = true;
         ws.send(
           JSON.stringify({
             type: 'start',
@@ -1551,51 +1800,23 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         }
 
         if (msg.type === 'ready') {
-          callReadyRef.current = true;
-          setCallState('listening');
-          if (callTimerRef.current) clearInterval(callTimerRef.current);
-          callTimerRef.current = setInterval(() => {
-            if (mountedRef.current && !callClosingRef.current) {
-              setCallElapsedSec((s) => s + 1);
-            }
-          }, 1000);
+          markVoiceCallReady();
+          return;
+        }
+
+        if (msg.type === 'status') {
+          if (msg.status === 'IN_PROGRESS') {
+            setCallState((cur) => (cur === 'speaking' ? cur : 'thinking'));
+          } else if (msg.status === 'IDLE' && callActiveSourcesRef.current.size === 0) {
+            setCallState((cur) =>
+              cur === 'thinking' ? (callMutedRef.current ? 'muted' : 'listening') : cur
+            );
+          }
           return;
         }
 
         if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data) {
-          const outCtx = callOutputCtxRef.current;
-          if (!outCtx) return;
-          if (outCtx.state === 'suspended') {
-            void outCtx.resume().catch(() => {});
-          }
-          const int16 = base64ToInt16(msg.data);
-          if (int16.length === 0) return;
-          const float32 = pcm16ToFloat32(int16);
-          setCallOutputLevel(computeAudioLevel(float32));
-
-          const buf = outCtx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
-          buf.getChannelData(0).set(float32);
-
-          const now = outCtx.currentTime;
-          if (callNextStartTimeRef.current < now) {
-            callNextStartTimeRef.current = now;
-          }
-          const srcNode = outCtx.createBufferSource();
-          srcNode.buffer = buf;
-          srcNode.connect(outCtx.destination);
-          callActiveSourcesRef.current.add(srcNode);
-          srcNode.onended = () => {
-            callActiveSourcesRef.current.delete(srcNode);
-            if (callActiveSourcesRef.current.size === 0 && mountedRef.current && !callClosingRef.current) {
-              setCallOutputLevel(0);
-              setCallState((cur) =>
-                cur === 'speaking' ? (callMutedRef.current ? 'muted' : 'listening') : cur
-              );
-            }
-          };
-          srcNode.start(callNextStartTimeRef.current);
-          callNextStartTimeRef.current += buf.duration;
-          setCallState('speaking');
+          playIncomingPcmChunk(msg.data);
           return;
         }
 
@@ -1649,6 +1870,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         }
 
         if (msg.type === 'error') {
+          callServerErrorRef.current = String(msg.code || 'LIVE_ERROR');
           teardownCallResources({ sendHangup: false, keepErrorState: true });
           if (msg.code === 'UNAUTHORIZED') {
             notifySessionExpired();
@@ -1662,22 +1884,42 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         }
       };
 
-      ws.onerror = () => {
+      const triggerProxyFailureOrFallback = () => {
         if (callClosingRef.current || !mountedRef.current) return;
-        teardownCallResources({ sendHangup: false, keepErrorState: true });
-        setCallError(t.agent.callConnectionError);
-        setCallState('error');
-      };
+        // If server never rejected via JSON error and WS proxy never became ready (e.g. serverless),
+        // seamlessly switch to single-use constrained ephemeral token WebSocket.
+        if (!callReadyRef.current && !callServerErrorRef.current && !callFallbackTriedRef.current) {
+          callFallbackTriedRef.current = true;
+          try {
+            ws.onopen = null;
+            ws.onmessage = null;
+            ws.onerror = null;
+            ws.onclose = null;
+            if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+              ws.close(1000, 'Switching transport');
+            }
+          } catch {
+            /* ignore */
+          }
+          void connectEphemeralFallback();
+          return;
+        }
 
-      ws.onclose = () => {
-        if (callClosingRef.current || !mountedRef.current) return;
         if (!callReadyRef.current) {
           teardownCallResources({ sendHangup: false, keepErrorState: true });
-          setCallError(t.agent.callConnectionError);
+          setCallError((prev) => prev || t.agent.callConnectionError);
           setCallState('error');
         } else {
           teardownCallResources({ sendHangup: false });
         }
+      };
+
+      ws.onerror = () => {
+        triggerProxyFailureOrFallback();
+      };
+
+      ws.onclose = () => {
+        triggerProxyFailureOrFallback();
       };
     } catch {
       teardownCallResources({ sendHangup: false, keepErrorState: true });
@@ -2047,7 +2289,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   );
 
   const panelInner = (
-    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#050914] text-slate-100 orm-chat-surface">
+    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#08080A] text-slate-100 orm-chat-surface">
       {/* Hidden native file input */}
       <input
         ref={fileInputRef}
@@ -2151,25 +2393,25 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             onClick={() => {
               if (contextMenuMsgId) setContextMenuMsgId(null);
             }}
-            className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 overscroll-contain"
+            className="relative z-10 flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 overscroll-contain"
           >
             {messages.length === 0 ? (
-              <div className="min-h-full flex flex-col justify-between py-4 max-w-xl mx-auto">
-                {/* Centered Minimal Greeting (no card, no icon, no badge) */}
+              <div className="min-h-full flex flex-col justify-between pt-4 pb-1 max-w-2xl w-full mx-auto">
+                {/* Minimal Greeting */}
                 <div className="flex-1 flex items-center justify-center px-3 py-8 text-center">
                   <h2 className="text-[22px] sm:text-[24px] font-medium tracking-tight text-white/95 leading-snug max-w-[18ch]">
                     {t.agent.welcomeGreeting}
                   </h2>
                 </div>
 
-                {/* Lower Suggestion Zone cleanly positioned above the composer */}
-                <div className="pb-2 pt-3 flex flex-wrap items-center justify-center gap-2">
+                {/* Left-aligned Suggestion Zone cleanly aligned with composer left edge */}
+                <div className="pb-2.5 pt-3 flex flex-col items-start justify-start gap-2 w-full">
                   {welcomeSuggestions.map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       onClick={() => void sendMessage(prompt)}
-                      className="orm-suggestion-chip text-left px-3.5 py-2 rounded-2xl border border-white/10 bg-white/[0.045] hover:bg-white/[0.09] hover:border-red-500/35 text-[12px] font-medium text-slate-200 transition-colors min-h-[38px]"
+                      className="orm-suggestion-chip text-left px-3.5 py-2.5 rounded-2xl border border-white/10 bg-white/[0.045] hover:bg-white/[0.09] hover:border-red-500/35 text-[12.5px] font-medium text-slate-200 transition-colors min-h-[40px] max-w-full leading-snug"
                     >
                       {prompt}
                     </button>
@@ -2298,7 +2540,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                           <div
                             role="menu"
                             onClick={(e) => e.stopPropagation()}
-                            className="mt-1.5 z-30 rounded-xl border border-white/15 bg-[#0A1020] p-1 shadow-2xl flex items-center gap-1"
+                            className="orm-context-menu mt-1.5 z-30 rounded-xl border border-white/15 bg-[#121216] p-1 shadow-2xl flex items-center gap-1"
                           >
                             <button
                               type="button"
@@ -2475,7 +2717,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                               className="flex items-center gap-2 text-[11px] text-slate-400"
                             >
                               {s.status === 'running' ? (
-                                <Clock className="w-3 h-3 text-sky-400 animate-pulse shrink-0" />
+                                <Clock className="w-3 h-3 text-amber-400 animate-pulse shrink-0" />
                               ) : s.status === 'error' ? (
                                 <XCircle className="w-3 h-3 text-red-400 shrink-0" />
                               ) : (
@@ -2495,8 +2737,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             )}
           </div>
 
-          {/* ChatGPT-Style Compact Composer Bar */}
-          <div className="relative z-20 px-3 pt-1.5 pb-[max(12px,env(safe-area-inset-bottom))] space-y-1.5 shrink-0 max-w-2xl w-full mx-auto">
+          {/* Compact Composer Bar */}
+          <div
+            className={`relative z-20 px-3 sm:px-4 pt-1.5 ${
+              keyboardOffset > 0 ? 'pb-3' : 'pb-[max(12px,env(safe-area-inset-bottom))]'
+            } space-y-1.5 shrink-0 max-w-2xl w-full mx-auto`}
+          >
             {editingMsgId && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200">
                 <span className="inline-flex items-center gap-1.5 font-medium truncate">
@@ -2561,7 +2807,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             )}
 
             {/* Main rounded pill/multi-line composer shell */}
-            <div className="orm-composer-shell rounded-[26px] border border-white/12 bg-[#0A1226]/85 backdrop-blur-xl shadow-2xl px-2 py-1.5 transition-colors focus-within:border-white/25">
+            <div className="orm-composer-shell rounded-[26px] border border-white/12 bg-[#121216]/90 backdrop-blur-xl shadow-2xl px-2 py-1.5 transition-colors focus-within:border-white/25">
               {/* Staged File/Image Attachment Previews */}
               {attachments.length > 0 && (
                 <div className="flex items-center gap-2 overflow-x-auto px-1.5 pt-1 pb-2">
@@ -2677,7 +2923,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                     onClick={() => void handleStartVoiceCall()}
                     title={t.agent.voiceChatLabel}
                     aria-label={t.agent.voiceChatLabel}
-                    className="shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-sky-500/25 via-blue-600/30 to-red-600/35 border border-white/15 text-white hover:border-white/30 hover:scale-[1.03] flex items-center justify-center transition-all active:scale-95"
+                    className="shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-red-600/35 via-orange-600/25 to-amber-500/20 border border-white/15 text-white hover:border-red-400/50 hover:scale-[1.03] flex items-center justify-center transition-all active:scale-95"
                   >
                     <AudioWaveform className="w-4.5 h-4.5" />
                   </button>
@@ -2719,7 +2965,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       {isOpen && (
         <aside
           aria-label={t.agent.title}
-          className="hidden lg:flex fixed bottom-6 right-6 z-50 w-[450px] max-w-[calc(100vw-3rem)] h-[min(700px,calc(100dvh-5rem))] flex-col rounded-3xl border border-white/15 bg-[#050914] shadow-2xl overflow-hidden odak-agent-panel"
+          className="hidden lg:flex fixed bottom-6 right-6 z-50 w-[450px] max-w-[calc(100vw-3rem)] h-[min(700px,calc(100dvh-5rem))] flex-col rounded-3xl border border-white/15 bg-[#08080A] shadow-2xl overflow-hidden odak-agent-panel"
         >
           {panelInner}
         </aside>
@@ -2732,7 +2978,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           aria-modal="true"
           aria-label={t.agent.title}
           style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset}px` } : undefined}
-          className="lg:hidden fixed inset-0 z-50 flex flex-col bg-[#050914] odak-agent-panel pt-[env(safe-area-inset-top)]"
+          className="lg:hidden fixed inset-0 z-50 flex flex-col bg-[#08080A] odak-agent-panel pt-[env(safe-area-inset-top)]"
         >
           {panelInner}
         </div>

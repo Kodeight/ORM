@@ -1,12 +1,15 @@
 /**
  * @file liveVoiceService.ts
- * Server-only Gemini Live API WebSocket bridge for real-time, phone-call-style
- * bidirectional voice conversation in ODAK Rattrapage Manager (ORM).
+ * Server-only Gemini Live API WebSocket bridge & ephemeral-token helper for
+ * real-time, phone-call-style bidirectional voice conversation in ODAK Rattrapage Manager (ORM).
  *
  * - Attaches via `{ noServer: true }` to the Express HTTP server on `/api/ai/agent/live`.
  * - Enforces session authentication (cookie or Bearer token in handshake frame).
- * - Uses `apiVersion: 'v1beta'` with `gemini-3.8-live-extended-thinking` (non-blocking ORM
- *   read tools) and falls back cleanly to `gemini-3.8-live` if needed.
+ * - Fixes the session-assignment race by awaiting `ai.live.connect(...)` directly.
+ * - Cascades cleanly across extended-thinking (`gemini-3.8-live-extended-thinking`)
+ *   and `gemini-3.8-live` (with safe fallback configs), plus supports ephemeral
+ *   constrained tokens (`authTokens.create`) when WebSocket proxying is unavailable
+ *   (e.g. serverless Vercel deployments).
  * - Never exposes `GEMINI_API_KEY` or raw provider internals to the browser.
  */
 
@@ -63,6 +66,11 @@ const READ_TOOL_LABELS_EN: Record<string, string> = {
   analyze_makeup_requests: 'Analyzing makeups',
   get_sync_status: 'Google Sheets status',
 };
+
+export function getReadToolLabel(toolName: string, language: 'fr' | 'en'): string {
+  const dict = language === 'en' ? READ_TOOL_LABELS_EN : READ_TOOL_LABELS_FR;
+  return dict[toolName] || toolName;
+}
 
 export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -129,6 +137,394 @@ function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
   }
 }
 
+export interface LiveSessionCandidate {
+  model: string;
+  apiVersion?: string;
+  config: Record<string, unknown>;
+}
+
+export function buildLiveConnectCandidates(systemInstruction: string): LiveSessionCandidate[] {
+  const readTools = buildLiveVoiceReadTools();
+  return [
+    {
+      model: LIVE_VOICE_PRIMARY_MODEL,
+      apiVersion: 'v1beta',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        tools: [{ functionDeclarations: readTools }],
+        systemInstruction,
+      },
+    },
+    {
+      model: LIVE_VOICE_FALLBACK_MODEL,
+      apiVersion: 'v1beta',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        tools: [{ functionDeclarations: readTools }],
+        systemInstruction,
+      },
+    },
+    {
+      model: LIVE_VOICE_FALLBACK_MODEL,
+      apiVersion: 'v1beta',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        systemInstruction,
+      },
+    },
+    {
+      model: LIVE_VOICE_FALLBACK_MODEL,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        systemInstruction,
+      },
+    },
+  ];
+}
+
+function isFatalAuthOrConfigError(err: unknown): {
+  fatal: boolean;
+  code: 'GEMINI_AUTH_FAILED' | 'GEMINI_QUOTA_EXHAUSTED' | 'LIVE_UNAVAILABLE';
+} {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  if (msg.includes('api key not valid') || msg.includes('permission_denied') || msg.includes('401') || msg.includes('403')) {
+    if (msg.includes('quota')) {
+      return { fatal: true, code: 'GEMINI_QUOTA_EXHAUSTED' };
+    }
+    return { fatal: true, code: 'GEMINI_AUTH_FAILED' };
+  }
+  if (msg.includes('quota') || msg.includes('resource_exhausted')) {
+    return { fatal: true, code: 'GEMINI_QUOTA_EXHAUSTED' };
+  }
+  return { fatal: false, code: 'LIVE_UNAVAILABLE' };
+}
+
+export interface ConnectGeminiLiveOptions {
+  connectSession: (params: {
+    model: string;
+    apiVersion?: string;
+    config: Record<string, unknown>;
+    callbacks: {
+      onmessage: (msg: LiveServerMessage) => void;
+      onerror: (errEvent: any) => void;
+      onclose: (closeEvent: any) => void;
+    };
+  }) => Promise<any>;
+  systemInstruction: string;
+  isClosed: () => boolean;
+  onMessage: (msg: LiveServerMessage) => void;
+  onRuntimeError: (errEvent: any) => void;
+  onRuntimeClose: (closeEvent: any) => void;
+  timeoutMs?: number;
+}
+
+/**
+ * Connects cleanly across fallback model/version candidates and returns the
+ * resolved, setup-completed Session object (never a pre-resolution null race).
+ */
+export async function establishLiveVoiceSession(
+  opts: ConnectGeminiLiveOptions
+): Promise<{ session: any; model: string }> {
+  const candidates = buildLiveConnectCandidates(opts.systemInstruction);
+  const timeoutMs = opts.timeoutMs ?? 8000;
+  let lastErr: any = null;
+
+  for (const cand of candidates) {
+    if (opts.isClosed()) {
+      throw new Error('CLIENT_CLOSED');
+    }
+
+    let setupCompleteDone = false;
+    let runtimeSocketClosed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const connectPromise = opts.connectSession({
+        model: cand.model,
+        apiVersion: cand.apiVersion,
+        config: cand.config,
+        callbacks: {
+          onmessage: (msg: LiveServerMessage) => {
+            if (!setupCompleteDone && msg.setupComplete) {
+              setupCompleteDone = true;
+            }
+            opts.onMessage(msg);
+          },
+          onerror: (errEvent: any) => {
+            if (setupCompleteDone) {
+              opts.onRuntimeError(errEvent);
+            }
+          },
+          onclose: (closeEvent: any) => {
+            runtimeSocketClosed = true;
+            if (setupCompleteDone) {
+              opts.onRuntimeClose(closeEvent);
+            }
+          },
+        },
+      });
+
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Live setup timeout on ${cand.model}`));
+        }, timeoutMs);
+      });
+
+      const session = await Promise.race([connectPromise, timeoutPromise]);
+      if (timer) clearTimeout(timer);
+      timer = null;
+
+      if (opts.isClosed() || runtimeSocketClosed) {
+        try {
+          session?.close?.();
+        } catch {
+          /* ignore */
+        }
+        if (opts.isClosed()) {
+          throw new Error('CLIENT_CLOSED');
+        }
+        throw new Error(`Live session closed immediately on ${cand.model}`);
+      }
+
+      if (!session || typeof session.sendRealtimeInput !== 'function') {
+        throw new Error(`Invalid Live session returned by SDK for ${cand.model}`);
+      }
+
+      setupCompleteDone = true;
+      return { session, model: cand.model };
+    } catch (err: any) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      lastErr = err;
+      const errMsg = String(err?.message || err || '');
+      if (errMsg === 'CLIENT_CLOSED') throw err;
+      console.warn(`[ai/agent/live] candidate ${cand.model} (${cand.apiVersion || 'default'}) failed:`, errMsg);
+      const classified = isFatalAuthOrConfigError(err);
+      if (classified.fatal) {
+        const wrapped = new Error(errMsg);
+        (wrapped as any).fatalCode = classified.code;
+        throw wrapped;
+      }
+    }
+  }
+
+  throw lastErr || new Error('LIVE_UNAVAILABLE');
+}
+
+/**
+ * Generates a short-lived constrained Ephemeral Auth Token on the server for
+ * environments where Node WebSocket proxying is unavailable (e.g. serverless Vercel).
+ * Never returns `GEMINI_API_KEY` to the browser.
+ */
+export async function createLiveVoiceEphemeralToken(opts: {
+  user: AuthenticatedUser;
+  activeSessionId?: string;
+  language: 'fr' | 'en';
+}): Promise<{
+  token: string;
+  wsUrl: string;
+  model: string;
+  sessionCode: string | null;
+  systemInstruction: string;
+}> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    const err = new Error('GEMINI_NOT_CONFIGURED');
+    (err as any).code = 'GEMINI_NOT_CONFIGURED';
+    throw err;
+  }
+
+  let activeSessionCode: string | undefined;
+  if (opts.activeSessionId) {
+    try {
+      const snap = await getAppDataAsync(`live-tok-${Date.now().toString(36)}`);
+      activeSessionCode =
+        snap.schoolSessions.find((s) => s.id === opts.activeSessionId)?.shortCode || undefined;
+    } catch {
+      /* ignore lookup fallback */
+    }
+  }
+
+  const systemInstruction = buildLiveVoiceSystemInstruction({
+    language: opts.language,
+    todayAlgiers: getTodayInAlgiers(),
+    activeSessionCode,
+    activeSessionId: opts.activeSessionId,
+    userName: opts.user.name || opts.user.email,
+  });
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      apiVersion: 'v1alpha',
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const expireTime = new Date(Date.now() + 25 * 60 * 1000).toISOString();
+  const newSessionExpireTime = new Date(Date.now() + 2 * 60 * 1000).toISOString();
+  const readTools = buildLiveVoiceReadTools();
+
+  let tokenResp: any = null;
+  let chosenModel = LIVE_VOICE_FALLBACK_MODEL;
+  let lastErr: any = null;
+
+  const attempts: Array<{ model: string; config: Record<string, unknown> }> = [
+    {
+      model: LIVE_VOICE_PRIMARY_MODEL,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        tools: [{ functionDeclarations: readTools }],
+        systemInstruction,
+      },
+    },
+    {
+      model: LIVE_VOICE_FALLBACK_MODEL,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        tools: [{ functionDeclarations: readTools }],
+        systemInstruction,
+      },
+    },
+    {
+      model: LIVE_VOICE_FALLBACK_MODEL,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        systemInstruction,
+      },
+    },
+  ];
+
+  for (const att of attempts) {
+    try {
+      const resp = await ai.authTokens.create({
+        config: {
+          uses: 1,
+          expireTime,
+          newSessionExpireTime,
+          liveConnectConstraints: {
+            model: att.model,
+            config: att.config as any,
+          },
+          httpOptions: { apiVersion: 'v1alpha' },
+        },
+      });
+      if (resp?.name) {
+        tokenResp = resp;
+        chosenModel = att.model;
+        break;
+      }
+    } catch (err: any) {
+      lastErr = err;
+      const classified = isFatalAuthOrConfigError(err);
+      if (classified.fatal) {
+        const wrapped = new Error(err?.message || classified.code);
+        (wrapped as any).code = classified.code;
+        throw wrapped;
+      }
+    }
+  }
+
+  if (!tokenResp?.name) {
+    const err = new Error(lastErr?.message || 'EPHEMERAL_TOKEN_FAILED');
+    (err as any).code = 'LIVE_UNAVAILABLE';
+    throw err;
+  }
+
+  const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(
+    tokenResp.name
+  )}`;
+
+  return {
+    token: tokenResp.name,
+    wsUrl,
+    model: chosenModel,
+    sessionCode: activeSessionCode || null,
+    systemInstruction,
+  };
+}
+
+/**
+ * Executes a strictly read-only ORM agent tool during an active voice session.
+ */
+export async function executeLiveVoiceReadTool(opts: {
+  toolName: string;
+  args: Record<string, unknown>;
+  user: AuthenticatedUser;
+  activeSessionId?: string;
+  language: 'fr' | 'en';
+}) {
+  const toolName = String(opts.toolName || '').trim();
+  const label = getReadToolLabel(toolName, opts.language);
+
+  if (!toolName || toolName.startsWith('propose_')) {
+    return {
+      ok: false,
+      label,
+      error: 'VOICE_READ_ONLY',
+      summary: 'Modifications unavailable during live voice call; prepare from text chat.',
+    };
+  }
+
+  let activeSessionCode: string | undefined;
+  if (opts.activeSessionId) {
+    try {
+      const snap = await getAppDataAsync(`live-tool-${Date.now().toString(36)}`);
+      activeSessionCode =
+        snap.schoolSessions.find((s) => s.id === opts.activeSessionId)?.shortCode || undefined;
+    } catch {
+      /* ignore lookup fallback */
+    }
+  }
+
+  const ctx: AgentToolContext = {
+    user: opts.user,
+    activeSessionId: opts.activeSessionId,
+    activeSessionCode,
+    language: opts.language,
+    artifacts: {},
+  };
+
+  try {
+    const res = await executeAgentTool(toolName, opts.args || {}, ctx);
+    return { ...res, label };
+  } catch (err: any) {
+    return {
+      ok: false,
+      label,
+      error: 'TOOL_ERROR',
+      summary: err?.message || 'Erreur lors de la consultation ORM.',
+    };
+  }
+}
+
 export function attachLiveVoiceWebSocketServer(
   httpServer: HttpServer,
   cookieName: string
@@ -149,9 +545,10 @@ export function attachLiveVoiceWebSocketServer(
 
     const cookies = parseCookieHeader(req.headers.cookie);
     const cookieToken = cookies[cookieName];
-    const authHeader = typeof req.headers.authorization === 'string'
-      ? req.headers.authorization.replace(/^Bearer\s+/i, '')
-      : undefined;
+    const authHeader =
+      typeof req.headers.authorization === 'string'
+        ? req.headers.authorization.replace(/^Bearer\s+/i, '')
+        : undefined;
 
     wss.handleUpgrade(req, socket, head, (clientWs) => {
       wss.emit('connection', clientWs, req, cookieToken || authHeader);
@@ -163,11 +560,16 @@ export function attachLiveVoiceWebSocketServer(
     let started = false;
     let closed = false;
     let audioQueuePromise = Promise.resolve();
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
       clearTimeout(startTimeout);
+      if (keepaliveTimer) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
       if (liveSession) {
         try {
           liveSession.close();
@@ -185,293 +587,259 @@ export function attachLiveVoiceWebSocketServer(
           code: 'HANDSHAKE_TIMEOUT',
           message: 'Délai d’initialisation de l’appel vocal dépassé.',
         });
-        clientWs.close(4008, 'Handshake timeout');
+        try {
+          clientWs.close(4008, 'Handshake timeout');
+        } catch {
+          /* ignore */
+        }
         cleanup();
       }
-    }, 6000);
+    }, 12000);
+
+    keepaliveTimer = setInterval(() => {
+      if (!closed && clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.ping();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 20000);
 
     const openGeminiLive = async (opts: {
       user: AuthenticatedUser;
       activeSessionId?: string;
       language: 'fr' | 'en';
     }) => {
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
-      if (!apiKey) {
-        sendJson(clientWs, {
-          type: 'error',
-          code: 'GEMINI_NOT_CONFIGURED',
-          message: 'Appel vocal indisponible : GEMINI_API_KEY non configurée côté serveur.',
-        });
-        clientWs.close(1011, 'Gemini not configured');
-        cleanup();
-        return;
-      }
-
-      let activeSessionCode: string | undefined;
-      if (opts.activeSessionId) {
-        try {
-          const snap = await getAppDataAsync(`live-sess-${Date.now().toString(36)}`);
-          activeSessionCode =
-            snap.schoolSessions.find((s) => s.id === opts.activeSessionId)?.shortCode || undefined;
-        } catch {
-          /* ignore lookup fallback */
-        }
-      }
-
-      const systemInstruction = buildLiveVoiceSystemInstruction({
-        language: opts.language,
-        todayAlgiers: getTodayInAlgiers(),
-        activeSessionCode,
-        activeSessionId: opts.activeSessionId,
-        userName: opts.user.name || opts.user.email,
-      });
-
-      const toolContext: AgentToolContext = {
-        user: opts.user,
-        activeSessionId: opts.activeSessionId,
-        activeSessionCode,
-        language: opts.language,
-        artifacts: {},
-      };
-
-      const ai = new GoogleGenAI({
-        apiKey,
-        apiVersion: 'v1beta',
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
-      const handleLiveMessage = (message: LiveServerMessage) => {
-        if (closed) return;
-
-        const sc = message.serverContent;
-        if (sc?.inputTranscription?.text) {
-          sendJson(clientWs, { type: 'inputTranscript', text: sc.inputTranscription.text });
-        }
-        if (sc?.outputTranscription?.text) {
-          sendJson(clientWs, { type: 'outputTranscript', text: sc.outputTranscription.text });
+      try {
+        const apiKey = process.env.GEMINI_API_KEY?.trim();
+        if (!apiKey) {
+          sendJson(clientWs, {
+            type: 'error',
+            code: 'GEMINI_NOT_CONFIGURED',
+            message:
+              opts.language === 'en'
+                ? 'Voice call unavailable: GEMINI_API_KEY is not configured on the server.'
+                : 'Appel vocal indisponible : GEMINI_API_KEY non configurée côté serveur.',
+          });
+          clientWs.close(1011, 'Gemini not configured');
+          cleanup();
+          return;
         }
 
-        for (const part of sc?.modelTurn?.parts ?? []) {
-          if (part.inlineData?.data) {
-            sendJson(clientWs, { type: 'audio', data: part.inlineData.data });
+        let activeSessionCode: string | undefined;
+        if (opts.activeSessionId) {
+          try {
+            const snap = await getAppDataAsync(`live-sess-${Date.now().toString(36)}`);
+            activeSessionCode =
+              snap.schoolSessions.find((s) => s.id === opts.activeSessionId)?.shortCode || undefined;
+          } catch {
+            /* ignore lookup fallback */
           }
         }
 
-        if (sc?.interrupted) {
-          sendJson(clientWs, { type: 'interrupted' });
-        }
+        const systemInstruction = buildLiveVoiceSystemInstruction({
+          language: opts.language,
+          todayAlgiers: getTodayInAlgiers(),
+          activeSessionCode,
+          activeSessionId: opts.activeSessionId,
+          userName: opts.user.name || opts.user.email,
+        });
 
-        if (sc?.turnComplete) {
-          sendJson(clientWs, { type: 'turnComplete' });
-        }
+        const toolContext: AgentToolContext = {
+          user: opts.user,
+          activeSessionId: opts.activeSessionId,
+          activeSessionCode,
+          language: opts.language,
+          artifacts: {},
+        };
 
-        if (sc?.interactionStatus) {
-          sendJson(clientWs, {
-            type: 'status',
-            status: sc.interactionStatus === InteractionStatus.IN_PROGRESS ? 'IN_PROGRESS' : 'IDLE',
-          });
-        }
+        const handleLiveMessage = (message: LiveServerMessage) => {
+          if (closed) return;
 
-        const calls = message.toolCall?.functionCalls ?? [];
-        if (calls.length > 0 && liveSession) {
-          for (const call of calls) {
-            const toolName = call.name || 'unknown_tool';
-            const dict = opts.language === 'en' ? READ_TOOL_LABELS_EN : READ_TOOL_LABELS_FR;
-            const label = dict[toolName] || toolName;
-            sendJson(clientWs, { type: 'tool', name: toolName, label, status: 'running' });
+          const sc = message.serverContent;
+          if (sc?.inputTranscription?.text) {
+            sendJson(clientWs, { type: 'inputTranscript', text: sc.inputTranscription.text });
+          }
+          if (sc?.outputTranscription?.text) {
+            sendJson(clientWs, { type: 'outputTranscript', text: sc.outputTranscription.text });
+          }
 
-            void (async () => {
-              let execResult;
-              try {
-                if (toolName.startsWith('propose_')) {
+          for (const part of sc?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              sendJson(clientWs, { type: 'audio', data: part.inlineData.data });
+            }
+          }
+
+          if (sc?.interrupted) {
+            sendJson(clientWs, { type: 'interrupted' });
+          }
+
+          if (sc?.turnComplete) {
+            sendJson(clientWs, { type: 'turnComplete' });
+          }
+
+          if (sc?.interactionStatus) {
+            sendJson(clientWs, {
+              type: 'status',
+              status: sc.interactionStatus === InteractionStatus.IN_PROGRESS ? 'IN_PROGRESS' : 'IDLE',
+            });
+          }
+
+          const calls = message.toolCall?.functionCalls ?? [];
+          if (calls.length > 0 && liveSession) {
+            for (const call of calls) {
+              const toolName = call.name || 'unknown_tool';
+              const label = getReadToolLabel(toolName, opts.language);
+              sendJson(clientWs, { type: 'tool', name: toolName, label, status: 'running' });
+
+              void (async () => {
+                let execResult;
+                try {
+                  if (toolName.startsWith('propose_')) {
+                    execResult = {
+                      ok: false,
+                      error: 'VOICE_READ_ONLY',
+                      summary: 'Modifications unavailable during live voice call; prepare from text chat.',
+                    };
+                  } else {
+                    execResult = await executeAgentTool(
+                      toolName,
+                      (call.args as Record<string, unknown>) || {},
+                      toolContext
+                    );
+                  }
+                } catch (err: any) {
                   execResult = {
                     ok: false,
-                    error: 'VOICE_READ_ONLY',
-                    summary: 'Modifications unavailable during live voice call; prepare from text chat.',
+                    error: 'TOOL_ERROR',
+                    summary: err?.message || 'Erreur lors de la consultation ORM.',
                   };
-                } else {
-                  execResult = await executeAgentTool(
-                    toolName,
-                    (call.args as Record<string, unknown>) || {},
-                    toolContext
-                  );
                 }
-              } catch (err: any) {
-                execResult = {
-                  ok: false,
-                  error: 'TOOL_ERROR',
-                  summary: err?.message || 'Erreur lors de la consultation ORM.',
-                };
-              }
 
-              sendJson(clientWs, {
-                type: 'tool',
-                name: toolName,
-                label,
-                status: execResult.ok ? 'done' : 'error',
-              });
+                sendJson(clientWs, {
+                  type: 'tool',
+                  name: toolName,
+                  label,
+                  status: execResult.ok ? 'done' : 'error',
+                });
 
-              if (!closed && liveSession) {
-                try {
-                  liveSession.sendToolResponse({
-                    functionResponses: [
-                      {
-                        id: call.id,
-                        name: toolName,
-                        response: {
-                          ok: execResult.ok,
-                          summary: execResult.summary,
-                          ...(execResult.error ? { error: execResult.error } : {}),
-                          ...(execResult.data !== undefined ? { data: execResult.data } : {}),
+                if (!closed && liveSession) {
+                  try {
+                    liveSession.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: toolName,
+                          response: {
+                            ok: execResult.ok,
+                            summary: execResult.summary,
+                            ...(execResult.error ? { error: execResult.error } : {}),
+                            ...(execResult.data !== undefined ? { data: execResult.data } : {}),
+                          },
+                          scheduling: FunctionResponseScheduling.WHEN_IDLE,
                         },
-                        scheduling: FunctionResponseScheduling.WHEN_IDLE,
-                      },
-                    ],
-                  });
-                } catch {
-                  /* session closed mid-tool */
+                      ],
+                    });
+                  } catch {
+                    /* session closed mid-tool */
+                  }
                 }
-              }
-            })();
+              })();
+            }
           }
-        }
-      };
+        };
 
-      const connectWithModel = (modelName: string) =>
-        new Promise<{ session: any; model: string }>((resolve, reject) => {
-          let settled = false;
-          let candidateSession: any = null;
-          const timer = setTimeout(() => {
-            if (!settled) {
-              settled = true;
+        const connected = await establishLiveVoiceSession({
+          systemInstruction,
+          isClosed: () => closed,
+          connectSession: ({ model, apiVersion, config, callbacks }) => {
+            const ai = new GoogleGenAI({
+              apiKey,
+              ...(apiVersion ? { apiVersion } : {}),
+              httpOptions: {
+                headers: {
+                  'User-Agent': 'aistudio-build',
+                },
+              },
+            });
+            return ai.live.connect({
+              model,
+              config: config as any,
+              callbacks,
+            });
+          },
+          onMessage: handleLiveMessage,
+          onRuntimeError: () => {
+            if (!closed) {
+              sendJson(clientWs, {
+                type: 'error',
+                code: 'LIVE_ERROR',
+                message:
+                  opts.language === 'en'
+                    ? 'Voice call connection encountered an error.'
+                    : 'Erreur de connexion pendant l’appel vocal.',
+              });
               try {
-                candidateSession?.close?.();
+                clientWs.close(1011, 'Live error');
               } catch {
                 /* ignore */
               }
-              reject(new Error(`Live setup timeout on ${modelName}`));
+              cleanup();
             }
-          }, 9000);
-
-          const isExtended = modelName === LIVE_VOICE_PRIMARY_MODEL;
-          const config: Record<string, unknown> = {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
-            },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            systemInstruction,
-          };
-
-          if (isExtended) {
-            config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-            config.tools = [{ functionDeclarations: buildLiveVoiceReadTools() }];
-          }
-
-          ai.live
-            .connect({
-              model: modelName,
-              config: config as any,
-              callbacks: {
-                onmessage: (msg: LiveServerMessage) => {
-                  if (!settled && msg.setupComplete) {
-                    settled = true;
-                    clearTimeout(timer);
-                    resolve({ session: candidateSession, model: modelName });
-                  }
-                  handleLiveMessage(msg);
-                },
-                onerror: (errEvent: any) => {
-                  const errMsg = String(errEvent?.message || errEvent?.error?.message || 'Live connection error');
-                  if (!settled) {
-                    settled = true;
-                    clearTimeout(timer);
-                    reject(new Error(errMsg));
-                  } else if (!closed) {
-                    sendJson(clientWs, {
-                      type: 'error',
-                      code: 'LIVE_ERROR',
-                      message:
-                        opts.language === 'en'
-                          ? 'Voice call connection encountered an error.'
-                          : 'Erreur de connexion pendant l’appel vocal.',
-                    });
-                    cleanup();
-                  }
-                },
-                onclose: (closeEvent: any) => {
-                  if (!settled) {
-                    settled = true;
-                    clearTimeout(timer);
-                    reject(new Error(`Live closed before setup (${closeEvent?.code || 1006})`));
-                  } else if (!closed) {
-                    sendJson(clientWs, { type: 'ended' });
-                    if (clientWs.readyState === WebSocket.OPEN) {
-                      clientWs.close(1000, 'Live session ended');
-                    }
-                    cleanup();
-                  }
-                },
-              },
-            })
-            .then((sess) => {
-              candidateSession = sess;
-              if (closed) {
+          },
+          onRuntimeClose: () => {
+            if (!closed) {
+              sendJson(clientWs, { type: 'ended' });
+              if (clientWs.readyState === WebSocket.OPEN) {
                 try {
-                  sess.close();
+                  clientWs.close(1000, 'Live session ended');
                 } catch {
                   /* ignore */
                 }
               }
-            })
-            .catch((err) => {
-              if (!settled) {
-                settled = true;
-                clearTimeout(timer);
-                reject(err);
-              }
-            });
+              cleanup();
+            }
+          },
         });
 
-      const candidates = [LIVE_VOICE_PRIMARY_MODEL, LIVE_VOICE_FALLBACK_MODEL];
-      let lastErr: any = null;
-      for (const m of candidates) {
-        if (closed) return;
-        try {
-          const connected = await connectWithModel(m);
-          if (closed) {
-            connected.session?.close?.();
-            return;
-          }
-          liveSession = connected.session;
-          sendJson(clientWs, {
-            type: 'ready',
-            model: connected.model,
-            sessionCode: activeSessionCode || null,
-          });
+        if (closed) {
+          connected.session?.close?.();
           return;
-        } catch (err: any) {
-          lastErr = err;
-          console.warn(`[ai/agent/live] model ${m} connect failed:`, err?.message || err);
         }
-      }
 
-      if (!closed) {
+        liveSession = connected.session;
+        sendJson(clientWs, {
+          type: 'ready',
+          model: connected.model,
+          sessionCode: activeSessionCode || null,
+        });
+      } catch (err: any) {
+        if (closed) return;
+        const fatalCode = err?.fatalCode || 'LIVE_UNAVAILABLE';
+        const message =
+          fatalCode === 'GEMINI_AUTH_FAILED'
+            ? opts.language === 'en'
+              ? 'Voice assistant authentication failed. Check server API configuration.'
+              : 'Authentification vocale refusée par le fournisseur IA. Vérifiez la configuration serveur.'
+            : fatalCode === 'GEMINI_QUOTA_EXHAUSTED'
+            ? opts.language === 'en'
+              ? 'Voice quota reached. Please try again later.'
+              : 'Quota vocal temporairement atteint. Réessayez plus tard.'
+            : opts.language === 'en'
+            ? 'Live voice assistant is temporarily unavailable. Please try again.'
+            : 'L’appel vocal avec l’assistant est temporairement indisponible. Réessayez.';
+
         sendJson(clientWs, {
           type: 'error',
-          code: 'LIVE_UNAVAILABLE',
-          message:
-            opts.language === 'en'
-              ? 'Live voice assistant is temporarily unavailable. Please try again.'
-              : 'L’appel vocal avec l’assistant est temporairement indisponible. Réessayez.',
-          detail: String(lastErr?.message || '').slice(0, 140),
+          code: fatalCode,
+          message,
         });
-        clientWs.close(1011, 'Live unavailable');
+        try {
+          clientWs.close(1011, fatalCode);
+        } catch {
+          /* ignore */
+        }
         cleanup();
       }
     };
