@@ -6,6 +6,14 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import { MakeUpRequest, SchoolSession, Student } from '../../types';
+import { formatGroupWithLevel } from '../../services/planningManage';
+import {
+  clearSessionFilters,
+  FILTER_STORAGE_KEYS,
+  readSessionFilters,
+  useSessionSwitchReset,
+  writeSessionFilters,
+} from '../../services/sessionFilterStorage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
@@ -21,8 +29,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   activeSession,
 }) => {
   const { t } = useLanguage();
-  const [search, setSearch] = useState('');
-  const [levelFilter, setLevelFilter] = useState('ALL');
+  const sessionId = activeSession?.id;
+  const [search, setSearch] = useState<string>(() => {
+    const saved = readSessionFilters<{ search?: string }>(FILTER_STORAGE_KEYS.students, sessionId);
+    return typeof saved?.search === 'string' ? saved.search : '';
+  });
+  const [levelFilter, setLevelFilter] = useState<string>(() => {
+    const saved = readSessionFilters<{ levelFilter?: string }>(FILTER_STORAGE_KEYS.students, sessionId);
+    return typeof saved?.levelFilter === 'string' ? saved.levelFilter : 'ALL';
+  });
+
+  React.useEffect(() => {
+    writeSessionFilters(FILTER_STORAGE_KEYS.students, { sessionId, search, levelFilter });
+  }, [sessionId, search, levelFilter]);
+
+  useSessionSwitchReset(sessionId, () => {
+    setSearch('');
+    setLevelFilter('ALL');
+    clearSessionFilters(FILTER_STORAGE_KEYS.students);
+  });
 
   const sessionStudents = students.filter(
     (s) => !activeSession || s.schoolSessionId === activeSession.id
@@ -119,7 +144,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               <div className="pt-2 border-t border-white/10 bg-white/5 -mx-4 -mb-4 p-3 rounded-b-xl space-y-1">
                 <div className="flex justify-between text-[11px]">
                   <span className="text-neutral-400">{t.students.regularGroupLabel}</span>
-                  <span className="font-semibold text-neutral-100">{stu.regularGroupId}</span>
+                  <span className="font-semibold text-neutral-100">
+                    {stu.regularGroupId ? formatGroupWithLevel(stu.regularGroupId, stu.level) : '—'}
+                  </span>
                 </div>
                 <div className="flex justify-between text-[11px]">
                   <span className="text-neutral-400">{t.students.scheduleLabel}</span>

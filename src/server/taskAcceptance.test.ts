@@ -320,8 +320,8 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     /ENTRANCE_OFFSET\s*=\s*(?:1[0-6]|[0-9])\b/.test(motionSrc) && !appSrc.includes('mode="wait"')
   );
   check(
-    'Route-level navigation reveals via a diagonal clip-path',
-    appSrc.includes('clipPath') && /polygon\(/.test(appSrc)
+    'Route-level navigation reveals via opacity cross-fade without clipPath stagnation on iOS resume',
+    appSrc.includes('AnimatePresence') && appSrc.includes('motion.div') && appSrc.includes('opacity: 1') && !appSrc.includes('clipPath')
   );
   check('User-facing screens display no internal REQ-/SESS- identifiers', idLeaks.length === 0, idLeaks.join('; '));
 

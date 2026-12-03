@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr" class="h-full text-neutral-100 antialiased" style="height: 100%; min-height: 100%; overscroll-behavior: none;">
+<html lang="fr" class="h-full text-neutral-100 antialiased" style="height: 100%; min-height: 100%; background-color: #08080a; color-scheme: dark; overscroll-behavior: none;">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -20,16 +20,26 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
     <script>
-      try {
-        var ormTheme = localStorage.getItem('odak_rattrapage_theme') || 'dark';
-        document.documentElement.dataset.theme = ormTheme === 'light' ? 'light' : 'dark';
-      } catch (e) {
-        document.documentElement.dataset.theme = 'dark';
-      }
+      (function () {
+        var isLight = false;
+        try {
+          isLight = localStorage.getItem('odak_rattrapage_theme') === 'light';
+        } catch (e) {
+          isLight = false;
+        }
+        var root = document.documentElement;
+        var bg = isLight ? '#ffffff' : '#08080a';
+        var themeMeta = isLight ? '#ffffff' : '#08080A';
+        root.dataset.theme = isLight ? 'light' : 'dark';
+        root.style.backgroundColor = bg;
+        root.style.colorScheme = isLight ? 'light' : 'dark';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', themeMeta);
+      })();
     </script>
   </head>
-  <body class="h-full text-neutral-100 selection:bg-red-600 selection:text-white" style="height: 100%; min-height: 100%; overscroll-behavior: none; overflow: hidden;">
-    <div id="root" class="h-full" style="height: 100%; min-height: 100%; overscroll-behavior: none; overflow: hidden;"></div>
+  <body class="h-full text-neutral-100 selection:bg-red-600 selection:text-white" style="height: 100%; min-height: 100%; background-color: #08080a; overscroll-behavior: none; overflow: hidden;">
+    <div id="root" class="h-full" style="height: 100%; min-height: 100%; background-color: #08080a; overscroll-behavior: none; overflow: hidden;"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

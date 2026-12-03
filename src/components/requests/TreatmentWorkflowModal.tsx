@@ -3,7 +3,7 @@ import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'luc
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
-import { displayLessonTitle } from '../../services/planningManage';
+import { displayLessonTitle, formatGroupWithLevel } from '../../services/planningManage';
 import { ModalShell } from '../layout/ModalShell';
 
 interface TreatmentWorkflowModalProps {
@@ -48,10 +48,19 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
       .then((res) => {
         if (!alive) return;
         setData(res);
-        const firstSlot = res.candidates.find((c) => c.eligible);
-        const firstLesson = (res.planningCandidates || []).find((c) => c.eligible);
-        if (firstSlot) setSelected({ kind: 'slot', id: firstSlot.slotId });
-        else if (firstLesson) setSelected({ kind: 'lesson', id: firstLesson.lessonId });
+        const missedIso = (res.missedLesson?.date || res.request.missedDate || '').slice(0, 10);
+        const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
+          Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
+        const eligibleSlots = res.candidates.filter((c) => c.eligible);
+        const eligibleLessons = (res.planningCandidates || []).filter((c) => c.eligible);
+        const firstNonSameSlot = eligibleSlots.find((c) => !isSameDayCand(c));
+        const firstNonSameLesson = eligibleLessons.find((c) => !isSameDayCand(c));
+        const fallbackSlot = eligibleSlots[0];
+        const fallbackLesson = eligibleLessons[0];
+        if (firstNonSameSlot) setSelected({ kind: 'slot', id: firstNonSameSlot.slotId });
+        else if (firstNonSameLesson) setSelected({ kind: 'lesson', id: firstNonSameLesson.lessonId });
+        else if (fallbackSlot) setSelected({ kind: 'slot', id: fallbackSlot.slotId });
+        else if (fallbackLesson) setSelected({ kind: 'lesson', id: fallbackLesson.lessonId });
         else setSelected(null);
         if (res.alreadyTreated) setDone(res.request);
       })
@@ -192,7 +201,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
         <div className="bg-white/5 rounded-lg p-3 text-xs space-y-1.5 border border-white/10">
           <div className="flex justify-between gap-3">
             <span className="text-neutral-400">{t.requests.submittedGroup}</span>
-            <span className="font-semibold text-neutral-100 text-right">{request.regularGroupId || t.requests.groupMissing}</span>
+            <span className="font-semibold text-neutral-100 text-right">
+              {request.regularGroupId ? formatGroupWithLevel(request.regularGroupId, request.level) : t.requests.groupMissing}
+            </span>
           </div>
           <div className="flex justify-between gap-3">
             <span className="text-neutral-400">{t.treatment.missedLesson}</span>
@@ -218,7 +229,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
               <span className="text-neutral-400">{t.treatment.resolvedGroup}</span>
               <span className="font-semibold text-neutral-100 text-right">
                 {data.groupMatch && data.groupMatch.candidates.length > 0
-                  ? data.groupMatch.candidates.join(', ')
+                  ? data.groupMatch.candidates.map((g) => formatGroupWithLevel(g, request.level)).join(', ')
                   : t.treatment.groupUnresolved}
               </span>
             </div>
@@ -343,77 +354,110 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                   <span className="font-bold text-amber-300">{t.treatment.lessonUnresolved}</span>
                 )}
               </p>
-              {data.candidates.filter((c) => c.eligible).map((c) => (
-                <label
-                  key={`slot-${c.slotId}`}
-                  className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
-                    selected?.kind === 'slot' && selected.id === c.slotId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="treat-slot"
-                    checked={selected?.kind === 'slot' && selected.id === c.slotId}
-                    onChange={() => setSelected({ kind: 'slot', id: c.slotId })}
-                    className="mt-1 cursor-pointer"
-                  />
-                  <div className="text-xs space-y-0.5">
-                    <p className="font-bold text-white">
-                      {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
-                      {c.matchesPreference && (
-                        <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
-                      )}
-                      {!c.matchesPreference && c.satisfiesAfter && (
-                        <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
-                      )}
-                    </p>
-                    <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
-                    <p className="text-neutral-400">{c.explanation}</p>
-                  </div>
-                </label>
-              ))}
+              {(() => {
+                const missedIso = (data.missedLesson?.date || data.request.missedDate || '').slice(0, 10);
+                const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
+                  Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
+                const sortedEligibleSlots = [...data.candidates.filter((c) => c.eligible)].sort((a, b) => {
+                  const sa = isSameDayCand(a);
+                  const sb = isSameDayCand(b);
+                  return sa === sb ? 0 : sa ? 1 : -1;
+                });
+                const sortedEligiblePlanning = [...(data.planningCandidates || []).filter((c) => c.eligible)].sort((a, b) => {
+                  const sa = isSameDayCand(a);
+                  const sb = isSameDayCand(b);
+                  return sa === sb ? 0 : sa ? 1 : -1;
+                });
+                return (
+                  <>
+                    {sortedEligibleSlots.map((c) => {
+                      const sameDay = isSameDayCand(c);
+                      return (
+                        <label
+                          key={`slot-${c.slotId}`}
+                          className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                            selected?.kind === 'slot' && selected.id === c.slotId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="treat-slot"
+                            checked={selected?.kind === 'slot' && selected.id === c.slotId}
+                            onChange={() => setSelected({ kind: 'slot', id: c.slotId })}
+                            className="mt-1 cursor-pointer"
+                          />
+                          <div className="text-xs space-y-0.5">
+                            <p className="font-bold text-white">
+                              {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
+                              {sameDay && (
+                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">(Même jour)</span>
+                              )}
+                              {!sameDay && c.matchesPreference && (
+                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                              )}
+                              {!sameDay && !c.matchesPreference && c.satisfiesAfter && (
+                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
+                              )}
+                            </p>
+                            <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
+                            <p className="text-neutral-400">{c.explanation}</p>
+                          </div>
+                        </label>
+                      );
+                    })}
 
-              {(data.planningCandidates || []).filter((c) => c.eligible).length > 0 && (
-                <div className="space-y-2 pt-1">
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">{t.treatment.planningSessions}</h4>
-                  {(data.planningCandidates || []).filter((c) => c.eligible).map((c) => (
-                    <label
-                      key={`lesson-${c.lessonId}`}
-                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
-                        selected?.kind === 'lesson' && selected.id === c.lessonId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="treat-slot"
-                        checked={selected?.kind === 'lesson' && selected.id === c.lessonId}
-                        onChange={() => setSelected({ kind: 'lesson', id: c.lessonId })}
-                        className="mt-1 cursor-pointer"
-                      />
-                      <div className="text-xs space-y-0.5">
-                        <p className="font-bold text-white">
-                          {c.dayName} {c.date} · {c.startTime}–{c.endTime}
-                          {c.matchesPreference && (
-                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
-                          )}
-                          {!c.matchesPreference && c.satisfiesAfter && (
-                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
-                          )}
-                          {!c.capacityVerified && (
-                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.capacityUnverified}</span>
-                          )}
-                          {c.conflictUnverified && (
-                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.conflictUnverified}</span>
-                          )}
-                        </p>
-                        <p className="text-neutral-300">{t.treatment.planningGroupLabel} {c.groupName} · {c.teacherName}</p>
-                        {c.lessonTitle && <p className="text-neutral-300">{c.lessonTitle}</p>}
-                        <p className="text-neutral-400">{c.explanation}</p>
+                    {sortedEligiblePlanning.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">{t.treatment.planningSessions}</h4>
+                        {sortedEligiblePlanning.map((c) => {
+                          const sameDay = isSameDayCand(c);
+                          return (
+                            <label
+                              key={`lesson-${c.lessonId}`}
+                              className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                                selected?.kind === 'lesson' && selected.id === c.lessonId ? 'border-red-600 bg-red-500/10' : 'border-white/10 bg-white/5 hover:border-white/20'
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name="treat-slot"
+                                checked={selected?.kind === 'lesson' && selected.id === c.lessonId}
+                                onChange={() => setSelected({ kind: 'lesson', id: c.lessonId })}
+                                className="mt-1 cursor-pointer"
+                              />
+                              <div className="text-xs space-y-0.5">
+                                <p className="font-bold text-white">
+                                  {c.dayName} {c.date} · {c.startTime}–{c.endTime}
+                                  {sameDay && (
+                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">(Même jour)</span>
+                                  )}
+                                  {!sameDay && c.matchesPreference && (
+                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                                  )}
+                                  {!sameDay && !c.matchesPreference && c.satisfiesAfter && (
+                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
+                                  )}
+                                  {!c.capacityVerified && (
+                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.capacityUnverified}</span>
+                                  )}
+                                  {c.conflictUnverified && (
+                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.conflictUnverified}</span>
+                                  )}
+                                </p>
+                                <p className="text-neutral-300">
+                                  {t.treatment.planningGroupLabel} {formatGroupWithLevel(c.groupName, c.level || request.level)} · {c.teacherName}
+                                </p>
+                                {c.lessonTitle && <p className="text-neutral-300">{c.lessonTitle}</p>}
+                                <p className="text-neutral-400">{c.explanation}</p>
+                              </div>
+                            </label>
+                          );
+                        })}
                       </div>
-                    </label>
-                  ))}
-                </div>
-              )}
+                    )}
+                  </>
+                );
+              })()}
 
               {data.candidates.filter((c) => c.eligible).length === 0 &&
                 (data.planningCandidates || []).filter((c) => c.eligible).length === 0 && (

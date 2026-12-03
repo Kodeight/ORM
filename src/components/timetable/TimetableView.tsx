@@ -40,11 +40,19 @@ import {
   distinctGroups,
   distinctTeachers,
   filterPlanningLessons,
+  formatGroupWithLevel,
   mergePlanningLessons,
   replacePlanningLessons,
   SUPPORTED_LEVELS,
   type SupportedLevel,
 } from '../../services/planningManage';
+import {
+  clearSessionFilters,
+  FILTER_STORAGE_KEYS,
+  readSessionFilters,
+  useSessionSwitchReset,
+  writeSessionFilters,
+} from '../../services/sessionFilterStorage';
 import { AIClient } from '../../services/aiClient';
 import { getTodayInAlgiers } from '../../services/sessionService';
 import { PageContainer, PageSection } from '../layout/PageMotion';
@@ -79,15 +87,54 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 }) => {
   const { language, t } = useLanguage();
 
+  const sessionId = activeSession?.id;
+
+  interface PlanningStoredFilters extends Record<string, unknown> {
+    sessionId?: string;
+    selectedLevel?: string;
+    selectedGroup?: string;
+    selectedTeacher?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    changedOnly?: boolean;
+    searchQuery?: string;
+    viewMode?: 'WEEK' | 'LIST';
+    showFilters?: boolean;
+  }
+
   // Active filters (combinable; session scope enforced by the shared filter)
-  const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
-  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
-  const [selectedTeacher, setSelectedTeacher] = useState<string>('ALL');
-  const [dateFrom, setDateFrom] = useState<string>('');
-  const [dateTo, setDateTo] = useState<string>('');
-  const [changedOnly, setChangedOnly] = useState(false);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [viewMode, setViewMode] = useState<'WEEK' | 'LIST'>('WEEK');
+  const [selectedLevel, setSelectedLevel] = useState<string>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.selectedLevel === 'string' ? saved.selectedLevel : 'ALL';
+  });
+  const [selectedGroup, setSelectedGroup] = useState<string>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.selectedGroup === 'string' ? saved.selectedGroup : 'ALL';
+  });
+  const [selectedTeacher, setSelectedTeacher] = useState<string>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.selectedTeacher === 'string' ? saved.selectedTeacher : 'ALL';
+  });
+  const [dateFrom, setDateFrom] = useState<string>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.dateFrom === 'string' ? saved.dateFrom : '';
+  });
+  const [dateTo, setDateTo] = useState<string>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.dateTo === 'string' ? saved.dateTo : '';
+  });
+  const [changedOnly, setChangedOnly] = useState<boolean>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.changedOnly === 'boolean' ? saved.changedOnly : false;
+  });
+  const [searchQuery, setSearchQuery] = useState<string>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.searchQuery === 'string' ? saved.searchQuery : '';
+  });
+  const [viewMode, setViewMode] = useState<'WEEK' | 'LIST'>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return saved?.viewMode === 'LIST' ? 'LIST' : 'WEEK';
+  });
 
   // Natural-language search (explicit submit; ordinary search needs no AI)
   const [nlQuery, setNlQuery] = useState('');
@@ -157,10 +204,18 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   // Detected unique groups/teachers in current session (real values only)
   const availableGroups = useMemo(() => distinctGroups(sessionTimetable), [sessionTimetable]);
   const availableTeachers = useMemo(() => distinctTeachers(sessionTimetable), [sessionTimetable]);
+  const groupLevelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sessionTimetable) {
+      if (s.groupName && s.level && !map.has(s.groupName)) map.set(s.groupName, s.level);
+    }
+    return map;
+  }, [sessionTimetable]);
 
   // A group/teacher selected under another level would silently empty the
-  // calendar: reset each when the new level has no such value.
+  // calendar: reset each when the new level has no such value (only after data loads).
   React.useEffect(() => {
+    if (sessionTimetable.length === 0) return;
     if (selectedGroup !== 'ALL') {
       const groupValid = sessionTimetable.some(
         (s) =>
@@ -222,11 +277,45 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     setSearchQuery('');
     setNlQuery('');
     setNlNotice(null);
+    clearSessionFilters(FILTER_STORAGE_KEYS.planning);
   };
 
   // Single search experience: keywords (instant) or AI (explicit submit).
   const [searchMode, setSearchMode] = useState<'keywords' | 'ai'>('keywords');
-  const [showFilters, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState<boolean>(() => {
+    const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
+    return typeof saved?.showFilters === 'boolean' ? saved.showFilters : false;
+  });
+
+  // Persist filters across in-app tab navigation.
+  useEffect(() => {
+    writeSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, {
+      sessionId,
+      selectedLevel,
+      selectedGroup,
+      selectedTeacher,
+      dateFrom,
+      dateTo,
+      changedOnly,
+      searchQuery,
+      viewMode,
+      showFilters,
+    });
+  }, [sessionId, selectedLevel, selectedGroup, selectedTeacher, dateFrom, dateTo, changedOnly, searchQuery, viewMode, showFilters]);
+
+  // Reset filters when switching from one active school session to another.
+  useSessionSwitchReset(sessionId, () => {
+    setSelectedLevel('ALL');
+    setSelectedGroup('ALL');
+    setSelectedTeacher('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setChangedOnly(false);
+    setSearchQuery('');
+    setNlQuery('');
+    setNlNotice(null);
+    clearSessionFilters(FILTER_STORAGE_KEYS.planning);
+  });
 
   // Natural-language search → validated params applied to real filters.
   const handleNlSearch = async () => {
@@ -681,7 +770,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   <option value="ALL">Tous les groupes ({availableGroups.length})</option>
                   {availableGroups.map((grp) => (
                     <option key={grp} value={grp}>
-                      {grp}
+                      {formatGroupWithLevel(grp, groupLevelMap.get(grp))}
                     </option>
                   ))}
                 </select>
@@ -710,26 +799,38 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             )}
 
             <div className="flex flex-col gap-1.5 w-full min-w-0 sm:w-auto sm:flex-row sm:items-center">
-              <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
+              <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider shrink-0">
                 Dates
-              </label>
-              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 w-full min-w-0 sm:flex sm:w-auto sm:gap-1.5">
-                <input
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => setDateFrom(e.target.value)}
-                  aria-label="Date de début"
-                  title="Date de début"
-                  className="odak-input w-full min-w-0 sm:w-[150px] [color-scheme:dark]"
-                />
-                <input
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => setDateTo(e.target.value)}
-                  aria-label="Date de fin"
-                  title="Date de fin"
-                  className="odak-input w-full min-w-0 sm:w-[150px] [color-scheme:dark]"
-                />
+              </span>
+              <div className="grid grid-cols-1 gap-2 w-full min-w-0 sm:flex sm:w-auto sm:items-center sm:gap-1.5">
+                <div className="flex items-center gap-2 min-w-0 sm:gap-1">
+                  <label htmlFor="planning-date-from" className="text-[11px] font-semibold text-neutral-400 w-7 shrink-0 sm:w-auto">
+                    Du
+                  </label>
+                  <input
+                    id="planning-date-from"
+                    type="date"
+                    value={dateFrom}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                    aria-label="Date de début"
+                    title="Date de début"
+                    className="odak-input flex-1 w-full min-w-0 h-11 sm:h-auto sm:w-[150px]"
+                  />
+                </div>
+                <div className="flex items-center gap-2 min-w-0 sm:gap-1">
+                  <label htmlFor="planning-date-to" className="text-[11px] font-semibold text-neutral-400 w-7 shrink-0 sm:w-auto">
+                    Au
+                  </label>
+                  <input
+                    id="planning-date-to"
+                    type="date"
+                    value={dateTo}
+                    onChange={(e) => setDateTo(e.target.value)}
+                    aria-label="Date de fin"
+                    title="Date de fin"
+                    className="odak-input flex-1 w-full min-w-0 h-11 sm:h-auto sm:w-[150px]"
+                  />
+                </div>
               </div>
             </div>
 
@@ -874,7 +975,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                               {slot.startTime} - {slot.endTime}
                             </p>
                             <p className="font-semibold text-neutral-100 leading-snug">
-                              {slot.groupName}{' '}
+                              {formatGroupWithLevel(slot.groupName, slot.level)}{' '}
                               <span className="font-mono text-[10px] font-bold px-1 py-px rounded bg-white/10 text-neutral-300">
                                 {slot.level}
                               </span>
@@ -971,7 +1072,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                           </span>
                         </span>
                       </div>
-                      <p className="font-semibold text-white">{slot.groupName}</p>
+                      <p className="font-semibold text-white">{formatGroupWithLevel(slot.groupName, slot.level)}</p>
                       {slot.lessonTitle && <p className="text-neutral-400">{slot.lessonTitle}</p>}
                       <p className="text-[11px] text-neutral-400">{slot.teacherName || 'Enseignant non assigné'}</p>
                       <button
@@ -1020,7 +1121,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     <td className="py-3 px-4 tabular-nums font-mono font-medium text-neutral-100">
                       {slot.startTime} - {slot.endTime}
                     </td>
-                    <td className="py-3 px-4 font-semibold text-white">{slot.groupName}</td>
+                    <td className="py-3 px-4 font-semibold text-white">{formatGroupWithLevel(slot.groupName, slot.level)}</td>
                     <td className="py-3 px-4">
                       <span className="px-1.5 py-0.5 rounded bg-white/10 text-neutral-100 font-mono text-[10px] font-bold">
                         {slot.level}

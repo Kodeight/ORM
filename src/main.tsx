@@ -21,19 +21,8 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       })
       .catch(() => {});
   } else {
-    let hadController = Boolean(navigator.serviceWorker.controller);
-    let reloadedForUpdate = false;
     let lastUpdateCheck = 0;
-
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController) {
-        hadController = true;
-        return;
-      }
-      if (reloadedForUpdate) return;
-      reloadedForUpdate = true;
-      window.location.reload();
-    });
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
 
     registerSW({
       immediate: true,
@@ -41,14 +30,20 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
         if (!registration) return;
         const checkUpdate = () => {
           const now = Date.now();
-          if (now - lastUpdateCheck < 30_000) return;
+          if (now - lastUpdateCheck < 60_000) return;
           lastUpdateCheck = now;
           void registration.update().catch(() => {});
         };
         checkUpdate();
-        window.addEventListener('focus', checkUpdate);
+        window.addEventListener('focus', () => {
+          if (resumeTimer) clearTimeout(resumeTimer);
+          resumeTimer = setTimeout(checkUpdate, 2000);
+        });
         document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') checkUpdate();
+          if (document.visibilityState === 'visible') {
+            if (resumeTimer) clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(checkUpdate, 2000);
+          }
         });
       },
     });

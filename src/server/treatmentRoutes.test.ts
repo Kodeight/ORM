@@ -30,7 +30,7 @@ import {
 } from './treatmentRoutes.ts';
 import { hasInvalidCalendarDateMention, resolveMissedDateFields } from '../services/dateText.ts';
 import type { AppDataPayload } from './dataStore.ts';
-import { DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
+import { DEFAULT_SCHEDULING_CONFIG, evaluateCandidateSlots } from '../services/schedulingEngine.ts';
 import type { MakeUpRequest } from '../types/index.ts';
 import { translations } from '../i18n/translations.ts';
 
@@ -975,6 +975,79 @@ export function runTreatmentTests(): TreatmentTestSummary {
     a2PrefixedOut.ok === true &&
       !/Conflit/i.test(a2Explain) &&
       !/Niveau incompatible/i.test(a2Explain)
+  );
+
+  // -- Same-day candidates ALWAYS sort last (never first when alternatives exist) --
+  const sameDayRanked = rankCandidatesWithPreference(
+    [
+      cand('s-same', '2026-10-06', 100, true),
+      cand('s-next', '2026-10-08', 40, true),
+      cand('s-bad', '2026-10-07', 99, false),
+    ],
+    '2026-10-06',
+    null,
+    '2026-10-06'
+  );
+  check(
+    'rankCandidatesWithPreference puts same-day eligible after non-same-day eligible, and before ineligible',
+    sameDayRanked[0].slotId === 's-next' &&
+      sameDayRanked[1].slotId === 's-same' &&
+      sameDayRanked[1].isSameDay === true &&
+      sameDayRanked[2].slotId === 's-bad'
+  );
+
+  const proxWithSameDay = orderByProximityToMissed(
+    [
+      { date: '2026-10-06', teacherName: 'Missed-Teacher', eligible: true, matchesPreference: true, satisfiesAfter: true },
+      { date: '2026-10-12', teacherName: 'Other', eligible: true, matchesPreference: false, satisfiesAfter: true },
+    ],
+    '2026-10-06',
+    'Missed-Teacher'
+  );
+  check(
+    'orderByProximityToMissed sorts same-day strictly after later dates even with matching teacher',
+    proxWithSameDay[0].date === '2026-10-12' && proxWithSameDay[1].date === '2026-10-06'
+  );
+
+  const planSameDay = buildPlanningCandidates(
+    [
+      { id: 'tt-same', date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'G', level: 'B2', teacherName: 'T', lessonTitle: 'L2' },
+      { id: 'tt-diff', date: '2026-10-10', dayName: 'Samedi', startTime: '18:00', endTime: '20:00', groupName: 'B2A', level: 'B2', teacherName: 'T2', lessonTitle: 'L2' },
+    ],
+    {
+      sessionId: 's',
+      level: 'B2',
+      today: '2026-10-01',
+      resolvedGroups: ['B2H'],
+      preferredDate: '2026-10-06',
+      preferredAfter: null,
+      missedDate: '2026-10-06',
+      missedIdentity: 'lesson:2',
+      missedLabel: 'L2',
+    }
+  );
+  check(
+    'buildPlanningCandidates places same-day lesson last among eligible and formats {Level}{Group} in explanation',
+    planSameDay[0].lessonId === 'tt-diff' &&
+      planSameDay[1].lessonId === 'tt-same' &&
+      planSameDay[1].isSameDay === true &&
+      planSameDay[1].explanation.includes('B2G')
+  );
+
+  const engineSlots = [
+    slot('eng-same', { date: '2026-10-06', teacherName: 'Herr Test', startTime: '18:00', endTime: '20:00', dayOfWeek: 'Mardi', lessonTitle: 'Leçon 5 : Perfekt' }),
+    slot('eng-diff', { date: '2026-10-11', teacherName: 'Other', startTime: '16:00', endTime: '18:00', dayOfWeek: 'Dimanche', lessonTitle: 'Leçon 5 : Perfekt' }),
+  ];
+  const engineRes = evaluateCandidateSlots(
+    baseRequest({ missedDate: '2026-10-06', regularTeacherName: 'Herr Test' }),
+    engineSlots as any,
+    [],
+    [],
+    DEFAULT_SCHEDULING_CONFIG
+  );
+  check(
+    'evaluateCandidateSlots ranks different-day eligible slots before same-day eligible slots',
+    engineRes[0].slot.id === 'eng-diff' && engineRes[1].slot.id === 'eng-same'
   );
 
   return { passed, failed, logs };

@@ -21,6 +21,7 @@ import { getTodayInAlgiers } from '../services/sessionService.ts';
 import {
   distinctGroups,
   distinctTeachers,
+  formatGroupWithLevel,
   levelsCompatible,
   normalizeGroupName,
   resolveGroupAgainstPlanning,
@@ -28,6 +29,7 @@ import {
 } from '../services/planningManage.ts';
 import {
   baseLevel,
+  isSameCalendarDay,
   lessonIdentity,
   missedIdentityForRequest,
   parseStudentPreferredAfter,
@@ -93,6 +95,7 @@ export interface AgentCandidateSummary {
   capacityVerified: boolean;
   matchedPreferences: string[];
   score: number;
+  isSameDay?: boolean;
 }
 
 export interface AgentMakeupProposal {
@@ -684,6 +687,10 @@ export function evaluateMakeupRequestForAgent(
     if (cand.capacityVerified) score += 10;
 
     // Proximity penalty (smaller date distance from missedDate scores higher)
+    const isSameDay = Boolean(effectiveMissedDate && isSameCalendarDay(cand.date, effectiveMissedDate));
+    if (isSameDay) {
+      matchedPreferences.push('Même jour (dernier recours)');
+    }
     if (effectiveMissedDate && /^\d{4}-\d{2}-\d{2}$/.test(cand.date)) {
       const daysDiff = Math.abs(
         Math.round((Date.parse(`${cand.date}T12:00:00Z`) - Date.parse(`${effectiveMissedDate}T12:00:00Z`)) / 86400000)
@@ -707,12 +714,14 @@ export function evaluateMakeupRequestForAgent(
       capacityVerified: cand.capacityVerified,
       matchedPreferences,
       score,
+      isSameDay,
       ownConflictFree: ownGroupChecked && !ownConflict,
       teacherConflictFree: !teacherConflict,
     });
   }
 
   eligibleList.sort((a, b) => {
+    if (Boolean(a.isSameDay) !== Boolean(b.isSameDay)) return a.isSameDay ? 1 : -1;
     if (b.score !== a.score) return b.score - a.score;
     if (a.date !== b.date) return a.date.localeCompare(b.date);
     return a.startTime.localeCompare(b.startTime);
@@ -736,6 +745,7 @@ export function evaluateMakeupRequestForAgent(
         capacityVerified: bestRaw.capacityVerified,
         matchedPreferences: bestRaw.matchedPreferences,
         score: bestRaw.score,
+        isSameDay: bestRaw.isSameDay,
       }
     : null;
 
@@ -755,6 +765,7 @@ export function evaluateMakeupRequestForAgent(
     capacityVerified: c.capacityVerified,
     matchedPreferences: c.matchedPreferences,
     score: c.score,
+    isSameDay: c.isSameDay,
   }));
 
   const hardReqsDesc: string[] = [];
@@ -829,14 +840,16 @@ export function evaluateMakeupRequestForAgent(
         : 'Aucune séance compatible trouvée dans le Planning ou les créneaux de rattrapage de cette session.';
   } else if (!ownGroupChecked || !missedIdentity || constraints.vagueOrMissingInfo.length > 0) {
     status = 'Needs review';
-    reason = `${bestCandidate.date} (${bestCandidate.groupName}) proposé mais vérification manuelle requise : ${ambiguityNotes[0] || 'détail incomplet'}.`;
+    const dispGroup = formatGroupWithLevel(bestCandidate.groupName, bestCandidate.level) || bestCandidate.groupName;
+    reason = `${bestCandidate.date} (${dispGroup}) proposé mais vérification manuelle requise : ${ambiguityNotes[0] || 'détail incomplet'}.`;
   } else {
     status = 'Suitable';
+    const dispGroup = formatGroupWithLevel(bestCandidate.groupName, bestCandidate.level) || bestCandidate.groupName;
     const prefNote =
       bestCandidate.matchedPreferences.length > 0
         ? ` (${bestCandidate.matchedPreferences.join(', ')})`
         : '';
-    reason = `Séance compatible le ${bestCandidate.date} (${bestCandidate.dayName} ${bestCandidate.startTime}-${bestCandidate.endTime}) avec ${bestCandidate.groupName} (${bestCandidate.teacherName})${prefNote}. Aucun conflit détecté.`;
+    reason = `Séance compatible le ${bestCandidate.date} (${bestCandidate.dayName} ${bestCandidate.startTime}-${bestCandidate.endTime}) avec ${dispGroup} (${bestCandidate.teacherName})${prefNote}. Aucun conflit détecté.`;
   }
 
   return {

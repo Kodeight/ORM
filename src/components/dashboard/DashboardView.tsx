@@ -40,6 +40,13 @@ import {
   isAwaitingTreatment,
   type TreatmentCategory,
 } from '../../services/planningManage';
+import {
+  clearSessionFilters,
+  FILTER_STORAGE_KEYS,
+  readSessionFilters,
+  useSessionSwitchReset,
+  writeSessionFilters,
+} from '../../services/sessionFilterStorage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 
 /**
@@ -146,23 +153,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
   const reduceMotion = useReducedMotion();
 
-  // Dashboard-local filters (session comes exclusively from the global header selector).
-  const [levelFilter, setLevelFilter] = useState<string>('ALL');
-  const [teacherFilter, setTeacherFilter] = useState<string>('ALL');
-  const [chartDays, setChartDays] = useState<number>(21);
-
   const sessionId = activeSession?.id;
+
+  // Dashboard-local filters (persisted per browser session; session comes exclusively from the global header).
+  const [levelFilter, setLevelFilter] = useState<string>(() => {
+    const saved = readSessionFilters<{ levelFilter?: string }>(FILTER_STORAGE_KEYS.dashboard, sessionId);
+    return typeof saved?.levelFilter === 'string' ? saved.levelFilter : 'ALL';
+  });
+  const [teacherFilter, setTeacherFilter] = useState<string>(() => {
+    const saved = readSessionFilters<{ teacherFilter?: string }>(FILTER_STORAGE_KEYS.dashboard, sessionId);
+    return typeof saved?.teacherFilter === 'string' ? saved.teacherFilter : 'ALL';
+  });
+  const [chartDays, setChartDays] = useState<number>(() => {
+    const saved = readSessionFilters<{ chartDays?: number }>(FILTER_STORAGE_KEYS.dashboard, sessionId);
+    return typeof saved?.chartDays === 'number' && [7, 21, 30].includes(saved.chartDays) ? saved.chartDays : 21;
+  });
+
+  React.useEffect(() => {
+    writeSessionFilters(FILTER_STORAGE_KEYS.dashboard, {
+      sessionId,
+      levelFilter,
+      teacherFilter,
+      chartDays,
+    });
+  }, [sessionId, levelFilter, teacherFilter, chartDays]);
+
+  useSessionSwitchReset(sessionId, () => {
+    setLevelFilter('ALL');
+    setTeacherFilter('ALL');
+    setChartDays(21);
+    clearSessionFilters(FILTER_STORAGE_KEYS.dashboard);
+  });
+
   const teacherOptions = useMemo(
     () => teacherOptionsForLevel(timetable, sessionId, levelFilter),
     [timetable, sessionId, levelFilter]
   );
 
-  // Reset teacher when it no longer belongs to the level selection.
+  // Reset teacher when it no longer belongs to the level selection (only once timetable loads).
   React.useEffect(() => {
+    if (timetable.length === 0) return;
     if (teacherFilter !== 'ALL' && !teacherOptions.includes(teacherFilter)) {
       setTeacherFilter('ALL');
     }
-  }, [teacherOptions, teacherFilter]);
+  }, [timetable.length, teacherOptions, teacherFilter]);
 
   const filteredRequests = useMemo(
     () => filterDashboardRequests(requests, { sessionId, level: levelFilter, teacher: teacherFilter }),
@@ -227,6 +261,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const resetFilters = () => {
     setLevelFilter('ALL');
     setTeacherFilter('ALL');
+    clearSessionFilters(FILTER_STORAGE_KEYS.dashboard);
   };
 
   const hasActiveFilters = levelFilter !== 'ALL' || teacherFilter !== 'ALL';

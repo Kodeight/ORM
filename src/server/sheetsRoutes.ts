@@ -312,7 +312,7 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
       const imported = data.requests.filter((r) => isImportedRecord(r, schoolSessionId));
       const removedIds = new Set(imported.map((r) => r.id));
       const treatedInBackup = imported.filter(backupHadDecision).length;
-      const backup = JSON.parse(JSON.stringify(imported));
+      const backup: typeof imported = JSON.parse(JSON.stringify(imported));
 
       // Prune only non-manual exceptions tied to removed requests; manual
       // cases are always preserved (the request may re-import identically).
@@ -347,12 +347,12 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
 
       // Restore prior decisions onto same-ID rows + recompute seat counters.
       const after = await getAppDataAsync(`${opId}:restore`);
-      const backupById = new Map(backup.map((r: { id: string }) => [r.id, r]));
+      const backupById = new Map(backup.map((r) => [r.id, r]));
       let restored = 0;
       const nextRequests = after.requests.map((r) => {
         if (r.schoolSessionId !== schoolSessionId || !backupById.has(r.id)) return r;
         const prev = backupById.get(r.id);
-        if (!backupHadDecision(prev)) return r;
+        if (!prev || !backupHadDecision(prev)) return r;
         restored += 1;
         return {
           ...r,

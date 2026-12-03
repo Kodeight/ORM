@@ -83,13 +83,12 @@ export default function App() {
   // skeletons instead of misleading zeros only before this point, never on
   // background refreshes.
   const [dataReady, setDataReady] = useState(false);
-  const [requestsInitialFilter, setRequestsInitialFilter] = useState<string>(() => {
-    if (sectionFromPath(window.location.pathname) !== 'requests') return 'ALL';
-    // No explicit ?treatment means show every request: the Treatment filter
-    // defaults to "Tous traitements", never untreated-only.
+  const [requestsInitialFilter, setRequestsInitialFilter] = useState<string | undefined>(() => {
+    if (sectionFromPath(window.location.pathname) !== 'requests') return undefined;
+    // No explicit ?treatment means restore persisted session filters (or default ALL).
     return new URLSearchParams(window.location.search).has('treatment')
       ? parseRequestsQuery(window.location.search).treatment
-      : 'ALL';
+      : undefined;
   });
   const [requestsInitialSearch, setRequestsInitialSearch] = useState<string>(() =>
     sectionFromPath(window.location.pathname) === 'requests'
@@ -102,15 +101,14 @@ export default function App() {
    * page has a working URL (direct open, refresh, Back/Forward, new tab).
    */
   const navigate = (section: NavSection, filter?: string) => {
-    const effectiveFilter = section === 'requests' ? filter ?? 'ALL' : undefined;
-    if (effectiveFilter !== undefined) {
-      setRequestsInitialFilter(effectiveFilter);
+    if (section === 'requests') {
+      setRequestsInitialFilter(filter);
     }
     setCurrentSection(section);
     try {
       const url =
-        effectiveFilter !== undefined
-          ? pathForSection(section, { treatment: effectiveFilter })
+        filter !== undefined
+          ? pathForSection(section, { treatment: filter })
           : pathForSection(section);
       window.history.pushState({ section }, '', url);
     } catch {
@@ -128,7 +126,7 @@ export default function App() {
         setRequestsInitialFilter(
           new URLSearchParams(window.location.search).has('treatment')
             ? parsed.treatment
-            : 'ALL'
+            : undefined
         );
         setRequestsInitialSearch(parsed.q);
       }
@@ -147,15 +145,54 @@ export default function App() {
   };
   // Appearance — Settings-only switch, persisted per device, dark default.
   const [theme, setTheme] = useState<'dark' | 'light'>(() => AppState.getTheme());
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    AppState.setTheme(theme);
-    // PWA/Android system bars paint the safe area with theme-color: keep it
-    // identical to the shell so the bottom region never shows a different
-    // strip (#111111 vs #08080A was the historical mismatch).
+  const [resumeTick, setResumeTick] = useState(0);
+  const syncThemeSurfaces = useCallback((activeTheme: 'dark' | 'light') => {
+    const bg = activeTheme === 'light' ? '#ffffff' : '#08080a';
+    const root = document.documentElement;
+    root.dataset.theme = activeTheme;
+    root.style.backgroundColor = bg;
+    root.style.colorScheme = activeTheme;
+    if (document.body) {
+      document.body.style.backgroundColor = bg;
+    }
+    const rootEl = document.getElementById('root');
+    if (rootEl) {
+      rootEl.style.backgroundColor = bg;
+    }
+    // PWA/Android/iOS system bars paint the safe area with theme-color: keep it
+    // identical to the shell so app switching or overscroll never shows gray.
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'light' ? '#f4f4f5' : '#08080A');
-  }, [theme]);
+    if (meta) meta.setAttribute('content', activeTheme === 'light' ? '#ffffff' : '#08080A');
+  }, []);
+
+  useEffect(() => {
+    syncThemeSurfaces(theme);
+    AppState.setTheme(theme);
+  }, [theme, syncThemeSurfaces]);
+
+  // iOS Safari / standalone PWA resume guard: re-paint surfaces and nudge
+  // compositing on pageshow (bfcache) or visibilitychange -> visible so the
+  // viewport never gets stuck displaying the OS #4a5054 gray snapshot layer.
+  useEffect(() => {
+    const handleResume = () => {
+      syncThemeSurfaces(theme);
+      // Force compositor flush on iOS WebKit when waking from App Switcher
+      void document.documentElement.offsetHeight;
+      setResumeTick((n) => n + 1);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') handleResume();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted || document.visibilityState === 'visible') handleResume();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [theme, syncThemeSurfaces]);
 
   // Circular theme reveal from the pressed control (View Transitions API).
   // Falls back to an instant switch when unsupported or reduced-motion.
@@ -1128,18 +1165,18 @@ export default function App() {
             Shared bottom rule (mobile): clears the 56px capsule at bottom-4 (72px
             total height) with minimal breathing room and zero duplicate safe-area
             padding. Desktop keeps lg:pb-0 / lg:pb-8. */}
-        <main className={`flex-1 min-h-0 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[4.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[4.75rem] lg:pb-8'}`}>
+        <main
+          data-resume-tick={resumeTick}
+          className={`flex-1 min-h-0 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[4.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[4.75rem] lg:pb-8'}`}
+        >
           <AnimatePresence initial={false}>
-            {/* Route-level diagonal reveal: the incoming view sweeps in from
-                the top-left via a slanted clip-path while cross-fading. Views
-                cross-fade (no wait mode), and initial={false} ensures the first
-                render is immediately visible at full width without clipping. */}
+            {/* Route-level opacity cross-fade reveal (avoids stagnation on iOS resume). */}
             <motion.div
               key={currentSection}
-              initial={reduceMotion ? false : { clipPath: 'polygon(0 0, 0 0, -40% 100%, 0 100%)', opacity: 0.35 }}
-              animate={{ clipPath: 'polygon(0 0, 100% 0, 100% 100%, 0 100%)', opacity: 1 }}
-              exit={{ opacity: reduceMotion ? 1 : 0, transition: { duration: reduceMotion ? 0 : 0.18 } }}
-              transition={{ duration: reduceMotion ? 0 : 0.42, ease: [0.32, 0.72, 0, 1] }}
+              initial={reduceMotion ? false : { opacity: 0.72 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: reduceMotion ? 1 : 0, transition: { duration: reduceMotion ? 0 : 0.14 } }}
+              transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.32, 0.72, 0, 1] }}
             >
             {currentSection === 'dashboard' && (
               <DashboardView

@@ -130,27 +130,25 @@ html[data-theme="light"] {
 }
 
 /* Light theme paints html as well as body (the shell remaps to white, so the
-   overscroll/standalone background must match — no dark strip on iOS PWA). */
+   overscroll/standalone background must match — no dark or gray strip on iOS PWA). */
 html[data-theme="light"] {
-  background-color: #f8fafc;
+  background-color: #ffffff;
   height: 100%;
   min-height: 100%;
 }
 
 /* The root always fills the viewport with the shell colour, so any downdrag
-   on mobile shows the same colour as the app — no unexplained bottom strip. */
+   or background snapshot on iOS shows the exact app surface — never gray. */
 #root {
   height: 100%;
   min-height: 100%;
   background-color: #08080a;
   overscroll-behavior: none;
   overflow: hidden;
-  /* Ensure the root is the painting surface for the entire viewport so the
-     browser/PWA never shows its own background color at the edges. */
   width: 100%;
 }
 html[data-theme="light"] #root {
-  background-color: #f8fafc;
+  background-color: #ffffff;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1096,22 +1094,6 @@ html[data-theme="light"] .odak-scroll-list::-webkit-scrollbar-thumb {
     backdrop-filter: none;
   }
 }
-.odak-mobile-curve-mask {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 1.5%,
-    #000 6%,
-    #000 94%,
-    transparent 98.5%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 1.5%,
-    #000 6%,
-    #000 94%,
-    transparent 98.5%
-  );
-}
 html[data-theme="light"] .odak-mobile-nav-gradient {
   background: linear-gradient(
     to top,
@@ -1123,12 +1105,14 @@ html[data-theme="light"] .odak-mobile-nav-gradient {
 html[data-theme="light"] .odak-mobile-capsule {
   background: rgba(255, 255, 255, 0.94);
   background-color: #ffffff;
-  border-color: var(--border-hairline);
+  border-color: #e2e8f0;
   box-shadow: var(--shadow-popover), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --orm-nav-line-edge: rgba(220, 38, 38, 0.30);
-  --orm-nav-line-mid: rgba(220, 38, 38, 0.60);
-  --orm-nav-line-crown: rgba(220, 38, 38, 0.88);
-  --orm-nav-line-peak: rgba(220, 38, 38, 0.98);
+}
+html[data-theme="light"] .odak-mobile-capsule .odak-mobile-nav-icon-idle {
+  color: #334155;
+}
+html[data-theme="light"] .odak-mobile-capsule .group:hover .odak-mobile-nav-icon-idle {
+  color: #ef4444;
 }
 
 html[data-theme="light"] .odak-agent-panel {

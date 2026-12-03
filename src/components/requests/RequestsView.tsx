@@ -25,7 +25,14 @@ import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
 import { extractMentionedDates } from '../../services/dateText';
-import { categorizeRequest, displayLessonTitle, displaySourceNumber, isAwaitingTreatment, matchesLevelFilter, partitionBulkStatusResults, resolveGroupAgainstPlanning, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { categorizeRequest, displayLessonTitle, displaySourceNumber, formatGroupWithLevel, isAwaitingTreatment, matchesLevelFilter, partitionBulkStatusResults, resolveGroupAgainstPlanning, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import {
+  clearSessionFilters,
+  FILTER_STORAGE_KEYS,
+  readSessionFilters,
+  useSessionSwitchReset,
+  writeSessionFilters,
+} from '../../services/sessionFilterStorage';
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { ModalShell } from '../layout/ModalShell';
@@ -246,22 +253,69 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     PLANNED_OTHER: t.treatment.statusOther,
     NEEDS_REVIEW: t.dashboard.statusReview,
   };
-  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
+  const sessionId = activeSession?.id;
 
-  // Sync search text when navigating via URL (Back/Forward/shared links).
-  useEffect(() => {
-    setSearchQuery(initialSearchQuery);
-  }, [initialSearchQuery]);
+  interface RequestsStoredFilters extends Record<string, unknown> {
+    sessionId?: string;
+    searchQuery?: string;
+    statusFilter?: string;
+    levelFilter?: string;
+    sourceStatusFilter?: string;
+    treatmentFilter?: 'ALL' | TreatmentCategory;
+    sortKey?: RequestSortKey;
+  }
+
   const isTreatmentInitial =
     !!initialFilter && TREATMENT_CATEGORIES.includes(initialFilter as TreatmentCategory);
-  const [statusFilter, setStatusFilter] = useState<string>(!isTreatmentInitial && initialFilter ? initialFilter : 'ALL');
-  const [levelFilter, setLevelFilter] = useState<string>('ALL');
-  const [sourceStatusFilter, setSourceStatusFilter] = useState<string>('ALL');
-  const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>(
-    isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL'
-  );
+
+  const [searchQuery, setSearchQuery] = useState<string>(() => {
+    if (initialSearchQuery) return initialSearchQuery;
+    const saved = readSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, sessionId);
+    return typeof saved?.searchQuery === 'string' ? saved.searchQuery : '';
+  });
+
+  // Sync search text only when URL search param genuinely changes (e.g. Back/Forward).
+  const prevInitialSearchRef = React.useRef(initialSearchQuery);
+  useEffect(() => {
+    if (prevInitialSearchRef.current !== initialSearchQuery) {
+      prevInitialSearchRef.current = initialSearchQuery;
+      setSearchQuery(initialSearchQuery);
+    }
+  }, [initialSearchQuery]);
+
+  const [statusFilter, setStatusFilter] = useState<string>(() => {
+    if (initialFilter !== undefined) {
+      return !isTreatmentInitial && initialFilter ? initialFilter : 'ALL';
+    }
+    const saved = readSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, sessionId);
+    return typeof saved?.statusFilter === 'string' ? saved.statusFilter : 'ALL';
+  });
+  const [levelFilter, setLevelFilter] = useState<string>(() => {
+    if (initialFilter !== undefined) return 'ALL';
+    const saved = readSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, sessionId);
+    return typeof saved?.levelFilter === 'string' ? saved.levelFilter : 'ALL';
+  });
+  const [sourceStatusFilter, setSourceStatusFilter] = useState<string>(() => {
+    if (initialFilter !== undefined) return 'ALL';
+    const saved = readSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, sessionId);
+    return typeof saved?.sourceStatusFilter === 'string' ? saved.sourceStatusFilter : 'ALL';
+  });
+  const [treatmentFilter, setTreatmentFilter] = useState<'ALL' | TreatmentCategory>(() => {
+    if (initialFilter !== undefined) {
+      return isTreatmentInitial ? (initialFilter as TreatmentCategory) : 'ALL';
+    }
+    const saved = readSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, sessionId);
+    if (saved?.treatmentFilter && (saved.treatmentFilter === 'ALL' || TREATMENT_CATEGORIES.includes(saved.treatmentFilter))) {
+      return saved.treatmentFilter;
+    }
+    return 'ALL';
+  });
   const [selectedRequest, setSelectedRequest] = useState<MakeUpRequest | null>(initialSelectedRequest);
-  const [sortKey, setSortKey] = useState<RequestSortKey>('newest');
+  const [sortKey, setSortKey] = useState<RequestSortKey>(() => {
+    const saved = readSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, sessionId);
+    const validSorts: RequestSortKey[] = ['newest', 'oldest', 'name-asc', 'name-desc', 'level', 'status', 'requested-date'];
+    return saved?.sortKey && validSorts.includes(saved.sortKey) ? saved.sortKey : 'newest';
+  });
   const detailsRef = React.useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -271,13 +325,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     }
   }, [initialSelectedRequest, onClearInitialSelectedRequest]);
 
-  // Sync filter state when initialFilter changes (e.g., dashboard card navigation).
-  // No filter means the default view: every treatment status is shown. An
-  // explicit treatment category (dashboard card) narrows the list on purpose.
+  // Sync filter state when initialFilter explicitly changes (e.g., dashboard card navigation
+  // or browser Back/Forward with ?treatment=), without wiping restored filters on normal tab switches.
+  const prevInitialFilterRef = React.useRef(initialFilter);
   useEffect(() => {
-    if (!initialFilter || initialFilter === 'ALL') {
+    if (prevInitialFilterRef.current === initialFilter) return;
+    prevInitialFilterRef.current = initialFilter;
+    if (initialFilter === undefined) return;
+    if (initialFilter === 'ALL') {
       setTreatmentFilter('ALL');
       setStatusFilter('ALL');
+      setLevelFilter('ALL');
+      setSourceStatusFilter('ALL');
       return;
     }
     const isTreatCat = TREATMENT_CATEGORIES.includes(initialFilter as TreatmentCategory);
@@ -289,6 +348,47 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       setTreatmentFilter('ALL');
     }
   }, [initialFilter]);
+
+  // Persist filters across in-app navigation.
+  useEffect(() => {
+    writeSessionFilters<RequestsStoredFilters>(FILTER_STORAGE_KEYS.requests, {
+      sessionId,
+      searchQuery,
+      statusFilter,
+      levelFilter,
+      sourceStatusFilter,
+      treatmentFilter,
+      sortKey,
+    });
+  }, [sessionId, searchQuery, statusFilter, levelFilter, sourceStatusFilter, treatmentFilter, sortKey]);
+
+  // Reset filters cleanly on explicit session switch.
+  useSessionSwitchReset(sessionId, () => {
+    setSearchQuery('');
+    setStatusFilter('ALL');
+    setLevelFilter('ALL');
+    setSourceStatusFilter('ALL');
+    setTreatmentFilter('ALL');
+    setSortKey('newest');
+    clearSessionFilters(FILTER_STORAGE_KEYS.requests);
+  });
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    statusFilter !== 'ALL' ||
+    levelFilter !== 'ALL' ||
+    sourceStatusFilter !== 'ALL' ||
+    treatmentFilter !== 'ALL';
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('ALL');
+    setLevelFilter('ALL');
+    setSourceStatusFilter('ALL');
+    setTreatmentFilter('ALL');
+    setSortKey('newest');
+    clearSessionFilters(FILTER_STORAGE_KEYS.requests);
+  };
 
 
   // Centered popup behavior: Escape closes, background page stays fixed
@@ -912,13 +1012,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   const renderGroupCell = (req: MakeUpRequest) => {
     const match = resolveRequestGroup(req);
+    const displayGroup = req.regularGroupId ? formatGroupWithLevel(req.regularGroupId, req.level) : '';
+    const resolvedCand = match.candidates[0] ? formatGroupWithLevel(match.candidates[0], req.level) : '';
     return (
       <div className="min-w-0">
-        <div className="text-xs text-neutral-100 truncate" title={req.regularGroupId || t.requests.groupMissing}>
-          {req.regularGroupId || <span className="text-neutral-500">{t.requests.groupMissing}</span>}
+        <div className="text-xs text-neutral-100 truncate" title={displayGroup || t.requests.groupMissing}>
+          {displayGroup || <span className="text-neutral-500">{t.requests.groupMissing}</span>}
         </div>
         {match.state === 'exact' || match.state === 'normalized' ? (
-          <div className="text-[10px] font-bold text-emerald-300 mt-0.5 truncate" title={match.candidates[0]}>
+          <div className="text-[10px] font-bold text-emerald-300 mt-0.5 truncate" title={resolvedCand}>
             ✓ {t.requests.groupMatchOk}
           </div>
         ) : match.state === 'ambiguous' || match.state === 'unmatched' ? (
@@ -1105,8 +1207,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
         </div>
 
-        {/* Bulk create entry */}
-        <div className="sm:flex sm:items-center">
+        {/* Bulk create entry + filter reset */}
+        <div className="flex flex-wrap items-center gap-2">
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 text-neutral-300 hover:text-white hover:bg-white/5 text-xs font-bold transition cursor-pointer min-h-[40px]"
+            >
+              <span>{t.slots.resetFilters}</span>
+            </button>
+          )}
           {onNavigateToImports && (
             <button
               onClick={onNavigateToImports}
@@ -1440,7 +1551,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   </p>
                   <p className="text-xs text-neutral-300 leading-snug">
                     <span className="text-neutral-500">{t.requests.colGroup} : </span>
-                    {req.regularGroupId || t.requests.groupMissing}
+                    {req.regularGroupId ? formatGroupWithLevel(req.regularGroupId, req.level) : t.requests.groupMissing}
                     {(match.state === 'ambiguous' || match.state === 'unmatched') && (
                       <span className="text-amber-300 font-bold"> · ⚠ {t.requests.groupMatchReview}</span>
                     )}
@@ -1558,7 +1669,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   ) : (
                     <>
                       <span className="font-semibold text-neutral-100">
-                        {selectedRequest.submittedGroup || selectedRequest.regularGroupId || t.requests.groupMissing}
+                        {formatGroupWithLevel(selectedRequest.submittedGroup || selectedRequest.regularGroupId, selectedRequest.level) || t.requests.groupMissing}
                       </span>
                       {(selectedRequest.submittedGroup || selectedRequest.regularGroupId) && (
                         <button
@@ -1577,7 +1688,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       )}
                       {selectedRequest.groupCorrection && (
                         <span className="text-[10px] text-emerald-300 ml-1" title={t.requests.groupResolvedPlanning}>
-                          ✓ {selectedRequest.groupCorrection.resolvedGroup}
+                          ✓ {formatGroupWithLevel(selectedRequest.groupCorrection.resolvedGroup, selectedRequest.level)}
                         </span>
                       )}
                     </>
@@ -1593,11 +1704,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               {(() => {
                 const m = resolveRequestGroup(selectedRequest);
                 if (m.state === 'exact' || m.state === 'normalized') {
+                  const formattedCand = formatGroupWithLevel(m.candidates[0], selectedRequest.level);
                   return (
                     <div className="flex justify-between gap-3">
                       <span className="text-neutral-400">{t.requests.groupMatchLabel}</span>
-                      <span className="font-bold text-emerald-300 text-right" title={m.candidates[0]}>
-                        ✓ {m.candidates[0]}
+                      <span className="font-bold text-emerald-300 text-right" title={formattedCand}>
+                        ✓ {formattedCand}
                       </span>
                     </div>
                   );
@@ -1608,7 +1720,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       <span className="text-neutral-400">{t.requests.groupMatchLabel}</span>
                       <span className="font-bold text-amber-300 text-right">
                         ⚠ {t.requests.groupMatchReview}
-                        {m.state === 'ambiguous' ? ` (${m.candidates.slice(0, 2).join(', ')})` : ''}
+                        {m.state === 'ambiguous' ? ` (${m.candidates.slice(0, 2).map((c) => formatGroupWithLevel(c, selectedRequest.level)).join(', ')})` : ''}
                       </span>
                     </div>
                   );
@@ -1619,7 +1731,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 <div className="rounded-lg bg-white/5 border border-white/10 p-2.5 space-y-1">
                   <p className="text-[11px] font-bold text-neutral-100">
                     {t.requests.matchSuggestion}{' '}
-                    <span className="text-emerald-300">{selectedRequest.groupMatchSuggestion.candidate}</span>
+                    <span className="text-emerald-300">{formatGroupWithLevel(selectedRequest.groupMatchSuggestion.candidate, selectedRequest.level)}</span>
                     <span className="text-neutral-400 font-medium">
                       {' '}({Math.round(selectedRequest.groupMatchSuggestion.confidence * 100)} %)
                     </span>

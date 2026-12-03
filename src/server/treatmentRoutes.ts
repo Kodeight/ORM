@@ -27,7 +27,7 @@ import {
   evaluateCandidateSlots,
 } from '../services/schedulingEngine.ts';
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
+import { distinctGroups, formatGroupWithLevel, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
@@ -234,7 +234,7 @@ export function resolveMissedLesson(
  * occurrences that cannot be ordered stay AMBIGUOUS_LESSON — never fabricated.
  */
 function resolveLessonOccurrenceByName(
-  req: Pick<MakeUpRequest, 'missedLessonTitle' | 'missedLessonNumber' | 'level'>,
+  req: Pick<MakeUpRequest, 'missedLessonTitle' | 'level'> & { missedLessonNumber?: number },
   timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
   resolvedGroups: string[]
 ): ResolvedMissedLesson | null {
@@ -331,6 +331,12 @@ export function parseStudentPreferredAfter(
   return dates.length > 0 ? dates[0] : null;
 }
 
+export function isSameCalendarDay(dateA?: string | null, dateB?: string | null): boolean {
+  const a = (dateA || '').slice(0, 10);
+  const b = (dateB || '').slice(0, 10);
+  return Boolean(a && b && /^\d{4}-\d{2}-\d{2}$/.test(a) && a === b);
+}
+
 export interface RankedCandidate {
   slotId: string;
   date: string;
@@ -342,6 +348,7 @@ export interface RankedCandidate {
   level: string;
   score: number;
   eligible: boolean;
+  isSameDay?: boolean;
   matchesPreference: boolean;
   /** Eligible slot on/after the student's "after date" lower bound. */
   satisfiesAfter: boolean;
@@ -351,11 +358,11 @@ export interface RankedCandidate {
 
 /**
  * Ranks engine recommendations with the mandated decision priority:
- * 1. eligible candidates matching an explicit student date preference first
- *    (by engine score), 2. then eligible candidates satisfying the
- *    "after date" lower bound, 3. then remaining eligible by engine score
- *    (engine already encodes proximity), 4. ineligible last (for honest
- *    "no session available" reporting). Pure — no network, no Gemini.
+ * 1. different-day eligible candidates always precede same-day candidates,
+ * 2. eligible candidates matching an explicit student date preference first
+ *    (by engine score), 3. then eligible candidates satisfying the
+ *    "after date" lower bound, 4. then remaining eligible by engine score,
+ * 5. same-day eligible candidates last among eligible, 6. ineligible last.
  */
 export function rankCandidatesWithPreference(
   recs: Array<{
@@ -366,26 +373,32 @@ export function rankCandidatesWithPreference(
     rejectionReasons: string[];
   }>,
   preferredDate: string | null,
-  preferredAfter: string | null = null
+  preferredAfter: string | null = null,
+  missedDate: string | null = null
 ): RankedCandidate[] {
-  const mapped: RankedCandidate[] = recs.map((r) => ({
-    slotId: r.slot.id,
-    date: r.slot.date,
-    dayOfWeek: r.slot.dayOfWeek,
-    startTime: r.slot.startTime,
-    endTime: r.slot.endTime,
-    teacherName: r.slot.teacherName,
-    groupLabel: r.slot.lessonTitle,
-    level: r.slot.level,
-    score: r.score,
-    eligible: r.isEligible,
-    matchesPreference: Boolean(preferredDate && r.isEligible && r.slot.date === preferredDate),
-    satisfiesAfter: Boolean(r.isEligible && preferredAfter && r.slot.date >= preferredAfter),
-    explanation: r.explanation,
-    rejectionReasons: r.rejectionReasons,
-  }));
+  const mapped: RankedCandidate[] = recs.map((r) => {
+    const isSameDay = Boolean(r.isEligible && isSameCalendarDay(r.slot.date, missedDate));
+    return {
+      slotId: r.slot.id,
+      date: r.slot.date,
+      dayOfWeek: r.slot.dayOfWeek,
+      startTime: r.slot.startTime,
+      endTime: r.slot.endTime,
+      teacherName: r.slot.teacherName,
+      groupLabel: r.slot.lessonTitle,
+      level: r.slot.level,
+      score: r.score,
+      eligible: r.isEligible,
+      isSameDay,
+      matchesPreference: Boolean(!isSameDay && preferredDate && r.isEligible && r.slot.date === preferredDate),
+      satisfiesAfter: Boolean(r.isEligible && preferredAfter && r.slot.date >= preferredAfter),
+      explanation: r.explanation,
+      rejectionReasons: r.rejectionReasons,
+    };
+  });
   return mapped.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    if (a.eligible && Boolean(a.isSameDay) !== Boolean(b.isSameDay)) return a.isSameDay ? 1 : -1;
     if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
     if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
     if (b.score !== a.score) return b.score - a.score;
@@ -502,15 +515,16 @@ export interface ProximityItem {
   date: string;
   teacherName: string;
   eligible: boolean;
+  isSameDay?: boolean;
   matchesPreference: boolean;
   satisfiesAfter: boolean;
 }
 
 /**
  * Final ordering shared by both pools: correctness already enforced,
- * then explicit preference, after-bound, proximity to the missed date
- * (closest valid occurrence normally first), same-teacher tiebreak, date.
- * A preference never overrides constraints (those were filtered already).
+ * same-day slots (`date === missedDate`) ALWAYS ranked last among eligible
+ * candidates (never recommended first), then explicit preference, after-bound,
+ * proximity to the missed date, same-teacher tiebreak, date.
  * Pure, stable for ineligible items.
  */
 export function orderByProximityToMissed<T extends ProximityItem>(
@@ -522,11 +536,15 @@ export function orderByProximityToMissed<T extends ProximityItem>(
     if (!missedDate || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return Number.MAX_SAFE_INTEGER;
     return Math.abs(Date.parse(`${d}T12:00:00Z`) - Date.parse(`${missedDate}T12:00:00Z`));
   };
+  const sameDay = (item: T): boolean => Boolean(item.isSameDay || isSameCalendarDay(item.date, missedDate));
   const teacherHit = (t: string): number =>
     missedTeacher && t && t.toLowerCase() === missedTeacher.toLowerCase() ? 0 : 1;
   return [...items].sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
     if (!a.eligible) return 0;
+    const sa = sameDay(a);
+    const sb = sameDay(b);
+    if (sa !== sb) return sa ? 1 : -1;
     if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
     if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
     const dd = dist(a.date) - dist(b.date);
@@ -651,6 +669,7 @@ export interface PlanningCandidate {
   lessonNumber?: number;
   level: string;
   eligible: boolean;
+  isSameDay?: boolean;
   matchesPreference: boolean;
   satisfiesAfter: boolean;
   /** False when the lesson carries no capacity figures to verify. */
@@ -767,8 +786,10 @@ export function buildPlanningCandidates(
     }
 
     const eligible = rejectionReasons.length === 0;
-    // Same-day/different-time own-group alternatives are valid makeups;
-    // cross-group same-level lessons are the primary pool. Overlap with the
+    const isSameDay = Boolean(eligible && isSameCalendarDay(date, input.missedDate));
+    const displayGroup = formatGroupWithLevel(l.groupName, l.level) || l.groupName;
+    // Same-day alternatives remain eligible as last resort but sort strictly
+    // after different-day eligible options (never first). Overlap with the
     // student's own group at the same time is checked at confirm time
     // against the resolved group (see scopeTimetableForConflict).
     out.push({
@@ -780,16 +801,18 @@ export function buildPlanningCandidates(
       groupName: l.groupName,
       teacherName: l.teacherName,
       lessonTitle: l.lessonTitle || '',
-      lessonNumber: typeof (l as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as { lessonNumber: number }).lessonNumber : undefined,
+      lessonNumber: typeof (l as unknown as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as unknown as { lessonNumber: number }).lessonNumber : undefined,
       level: l.level,
       eligible,
-      matchesPreference: Boolean(eligible && input.preferredDate && date === input.preferredDate),
+      isSameDay,
+      matchesPreference: Boolean(!isSameDay && eligible && input.preferredDate && date === input.preferredDate),
       satisfiesAfter: Boolean(eligible && input.preferredAfter && date >= input.preferredAfter),
       capacityVerified,
       conflictUnverified,
       explanation: eligible
         ? [
-            `Séance réelle du Planning (${l.groupName})`,
+            `Séance réelle du Planning (${displayGroup})`,
+            isSameDay ? 'Même jour que la séance manquée (dernier recours)' : null,
             capacityVerified ? 'places vérifiées' : 'places à confirmer avec l’enseignant',
             ownLower.size === 0 ? 'conflit de groupe non vérifiable (groupe non résolu)' : null,
             conflictUnverified ? 'chevauchement horaire non vérifiable — à confirmer' : null,
@@ -803,9 +826,10 @@ export function buildPlanningCandidates(
 
   const filtered = applyLessonIdentityFilter(out, input.missedIdentity ?? null, input.missedLabel || 'leçon manquée', true);
   const ordered = orderByProximityToMissed(filtered, input.missedDate || null, input.missedTeacher || null);
-  // Preserve start-time order within identical dates (stable secondary).
+  // Preserve start-time order within identical dates while keeping !isSameDay strictly ahead of isSameDay.
   return ordered.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    if (a.eligible && Boolean(a.isSameDay) !== Boolean(b.isSameDay)) return a.isSameDay ? 1 : -1;
     if (a.date !== b.date) return 0;
     return a.startTime.localeCompare(b.startTime);
   });
@@ -962,9 +986,9 @@ function auditEntry(action: string, performedBy: string, details: string) {
 
 export type DirectStatusValue = 'UNTREATED' | 'PLANNED_TODAY' | 'PLANNED_OTHER' | 'REJECTED';
 
-export interface StatusTransition {
+export interface StatusTransition<S = MakeUpSlot> {
   updated?: MakeUpRequest;
-  nextSlots?: Array<{ id: string; bookedCount: number; maxCapacity: number } & Record<string, unknown>>;
+  nextSlots?: S[];
   duplicate?: boolean;
 }
 
@@ -974,14 +998,14 @@ export interface StatusTransition {
  * held seat is released (caller persists nextSlots). AI interpretation is
  * never touched. Idempotent.
  */
-export function computeStatusTransition(
+export function computeStatusTransition<S extends { id: string; date: string; bookedCount: number; maxCapacity: number }>(
   target: MakeUpRequest,
   status: DirectStatusValue,
   date: string | undefined,
-  slots: Array<{ id: string; date: string; bookedCount: number; maxCapacity: number }>,
+  slots: S[],
   today: string,
   performedBy: string
-): StatusTransition {
+): StatusTransition<S> {
   const currentCat =
     target.status === 'CANCELLED' || target.sourceStatus === 'rejected'
       ? 'REJECTED'
@@ -1002,9 +1026,9 @@ export function computeStatusTransition(
     (status !== 'PLANNED_OTHER' || target.scheduledDate === date);
   if (sameState) return { duplicate: true };
 
-  const release = (heldId?: string) =>
-    (slots as Array<{ id: string; bookedCount: number; maxCapacity: number } & Record<string, unknown>>).map((s) =>
-      heldId && s.id === heldId ? { ...s, bookedCount: Math.max(0, (s.bookedCount as number) - 1) } : s
+  const release = (heldId?: string): S[] =>
+    slots.map((s) =>
+      heldId && s.id === heldId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s
     );
   let updated: MakeUpRequest;
   if (status === 'UNTREATED') {
@@ -1158,6 +1182,8 @@ export function computeRecommendationForRequest(
       slot: r.slot,
       score: r.score,
       isEligible: r.isEligible,
+      lessonTitle: r.slot.lessonTitle,
+      eligible: r.isEligible,
       explanation: r.explanation,
       rejectionReasons: r.rejectionReasons,
     })),
@@ -1165,7 +1191,12 @@ export function computeRecommendationForRequest(
     missedLabel,
     false
   );
-  const ranked = rankCandidatesWithPreference(lessonFiltered, preferredDate, preferredAfter);
+  const ranked = rankCandidatesWithPreference(
+    lessonFiltered.map((r) => ({ ...r, isEligible: r.eligible })),
+    preferredDate,
+    preferredAfter,
+    missedAnchor
+  );
   const allCandidates = orderByProximityToMissed(ranked, missedAnchor, missedTeacher || null);
 
   // Planning-derived makeup pool: real same-level lessons from the
@@ -1173,6 +1204,7 @@ export function computeRecommendationForRequest(
   // nothing — and alongside them otherwise.
   const todayIso = getTodayInAlgiers(opts?.referenceDate);
   const planningAvailable = scopedTimetable.length > 0;
+  const effectiveMissedDateForSort = (missedLesson.found && missedLesson.date) || missedAnchor || undefined;
   const allPlanningCandidates = buildPlanningCandidates(scopedTimetable, {
     sessionId: session.id,
     level: target.level,
@@ -1183,7 +1215,7 @@ export function computeRecommendationForRequest(
     preferredDate,
     preferredAfter,
     missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
-    missedDate: missedLesson.found ? missedLesson.date : undefined,
+    missedDate: effectiveMissedDateForSort,
     missedTeacher: missedTeacher || undefined,
     missedIdentity,
     missedLabel,

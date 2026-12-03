@@ -14,6 +14,8 @@ import { runHistoryUtilsTests } from './src/services/historyUtils.test.ts';
 import { runPlanningManageTests } from './src/services/planningManage.test.ts';
 import { runAgentSystemTests } from './src/server/agentSystem.test.ts';
 import { runApiClientTests } from './src/services/apiClient.test.ts';
+import { runMobileLayoutTests } from './src/services/mobileLayout.test.ts';
+import { runThemeAuditTests } from './src/services/themeAudit.test.ts';
 
 async function main() {
   console.log('--- Running Complete ORM Test Suite ---');
@@ -104,6 +106,16 @@ async function main() {
   console.log(`apiClient: ${apiRes.passed} passed, ${apiRes.failed} failed`);
   totalPassed += apiRes.passed;
   totalFailed += apiRes.failed;
+
+  const mobileRes = runMobileLayoutTests();
+  console.log(`mobileLayout: ${mobileRes.passed} passed, ${mobileRes.failed} failed`);
+  totalPassed += mobileRes.passed;
+  totalFailed += mobileRes.failed;
+
+  const themeRes = runThemeAuditTests();
+  console.log(`themeAudit: ${themeRes.passed} passed, ${themeRes.failed} failed`);
+  totalPassed += themeRes.passed;
+  totalFailed += themeRes.failed;
 
   console.log(`\n========================================`);
   console.log(`TOTAL SUITE RESULTS: ${totalPassed} passed, ${totalFailed} failed`);

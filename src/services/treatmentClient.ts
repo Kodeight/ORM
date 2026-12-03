@@ -122,6 +122,7 @@ export interface PlanningCandidateDTO {
   lessonTitle: string;
   level: string;
   eligible: boolean;
+  isSameDay?: boolean;
   matchesPreference: boolean;
   satisfiesAfter: boolean;
   capacityVerified: boolean;

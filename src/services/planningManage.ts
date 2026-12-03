@@ -192,6 +192,24 @@ export function distinctGroups(slots: TimetableSlot[]): string[] {
   });
 }
 
+/**
+ * Formats a group label with its level prefix (e.g. group="G", level="B2" -> "B2G";
+ * group="A", level="A1.1" -> "A1A") while preserving already-prefixed group codes
+ * such as "B2G", "A1A", "B1D-DEC26", or "A2-B" without double-prefixing.
+ */
+export function formatGroupWithLevel(groupName?: string | null, level?: string | null): string {
+  const raw = (groupName || '').trim();
+  if (!raw) return '';
+  const cleaned = raw.replace(/^groupe\s+/i, '').trim();
+  if (!cleaned) return '';
+  if (/^[ABC][12](?:\.\d+)?(?:\b|[\s\-_/A-Z0-9])/i.test(cleaned)) {
+    return cleaned.replace(/^([abc][12])/i, (m) => m.toUpperCase());
+  }
+  const lvlMatch = /([ABC][12])/i.exec((level || '').trim());
+  if (!lvlMatch) return cleaned;
+  return `${lvlMatch[1].toUpperCase()}${cleaned}`;
+}
+
 // ---------------------------------------------------------------------------
 // Patch validation
 // ---------------------------------------------------------------------------

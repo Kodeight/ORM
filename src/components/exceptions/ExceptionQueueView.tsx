@@ -13,6 +13,13 @@ import {
   Student,
 } from '../../types';
 import { isManualQueueCase } from '../../services/planningManage';
+import {
+  clearSessionFilters,
+  FILTER_STORAGE_KEYS,
+  readSessionFilters,
+  useSessionSwitchReset,
+  writeSessionFilters,
+} from '../../services/sessionFilterStorage';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { ModalShell } from '../layout/ModalShell';
@@ -37,8 +44,21 @@ export const ExceptionQueueView: React.FC<ExceptionQueueViewProps> = ({
   onNavigateToRequest,
 }) => {
   const { t } = useLanguage();
-  const [filterType, setFilterType] = useState<string>('ALL');
+  const sessionId = activeSession?.id;
+  const [filterType, setFilterType] = useState<string>(() => {
+    const saved = readSessionFilters<{ filterType?: string }>(FILTER_STORAGE_KEYS.exceptions, sessionId);
+    return typeof saved?.filterType === 'string' ? saved.filterType : 'ALL';
+  });
   const [selectedException, setSelectedException] = useState<ExceptionItem | null>(null);
+
+  useEffect(() => {
+    writeSessionFilters(FILTER_STORAGE_KEYS.exceptions, { sessionId, filterType });
+  }, [sessionId, filterType]);
+
+  useSessionSwitchReset(sessionId, () => {
+    setFilterType('ALL');
+    clearSessionFilters(FILTER_STORAGE_KEYS.exceptions);
+  });
 
   useModalScrollLock(!!selectedException);
   useEffect(() => {

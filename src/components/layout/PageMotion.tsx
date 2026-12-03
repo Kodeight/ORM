@@ -26,11 +26,11 @@ export const PageContainer: React.FC<{ children: React.ReactNode; className?: st
   const reduce = useReducedMotion();
   return (
     <motion.div
-      initial="hidden"
+      initial={reduce ? false : 'hidden'}
       animate="visible"
       variants={{
-        hidden: {},
-        visible: { transition: { staggerChildren: reduce ? 0 : 0.06 } },
+        hidden: { opacity: 1 },
+        visible: { opacity: 1, transition: { staggerChildren: reduce ? 0 : 0.04 } },
       }}
       className={className}
     >
@@ -48,11 +48,11 @@ export const PageSection: React.FC<{
   return (
     <motion.div
       variants={{
-        hidden: { opacity: 0, y: reduce ? 0 : ENTRANCE_OFFSET },
+        hidden: { opacity: 0.92, y: reduce ? 0 : Math.min(8, ENTRANCE_OFFSET) },
         visible: {
           opacity: 1,
           y: 0,
-          transition: { duration: reduce ? 0 : 0.34, ease: EASE },
+          transition: { duration: reduce ? 0 : 0.24, ease: EASE },
         },
       }}
       className={className}

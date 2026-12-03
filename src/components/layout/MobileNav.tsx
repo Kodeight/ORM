@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React from 'react';
 import { createPortal } from 'react-dom';
 import {
   CalendarCheck2,
@@ -24,8 +24,8 @@ const PRIMARY_ROUTE_IDS = new Set<NavSection>(['dashboard', 'requests', 'timetab
 /**
  * Mobile-only floating rounded capsule bottom navigation (5 icon-only items):
  * 1. Dashboard  2. Demandes  3. Centered AI Chatbot (chatbot.png)  4. Plannings  5. Plus (MorePage)
- * Preserves exact positioning, spacing, safe-area/PWA behavior, routes, and order
- * with centered red icons and an integrated curved red active-item arch.
+ * Clean subtle neutral border, active icon in red (text-red-500), inactive icons in white
+ * (or dark slate in light mode via CSS). Desktop navigation remains untouched.
  */
 export const MobileNav: React.FC<MobileNavProps> = ({
   currentSection,
@@ -36,8 +36,6 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   onToggleAgent,
 }) => {
   const { t } = useLanguage();
-  const svgUid = useId().replace(/:/g, '');
-  const strokeGradId = `orm-nav-contour-stroke-${svgUid}`;
 
   const leftTabs: { id: NavSection; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
@@ -54,27 +52,6 @@ export const MobileNav: React.FC<MobileNavProps> = ({
   const TimetableIcon = timetableTab.icon;
   const timetableActive = currentSection === 'timetable' && !isAgentOpen;
 
-  // Map active state to one of the 5 grid columns (0..4) for the sliding contour
-  const activeIndex = isAgentOpen
-    ? 2
-    : currentSection === 'dashboard'
-      ? 0
-      : currentSection === 'requests'
-        ? 1
-        : currentSection === 'timetable'
-          ? 3
-          : 4;
-
-  // 11-slot wide contour track (220% of grid width, 70 SVG units per slot, 56 height ≈ 1:1 px),
-  // arch centered at x=385 (slot 5.5). Shifting by (-5 + activeIndex) / 11 * 100% aligns x=385 with activeIndex.
-  const trackShiftPct = ((-5 + activeIndex) / 11) * 100;
-
-  // Refined G2-continuous Bezier contour centered at x=385 with wider, gentler lower S-curve flares
-  // (collinear inflection tangents through (356,28.5) and (414,28.5), vector (7,-11))
-  // emerging seamlessly from y=52.5 into the upper rounded crown (y=4.5) and back into the baseline.
-  const contourPath =
-    'M -70 52.5 L 331 52.5 C 345 52.5, 349 39.5, 356 28.5 C 363 17.5, 367 4.5, 385 4.5 C 403 4.5, 407 17.5, 414 28.5 C 421 39.5, 425 52.5, 439 52.5 L 840 52.5';
-
   const navContent = (
     <>
       {/* Subtle non-interactive gradient behind the bottom navbar */}
@@ -83,51 +60,11 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         className="lg:hidden pointer-events-none fixed inset-x-0 bottom-0 h-20 z-30 odak-mobile-nav-gradient"
       />
 
-      {/* Floating Rounded Capsule Mobile Navbar with centered red icons & flowing red contour */}
+      {/* Floating Rounded Capsule Mobile Navbar with neutral hairline border */}
       <nav
         aria-label="Mobile Navigation"
         className="lg:hidden fixed bottom-2.5 inset-x-3 z-40 rounded-full bg-[#0B0B0D] border border-white/[0.08] shadow-2xl px-1.5 odak-mobile-capsule"
       >
-        {/* Clipped continuous red contour layer aligned to the 5-column grid */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-full overflow-hidden odak-mobile-curve-mask z-0"
-        >
-          <div className="relative mx-1.5 h-full">
-            <div
-              className="absolute inset-y-0 left-0 w-[220%] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform"
-              style={{ transform: `translate3d(${trackShiftPct}%, 0, 0)` }}
-            >
-              <svg
-                viewBox="0 0 770 56"
-                preserveAspectRatio="none"
-                className="w-full h-full overflow-visible"
-              >
-                <defs>
-                  <linearGradient id={strokeGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.28))" />
-                    <stop offset="22%" stopColor="var(--orm-nav-line-mid, rgba(220, 38, 38, 0.56))" />
-                    <stop offset="42%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.85))" />
-                    <stop offset="50%" stopColor="var(--orm-nav-line-peak, rgba(248, 113, 113, 0.96))" />
-                    <stop offset="58%" stopColor="var(--orm-nav-line-crown, rgba(239, 68, 68, 0.85))" />
-                    <stop offset="78%" stopColor="var(--orm-nav-line-mid, rgba(220, 38, 38, 0.56))" />
-                    <stop offset="100%" stopColor="var(--orm-nav-line-edge, rgba(220, 38, 38, 0.28))" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d={contourPath}
-                  fill="none"
-                  stroke={`url(#${strokeGradId})`}
-                  strokeWidth="1.35"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
-            </div>
-          </div>
-        </div>
-
         <div className="relative z-10 grid grid-cols-5 h-14 items-center">
           {/* 1. Dashboard & 2. Demandes */}
           {leftTabs.map((tab) => {
@@ -150,8 +87,8 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                   <Icon
                     className={`w-5 h-5 transition-all duration-200 ease-out motion-reduce:transition-none ${
                       isActive
-                        ? 'text-red-500 scale-110 drop-shadow-[0_0_8px_rgba(220,38,38,0.55)]'
-                        : 'text-red-500/75 group-hover:text-red-500 scale-100'
+                        ? 'text-red-500 scale-110'
+                        : 'text-white odak-mobile-nav-icon-idle group-hover:text-red-500 scale-100'
                     }`}
                   />
                   {tab.badge && tab.badge > 0 ? (
@@ -199,13 +136,13 @@ export const MobileNav: React.FC<MobileNavProps> = ({
             <TimetableIcon
               className={`w-5 h-5 transition-all duration-200 ease-out motion-reduce:transition-none ${
                 timetableActive
-                  ? 'text-red-500 scale-110 drop-shadow-[0_0_8px_rgba(220,38,38,0.55)]'
-                  : 'text-red-500/75 group-hover:text-red-500 scale-100'
+                  ? 'text-red-500 scale-110'
+                  : 'text-white odak-mobile-nav-icon-idle group-hover:text-red-500 scale-100'
               }`}
             />
           </a>
 
-          {/* 5. Plus (Restored MorePage navigation) */}
+          {/* 5. Plus (MorePage navigation) */}
           <a
             href={pathForSection('more')}
             onClick={(e) => {
@@ -221,8 +158,8 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               <LayoutGrid
                 className={`w-5 h-5 transition-all duration-200 ease-out motion-reduce:transition-none ${
                   moreActive
-                    ? 'text-red-500 scale-110 drop-shadow-[0_0_8px_rgba(220,38,38,0.55)]'
-                    : 'text-red-500/75 group-hover:text-red-500 scale-100'
+                    ? 'text-red-500 scale-110'
+                    : 'text-white odak-mobile-nav-icon-idle group-hover:text-red-500 scale-100'
                 }`}
               />
               {exceptionsCount > 0 && (

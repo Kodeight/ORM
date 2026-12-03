@@ -225,10 +225,20 @@ export function evaluateCandidateSlots(
     });
   }
 
-  // Sort candidates: eligible first, then by descending score, then earliest date
+  const missedIso = /^\d{4}-\d{2}-\d{2}$/.test(request.missedDate || '')
+    ? (request.missedDate || '').slice(0, 10)
+    : '';
+
+  // Sort candidates: eligible first, different-day slots ahead of same-day
+  // fallback slots, then by descending score, then earliest date.
   return recommendations.sort((a, b) => {
     if (a.isEligible && !b.isEligible) return -1;
     if (!a.isEligible && b.isEligible) return 1;
+    if (a.isEligible && b.isEligible && missedIso) {
+      const aSame = (a.slot.date || '').slice(0, 10) === missedIso;
+      const bSame = (b.slot.date || '').slice(0, 10) === missedIso;
+      if (aSame !== bSame) return aSame ? 1 : -1;
+    }
     if (b.score !== a.score) return b.score - a.score;
     return a.slot.date.localeCompare(b.slot.date);
   });

@@ -17,6 +17,7 @@ import {
   distinctTeachers,
   explainNeedsReview,
   filterPlanningLessons,
+  formatGroupWithLevel,
   isAwaitingTreatment,
   isChangedLesson,
   isFabricatedImportRecord,
@@ -41,6 +42,12 @@ import {
   stripSessionLabel,
   validateLessonPatch,
 } from './planningManage.ts';
+import {
+  clearSessionFilters,
+  FILTER_STORAGE_KEYS,
+  readSessionFilters,
+  writeSessionFilters,
+} from './sessionFilterStorage.ts';
 import type { TimetableSlot } from '../types/index.ts';
 import type { ExceptionItem, MakeUpRequest } from '../types/index.ts';
 
@@ -1218,6 +1225,59 @@ export function runPlanningManageTests(): PlanningManageSummary {
       decSession
     ).candidates[0] === 'A1B'
   );
+
+  // --- Shared {Level}{Group} display formatter ---
+  check(
+    'formatGroupWithLevel prefixes bare letters/numbers and avoids double-prefixing',
+    formatGroupWithLevel('G', 'B2') === 'B2G' &&
+      formatGroupWithLevel('A', 'A1.1') === 'A1A' &&
+      formatGroupWithLevel('Groupe C', 'A2') === 'A2C' &&
+      formatGroupWithLevel('B2G', 'B2') === 'B2G' &&
+      formatGroupWithLevel('B1D-DEC26', 'B1') === 'B1D-DEC26' &&
+      formatGroupWithLevel('', 'A1') === ''
+  );
+
+  // --- Session filter storage persistence across navigation ---
+  const prevWin = (globalThis as any).window;
+  const mem = new Map<string, string>();
+  (globalThis as any).window = {
+    sessionStorage: {
+      getItem: (k: string) => (mem.has(k) ? mem.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+      removeItem: (k: string) => {
+        mem.delete(k);
+      },
+    },
+  };
+  try {
+    writeSessionFilters(FILTER_STORAGE_KEYS.dashboard, {
+      sessionId: 'sess-a',
+      levelFilter: 'B1',
+      teacherFilter: 'Herr Sami',
+    });
+    const sameSess = readSessionFilters<{ levelFilter?: string; teacherFilter?: string }>(
+      FILTER_STORAGE_KEYS.dashboard,
+      'sess-a'
+    );
+    const otherSess = readSessionFilters<{ levelFilter?: string }>(
+      FILTER_STORAGE_KEYS.dashboard,
+      'sess-b'
+    );
+    clearSessionFilters(FILTER_STORAGE_KEYS.dashboard);
+    const afterClear = readSessionFilters(FILTER_STORAGE_KEYS.dashboard, 'sess-a');
+    check(
+      'sessionFilterStorage persists within the same session, rejects mismatched sessions, and clears cleanly',
+      sameSess?.levelFilter === 'B1' &&
+        sameSess?.teacherFilter === 'Herr Sami' &&
+        otherSess === null &&
+        afterClear === null
+    );
+  } finally {
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
 
   return { passed, failed, logs };
 }

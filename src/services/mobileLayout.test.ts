@@ -221,5 +221,53 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       css.includes('.odak-select.odak-select-compact-mobile')
   );
 
+  // 9. Mobile bottom navbar: no curved red outline; active=red, inactive=white (+ light-mode slate).
+  check(
+    'Mobile bottom navbar has no red curved SVG outline and keeps clean active/inactive icon colors',
+    !mobileNav.includes('contourPath') &&
+      !mobileNav.includes('odak-mobile-curve-mask') &&
+      !css.includes('odak-mobile-curve-mask') &&
+      mobileNav.includes('text-red-500 scale-110') &&
+      mobileNav.includes('text-white odak-mobile-nav-icon-idle') &&
+      css.includes('html[data-theme="light"] .odak-mobile-capsule .odak-mobile-nav-icon-idle') &&
+      css.includes('#334155')
+  );
+
+  // 10. TimetableView mobile date inputs stack cleanly without horizontal squishing + format {Level}{Group}.
+  const timetable = readRel('components/timetable/TimetableView.tsx');
+  check(
+    'TimetableView stacks mobile DATES inputs vertically with full-width 44px touch targets',
+    timetable.includes('grid-cols-1 gap-2 w-full min-w-0 sm:flex') &&
+      !timetable.includes('min-[360px]:grid-cols-2') &&
+      timetable.includes('id="planning-date-from"') &&
+      timetable.includes('id="planning-date-to"') &&
+      timetable.includes('h-11') &&
+      timetable.includes('formatGroupWithLevel(')
+  );
+
+  // 11. MakeUpSlotsView renders ALL sessionPlanning rows sorted chronologically with {Level}{Group}.
+  const makeUpSlots = readRel('components/timetable/MakeUpSlotsView.tsx');
+  check(
+    'MakeUpSlotsView displays all sessionPlanning lessons unfiltered by default without slice truncation',
+    makeUpSlots.includes('filteredPlanningLessons') &&
+      makeUpSlots.includes('sessionPlanning') &&
+      !makeUpSlots.includes('sessionPlanning.slice(') &&
+      !makeUpSlots.includes('filteredPlanningLessons.slice(') &&
+      makeUpSlots.includes('formatGroupWithLevel(') &&
+      makeUpSlots.includes('FILTER_STORAGE_KEYS.slots')
+  );
+
+  // 12. iOS/PWA gray screen resume fix: opaque surface backgrounds and safe resume listeners.
+  const mainTsx = readRel('main.tsx');
+  const indexHtmlContent = fs.existsSync(indexHtmlPath) ? fs.readFileSync(indexHtmlPath, 'utf-8') : '';
+  check(
+    'iOS/PWA surfaces stay opaque and resume handles visibilitychange/pageshow without abrupt SW reload',
+    indexHtmlContent.includes('background-color: #08080a') &&
+      app.includes('syncThemeSurfaces') &&
+      app.includes('visibilitychange') &&
+      app.includes('pageshow') &&
+      !mainTsx.includes("controllerchange', () => {\n            if (refreshing) return;\n            refreshing = true;\n            window.location.reload()")
+  );
+
   return { passed, failed, logs };
 }
