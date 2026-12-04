@@ -341,9 +341,7 @@ export async function listWorksheets(
 import {
   extractSpreadsheetId,
   isPlaceholderSpreadsheetId,
-  classifySourceRow,
 } from '../services/sheetsFormat.ts';
-import type { SourceCellFormat } from '../services/sheetsFormat.ts';
 export { extractSpreadsheetId, isPlaceholderSpreadsheetId };
 
 export function assertRealSpreadsheetId(id: unknown): string {
@@ -533,8 +531,8 @@ export function extractSourceInfo(
 }
 
 /**
- * Fetches rows and cell background formatting (colors) from Google Sheets to determine treatment status.
- * Business rule: colored rows indicate already-treated requests.
+ * Fetches rows from Google Sheets. Cell background colors inside the sheet
+ * are intentionally ignored: treatment statuses belong exclusively to ORM.
  */
 export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName: string): Promise<{
   sheetTitle: string | null;
@@ -623,18 +621,13 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName:
         continue;
       }
 
-      // Displayed formatting wins: effective (incl. conditional rules),
-      // then user-entered, including theme colors via backgroundColorStyle.
-      const { sourceStatus, fillKind, isTreated } = classifySourceRow(
-        cellDataList as SourceCellFormat[]
-      );
-
+      // Sheet cell colors are ignored: every imported row enters ORM untreated.
       parsedRows.push({
         rowNumber,
         values,
-        isTreated,
-        fillKind,
-        sourceStatus,
+        isTreated: false,
+        fillKind: 'none',
+        sourceStatus: 'untreated',
       });
     }
 

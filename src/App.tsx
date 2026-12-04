@@ -170,26 +170,47 @@ export default function App() {
     AppState.setTheme(theme);
   }, [theme, syncThemeSurfaces]);
 
-  // iOS Safari / standalone PWA resume guard: re-paint surfaces and nudge
-  // compositing on pageshow (bfcache) or visibilitychange -> visible so the
-  // viewport never gets stuck displaying the OS #4a5054 gray snapshot layer.
+  // iOS Safari / standalone PWA snapshot & resume guard:
+  // 1. On hide/pagehide: flush opaque theme surfaces before UIKit snapshots.
+  // 2. On visible/pageshow: force a real compositor tile repaint on #root
+  //    using a sub-perceptual opacity flush (never transform, which alters fixed
+  //    containing blocks) so WebKit never stays on a gray snapshot layer.
   useEffect(() => {
-    const handleResume = () => {
+    let rafId = 0;
+    const flushRepaint = () => {
       syncThemeSurfaces(theme);
-      // Force compositor flush on iOS WebKit when waking from App Switcher
-      void document.documentElement.offsetHeight;
+      const rootEl = document.getElementById('root');
+      if (rootEl) {
+        rootEl.style.opacity = '0.999';
+        void rootEl.offsetHeight;
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rootEl.style.opacity = '';
+          void rootEl.offsetHeight;
+        });
+      }
       setResumeTick((n) => n + 1);
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') handleResume();
+      if (document.visibilityState === 'hidden') {
+        syncThemeSurfaces(theme);
+      } else if (document.visibilityState === 'visible') {
+        flushRepaint();
+      }
+    };
+    const onPageHide = () => {
+      syncThemeSurfaces(theme);
     };
     const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted || document.visibilityState === 'visible') handleResume();
+      if (e.persisted || document.visibilityState === 'visible') flushRepaint();
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
     return () => {
+      cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
   }, [theme, syncThemeSurfaces]);
@@ -1110,7 +1131,7 @@ export default function App() {
   // 2. Initial Session Check Screen (logoless, centered, large spinner)
   if (isVerifyingSession) {
     return (
-      <div className="fixed inset-0 w-full bg-[#08080A] flex flex-col justify-center items-center p-6 text-white select-none">
+      <div className="min-h-lvh w-full bg-[#08080A] lg:fixed lg:inset-0 flex flex-col justify-center items-center p-6 text-white select-none">
         <div className="w-10 h-10 border-[3px] border-neutral-700 border-t-red-600 rounded-full animate-spin mb-4" role="status" />
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...
@@ -1125,10 +1146,11 @@ export default function App() {
   }
 
   // 4. Authenticated Administrator Workspace Flow
-  // Uses fixed inset-0 so standalone iOS PWA (viewport-fit=cover) spans the
-  // full physical screen edge-to-edge without 100dvh clipping exposing theme-color.
+  // Mobile/iOS PWA uses normal document flow (min-h-lvh) so WKWebView paints
+  // directly to the root scroll layer without fixed-layer tile eviction or
+  // bottom 34px clipping; desktop keeps lg:fixed lg:inset-0 inner scrolling.
   return (
-    <div className="fixed inset-0 flex bg-[#08080A] text-neutral-100 font-sans overflow-hidden">
+    <div className="min-h-lvh w-full flex flex-col lg:flex-row lg:fixed lg:inset-0 bg-[#08080A] text-neutral-100 font-sans lg:overflow-hidden">
       {/* Desktop Dark Sidebar */}
       <Sidebar
         currentSection={currentSection}
@@ -1143,7 +1165,7 @@ export default function App() {
       />
 
       {/* Main Content Viewport */}
-      <div className="flex-1 flex flex-col h-full min-h-0 min-w-0 overflow-hidden">
+      <div className="flex-1 flex flex-col lg:h-full lg:min-h-0 min-w-0 lg:overflow-hidden">
         {/* Top Header */}
         <Header
           currentSection={currentSection}
@@ -1162,21 +1184,21 @@ export default function App() {
         <OfflineIndicator />
 
         {/* Dynamic Main Workspace Content.
-            Shared bottom rule (mobile): clears the 56px capsule at bottom-4 (72px
-            total height) with minimal breathing room and zero duplicate safe-area
-            padding. Desktop keeps lg:pb-0 / lg:pb-8. */}
+            Shared bottom rule (mobile): clears the 56px capsule with minimal
+            breathing room. Desktop keeps lg:overflow-y-auto and lg:pb-0 / lg:pb-8. */}
         <main
           data-resume-tick={resumeTick}
-          className={`flex-1 min-h-0 overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[4.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[4.75rem] lg:pb-8'}`}
+          className={`flex-1 lg:min-h-0 lg:overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[4.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[4.75rem] lg:pb-8'}`}
         >
           <AnimatePresence initial={false}>
-            {/* Route-level opacity cross-fade reveal (avoids stagnation on iOS resume). */}
+            {/* Route-level opacity cross-fade reveal with opaque shell background. */}
             <motion.div
               key={currentSection}
               initial={reduceMotion ? false : { opacity: 0.72 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: reduceMotion ? 1 : 0, transition: { duration: reduceMotion ? 0 : 0.14 } }}
               transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.32, 0.72, 0, 1] }}
+              className="bg-[#08080A] min-h-full"
             >
             {currentSection === 'dashboard' && (
               <DashboardView

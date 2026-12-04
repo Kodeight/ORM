@@ -856,7 +856,7 @@ export function scopeTimetableForConflict<
 // Shared commit core (pure validation + mutation builders, testable)
 // ---------------------------------------------------------------------------
 
-export type ConfirmDecision = 'scheduled' | 'rejected';
+export type ConfirmDecision = 'scheduled' | 'rejected' | 'planned_today' | 'planned_other';
 
 export interface PlanningConfirmCheck {
   ok: boolean;
@@ -1065,7 +1065,11 @@ export function computeStatusTransition<S extends { id: string; date: string; bo
       confirmedLesson: keepAssignment ? target.confirmedLesson : undefined,
       availabilityStatus: 'BOOKING_APPROVED',
       auditLog: [
-        auditEntry('TREATMENT_STATUS', performedBy, `Status set to ${status === 'PLANNED_TODAY' ? 'scheduled today' : `scheduled ${targetDate}`} by administrator.`),
+        auditEntry(
+          'TREATMENT_STATUS',
+          performedBy,
+          `Status set to ${status === 'PLANNED_TODAY' ? 'scheduled today' : targetDate ? `scheduled ${targetDate}` : 'scheduled another day'} by administrator.`
+        ),
         ...target.auditLog,
       ],
     };
@@ -1754,29 +1758,59 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     try {
       for (const raw of items) {
         const requestId = typeof raw?.requestId === 'string' ? raw.requestId : '';
-        const decision: ConfirmDecision = raw?.decision === 'rejected' ? 'rejected' : 'scheduled';
-        const slotId = typeof raw?.slotId === 'string' ? raw.slotId : undefined;
-        const lessonId = typeof raw?.lessonId === 'string' ? raw.lessonId : undefined;
-        const scheduledDate = typeof raw?.scheduledDate === 'string' ? raw.scheduledDate : undefined;
-        if (!requestId) {
-          results.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
-          continue;
-        }
-        try {
-          const opId = `trb-${Date.now().toString(36)}-${results.length}`;
-          const data = await getAppDataAsync(opId);
-          const target = data.requests.find((r) => r.id === requestId);
-          if (!target) {
-            results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
+          const decision: ConfirmDecision =
+            raw?.decision === 'rejected'
+              ? 'rejected'
+              : raw?.decision === 'planned_today'
+                ? 'planned_today'
+                : raw?.decision === 'planned_other'
+                  ? 'planned_other'
+                  : 'scheduled';
+          const slotId = typeof raw?.slotId === 'string' ? raw.slotId : undefined;
+          const lessonId = typeof raw?.lessonId === 'string' ? raw.lessonId : undefined;
+          const scheduledDate = typeof raw?.scheduledDate === 'string' ? raw.scheduledDate : undefined;
+          if (!requestId) {
+            results.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
             continue;
           }
-          const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
-          if (decision === 'rejected') {
-            const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
-            if (!check.ok) {
-              results.push({ requestId, ok: false, error: check.error, message: check.message });
+          try {
+            const opId = `trb-${Date.now().toString(36)}-${results.length}`;
+            const data = await getAppDataAsync(opId);
+            const target = data.requests.find((r) => r.id === requestId);
+            if (!target) {
+              results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
               continue;
             }
+            const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
+            if (decision === 'planned_today' || decision === 'planned_other') {
+              const transition = computeStatusTransition(
+                target,
+                decision === 'planned_today' ? 'PLANNED_TODAY' : 'PLANNED_OTHER',
+                undefined,
+                data.slots,
+                getTodayInAlgiers(),
+                `${performedBy} (bulk)`
+              );
+              if (transition.duplicate || !transition.updated) {
+                results.push({ requestId, ok: true, duplicate: true });
+                continue;
+              }
+              await saveAppDataAsync(
+                {
+                  requests: data.requests.map((r) => (r.id === target.id ? transition.updated! : r)),
+                  slots: transition.nextSlots || data.slots,
+                },
+                opId
+              );
+              results.push({ requestId, ok: true });
+              continue;
+            }
+            if (decision === 'rejected') {
+              const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+              if (!check.ok) {
+                results.push({ requestId, ok: false, error: check.error, message: check.message });
+                continue;
+              }
             if (check.duplicate) {
               results.push({ requestId, ok: true, duplicate: true });
               continue;

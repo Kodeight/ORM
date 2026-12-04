@@ -14,6 +14,8 @@ import {
   resetAIRateLimits,
   suggestGroupMatch,
   summarizeWorkload,
+  treatRequestWithAI,
+  validateAITreatmentDecision,
   validateAnalysisPayload,
   validateGroupMatchSuggestion,
   validateSearchParams,
@@ -386,6 +388,86 @@ export async function runGeminiTests(): Promise<GeminiTestSummary> {
     mocked.candidate === 'A1-A' && mocked.confidence >= GROUP_MATCH_CONFIRM_THRESHOLD
   );
   check('Confirm threshold is sane', GROUP_MATCH_CONFIRM_THRESHOLD >= 0.8 && GROUP_MATCH_CONFIRM_THRESHOLD <= 1);
+
+  // --- AI direct request treatment: validated candidate keys only ---
+  const allowedKeys = new Set(['slot:slot-ok', 'lesson:tt-ok']);
+  const validDecision = validateAITreatmentDecision(
+    {
+      decision: 'SCHEDULE',
+      chosenCandidateKey: 'lesson:tt-ok',
+      reason: 'Séance compatible hors même jour sélectionnée.',
+      summary: 'Demande A1 traitée sur séance Planning.',
+      missingInformation: [],
+      ambiguities: [],
+      suggestedQuestions: [],
+      needsManualContact: false,
+    },
+    allowedKeys,
+    'fr'
+  );
+  check(
+    'validateAITreatmentDecision accepts verbatim eligible candidateKey',
+    validDecision.decision === 'SCHEDULE' && validDecision.chosenCandidateKey === 'lesson:tt-ok'
+  );
+  const hallucinatedDecision = validateAITreatmentDecision(
+    {
+      decision: 'SCHEDULE',
+      chosenCandidateKey: 'lesson:invented-id',
+      reason: 'Choix inventé.',
+      summary: 'Résumé.',
+      missingInformation: [],
+      ambiguities: [],
+      suggestedQuestions: [],
+      needsManualContact: false,
+    },
+    allowedKeys,
+    'fr'
+  );
+  check(
+    'validateAITreatmentDecision downgrades hallucinated candidateKey to NEEDS_REVIEW',
+    hallucinatedDecision.decision === 'NEEDS_REVIEW' && !hallucinatedDecision.chosenCandidateKey
+  );
+  const aiTreatRes = await treatRequestWithAI(
+    { ...SRC_INPUT, language: 'fr' },
+    [
+      {
+        candidateKey: 'lesson:tt-ok',
+        kind: 'lesson',
+        date: '2026-10-15',
+        dayName: 'Jeudi',
+        startTime: '18:00',
+        endTime: '20:00',
+        teacherName: 'Frau Amina',
+        groupLabel: 'A1B',
+        level: 'A1.1',
+        lessonTitle: 'Lektion 5',
+        isSameDay: false,
+        matchesPreference: true,
+        satisfiesAfter: true,
+        explanation: 'Même leçon.',
+      },
+    ],
+    {
+      generate: mockGenerate(
+        JSON.stringify({
+          decision: 'SCHEDULE',
+          chosenCandidateKey: 'lesson:tt-ok',
+          reason: 'Créneau du jeudi 18h validé selon la préférence.',
+          summary: 'Lektion 5 à rattraper.',
+          missingInformation: [],
+          ambiguities: [],
+          suggestedQuestions: [],
+          needsManualContact: false,
+        })
+      ),
+    }
+  );
+  check(
+    'treatRequestWithAI picks validated candidate and returns clean summary',
+    aiTreatRes.decision === 'SCHEDULE' &&
+      aiTreatRes.chosenCandidateKey === 'lesson:tt-ok' &&
+      aiTreatRes.reason.includes('jeudi')
+  );
 
   // --- Live provider test (only with configured key) ---
   if (savedKey && savedKey.trim()) {

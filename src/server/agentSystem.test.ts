@@ -1817,6 +1817,8 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     const {
       establishLiveVoiceSession,
       executeLiveVoiceReadTool,
+      buildLiveConnectCandidates,
+      buildLiveVoiceReadTools,
       LIVE_VOICE_FALLBACK_MODEL,
     } = await import('./liveVoiceService.ts');
 
@@ -1848,6 +1850,51 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       attemptCount === 2 &&
         established.session === mockSession &&
         established.model === LIVE_VOICE_FALLBACK_MODEL
+    );
+
+    // 1b. Read-only live tools omit empty Type.OBJECT parameters and candidates use gemini-3.8-live without thinkingConfig
+    const sanitizedLiveTools = buildLiveVoiceReadTools();
+    const listSessionsDecl = sanitizedLiveTools.find((d) => d.name === 'list_sessions');
+    const syncStatusDecl = sanitizedLiveTools.find((d) => d.name === 'get_sync_status');
+    const liveCandidates = buildLiveConnectCandidates('test instruction');
+    check(
+      'buildLiveVoiceReadTools omits empty Type.OBJECT parameters and buildLiveConnectCandidates avoids thinkingConfig',
+      listSessionsDecl?.parameters === undefined &&
+        syncStatusDecl?.parameters === undefined &&
+        liveCandidates.length >= 2 &&
+        liveCandidates[0].model === LIVE_VOICE_FALLBACK_MODEL &&
+        liveCandidates.every((c) => !('thinkingConfig' in c.config))
+    );
+
+    // 1c. Handshake onclose rejects promptly instead of waiting full timeoutMs
+    let fastFailAttempts = 0;
+    const startFastFail = Date.now();
+    let fastFailMessage = '';
+    try {
+      await establishLiveVoiceSession({
+        systemInstruction: 'test',
+        timeoutMs: 4000,
+        isClosed: () => false,
+        onMessage: () => {},
+        onRuntimeError: () => {},
+        onRuntimeClose: () => {},
+        connectSession: ({ callbacks }) => {
+          fastFailAttempts += 1;
+          setTimeout(() => {
+            callbacks.onclose({ code: 1011, reason: 'Thinker delegation failed' });
+          }, 15);
+          return new Promise(() => {});
+        },
+      });
+    } catch (err: any) {
+      fastFailMessage = String(err?.message || '');
+    }
+    const elapsedFastFailMs = Date.now() - startFastFail;
+    check(
+      'establishLiveVoiceSession rejects immediately on handshake onclose instead of waiting timeoutMs',
+      fastFailAttempts === liveCandidates.length &&
+        elapsedFastFailMs < 2000 &&
+        fastFailMessage.includes('Thinker delegation failed')
     );
 
     // 2. Auth/quota fatal error stops cascading immediately without wasting retries

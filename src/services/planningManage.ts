@@ -649,13 +649,16 @@ export function isManualQueueCase(e: { manual?: boolean }): boolean {
  * date → hidden) shows each detail once. Distinct lesson information is
  * always preserved — only the already-displayed date token is stripped.
  */
-export function displayLessonTitle(title: string, missedDate: string): string {
+export function displayLessonTitle(title: string, missedDate: string, missedDateRaw?: string): string {
   const t = (title || '').trim();
   const d = (missedDate || '').trim();
+  const raw = (missedDateRaw || '').trim();
   if (!t) return '';
+  if (d && t.toLowerCase() === d.toLowerCase()) return '';
+  if (raw && t.toLowerCase() === raw.toLowerCase()) return '';
   if (!d) return t;
-  if (t.toLowerCase() === d.toLowerCase()) return '';
   const variants = new Set<string>([d.toLowerCase()]);
+  if (raw) variants.add(raw.toLowerCase());
   const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (m) {
     variants.add(`${m[3]}/${m[2]}/${m[1]}`);
@@ -1257,24 +1260,13 @@ export function reconcileImport(
       ];
       refreshedCount += 1;
     }
-    const prevSource = existing.sourceStatus || 'untreated';
-    const nextSource = incoming.sourceStatus || 'untreated';
-    if (prevSource === nextSource && changedLabels.length === 0) {
+    if (changedLabels.length === 0) {
       unchangedCount += 1;
       continue;
     }
-    updatedById.set(existing.id, { ...merged, sourceStatus: incoming.sourceStatus });
-    // Only flag conflict if there was a real manual ORM decision already recorded
-    if (prevSource !== nextSource) {
-      conflictCount += 1;
-      if (hasManualDecision(existing)) {
-        flagConflict(
-          existing,
-          `La couleur source est passée de « ${prevSource} » à « ${nextSource} » alors que la demande porte déjà une décision ORM (${existing.status}). Décision et assignation préservées.`,
-          'Vérifier la couleur dans le tableur source, puis confirmer ou ajuster la décision ORM.'
-        );
-      }
-    }
+    // Google Sheet colors are ignored on re-import/sync: existing.sourceStatus
+    // and all ORM treatment decisions stay intact in `merged`.
+    updatedById.set(existing.id, merged);
   }
 
   return {

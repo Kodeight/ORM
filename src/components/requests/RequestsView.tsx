@@ -2022,10 +2022,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         <TreatmentWorkflowModal
           request={treatWorkflow}
           onClose={() => setTreatWorkflow(null)}
-          onTreated={(updated) => {
-            onUpdateRequest(updated);
+          onTreated={(updated, freshSlots, opts) => {
+            if (freshSlots && onApplyServerTreatment) {
+              onApplyServerTreatment(updated, freshSlots);
+            } else {
+              onUpdateRequest(updated);
+            }
             setSelectedRequest(updated);
-            setTreatWorkflow(null);
+            if (!opts?.keepOpen) {
+              setTreatWorkflow(null);
+            }
           }}
         />
       )}

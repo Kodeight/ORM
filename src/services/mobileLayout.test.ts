@@ -112,10 +112,13 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       app.includes('lg:pb-0')
   );
 
-  // 4. Full-bleed viewport shell (fixed inset-0 avoids iOS standalone 100dvh bottom clipping).
+  // 4. Full-bleed viewport shell (min-h-lvh document flow on mobile avoids iOS
+  // standalone fixed-layer gray snapshot / 34px bottom clipping; desktop keeps lg:fixed lg:inset-0).
   check(
-    'Shell uses fixed inset-0 full-bleed layout without 100dvh bottom clipping',
-    app.includes('fixed inset-0') && !app.includes("height: '100dvh'")
+    'Shell uses full-bleed min-h-lvh on mobile and lg:fixed lg:inset-0 on desktop without 100dvh clipping',
+    app.includes('min-h-lvh') &&
+      app.includes('lg:fixed lg:inset-0') &&
+      !app.includes("height: '100dvh'")
   );
 
   // 4b. PWA bottom gap regression: system-painted safe area + nav paint the
@@ -257,15 +260,21 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       makeUpSlots.includes('FILTER_STORAGE_KEYS.slots')
   );
 
-  // 12. iOS/PWA gray screen resume fix: opaque surface backgrounds and safe resume listeners.
+  // 12. iOS/PWA gray screen resume fix & tight standalone bottom spacing.
   const mainTsx = readRel('main.tsx');
   const indexHtmlContent = fs.existsSync(indexHtmlPath) ? fs.readFileSync(indexHtmlPath, 'utf-8') : '';
   check(
-    'iOS/PWA surfaces stay opaque and resume handles visibilitychange/pageshow without abrupt SW reload',
+    'iOS/PWA surfaces stay opaque (no standalone backdrop-filter gray snapshot), span 100lvh, and tighten bottom nav gap',
     indexHtmlContent.includes('background-color: #08080a') &&
+      indexHtmlContent.includes('min-height: 100lvh') &&
+      css.includes('min-height: 100lvh') &&
+      css.includes('bottom: max(0.125rem, calc(env(safe-area-inset-bottom) - 1.375rem))') &&
+      css.includes('.odak-header-surface') &&
       app.includes('syncThemeSurfaces') &&
       app.includes('visibilitychange') &&
+      app.includes('pagehide') &&
       app.includes('pageshow') &&
+      app.includes('requestAnimationFrame') &&
       !mainTsx.includes("controllerchange', () => {\n            if (refreshing) return;\n            refreshing = true;\n            window.location.reload()")
   );
 

@@ -175,7 +175,7 @@ export interface ConfirmResponse {
 
 export interface BulkItem {
   requestId: string;
-  decision?: 'scheduled' | 'rejected';
+  decision?: 'scheduled' | 'rejected' | 'planned_today' | 'planned_other';
   slotId?: string;
   lessonId?: string;
   scheduledDate?: string;

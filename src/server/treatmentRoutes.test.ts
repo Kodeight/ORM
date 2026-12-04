@@ -1050,5 +1050,41 @@ export function runTreatmentTests(): TreatmentTestSummary {
     engineRes[0].slot.id === 'eng-diff' && engineRes[1].slot.id === 'eng-same'
   );
 
+  // -- Bulk treat PLANNED_OTHER without date & PLANNED_TODAY --
+  const bulkOtherTransition = computeStatusTransition(
+    baseRequest({ id: 'REQ-BULK-OTHER', status: 'NEW', sourceStatus: 'untreated', confirmedSlotId: 'slot-1' }),
+    'PLANNED_OTHER',
+    undefined,
+    [{ id: 'slot-1', date: '2026-10-10', bookedCount: 1, maxCapacity: 5 }],
+    '2026-10-08',
+    'admin@odak.dz (bulk)'
+  );
+  check(
+    'computeStatusTransition supports PLANNED_OTHER without date and writes clean audit text',
+    bulkOtherTransition.duplicate !== true &&
+      bulkOtherTransition.updated?.status === 'APPROVED' &&
+      bulkOtherTransition.updated?.sourceStatus === 'planned_other_day' &&
+      bulkOtherTransition.updated?.scheduledDate === undefined &&
+      bulkOtherTransition.updated?.confirmedSlotId === undefined &&
+      bulkOtherTransition.nextSlots?.[0].bookedCount === 0 &&
+      bulkOtherTransition.updated?.auditLog[0].details.includes('scheduled another day') &&
+      !bulkOtherTransition.updated?.auditLog[0].details.includes('undefined')
+  );
+  const bulkTodayTransition = computeStatusTransition(
+    baseRequest({ id: 'REQ-BULK-TODAY', status: 'NEW', sourceStatus: 'untreated' }),
+    'PLANNED_TODAY',
+    undefined,
+    [],
+    '2026-10-08',
+    'admin@odak.dz (bulk)'
+  );
+  check(
+    'computeStatusTransition supports PLANNED_TODAY with Algiers today date',
+    bulkTodayTransition.duplicate !== true &&
+      bulkTodayTransition.updated?.status === 'APPROVED' &&
+      bulkTodayTransition.updated?.sourceStatus === 'planned_today' &&
+      bulkTodayTransition.updated?.scheduledDate === '2026-10-08'
+  );
+
   return { passed, failed, logs };
 }

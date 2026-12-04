@@ -205,7 +205,7 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
       unknownHeader.headersUnrecognized.some((h) => h === 'Section')
   );
 
-  // Treated source rows keep identity and EXISTING category (still imported).
+  // Source cell colors/treated flags are ignored — rows always enter ORM untreated.
   const treated = mapSheetRowsToPreview(
     [
       header,
@@ -213,9 +213,21 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
     ],
     'SEPT-26'
   );
+  const builtTreated = previewRowToRequest(treated.rows[0], {
+    sessionId: 'sess-sept-26',
+    sessionShortCode: 'SEPT-26',
+    performedBy: 'test@odak.tn',
+    tabLabel: 'Test',
+  });
   check(
-    'Treated rows keep identity and importable EXISTING status',
-    treated.rows[0]?.rowNumber === 42 && treated.rows[0]?.importCategory === 'EXISTING' && treated.rows[0]?.isValid === true
+    'Source sheet colors are ignored and rows enter ORM untreated',
+    treated.rows[0]?.rowNumber === 42 &&
+      treated.rows[0]?.isTreated === false &&
+      treated.rows[0]?.sourceStatus === 'untreated' &&
+      treated.rows[0]?.importCategory === 'NEW' &&
+      treated.rows[0]?.isValid === true &&
+      builtTreated.status === 'READY_FOR_REVIEW' &&
+      builtTreated.sourceStatus === 'untreated'
   );
 
   // Invalid rows are flagged, never dropped silently.

@@ -57,7 +57,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
       {/* Subtle non-interactive gradient behind the bottom navbar */}
       <div
         aria-hidden="true"
-        className="lg:hidden pointer-events-none fixed inset-x-0 bottom-0 h-20 z-30 odak-mobile-nav-gradient"
+        className="lg:hidden pointer-events-none fixed inset-x-0 bottom-0 h-16 z-30 odak-mobile-nav-gradient"
       />
 
       {/* Floating Rounded Capsule Mobile Navbar with neutral hairline border */}

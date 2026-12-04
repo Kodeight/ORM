@@ -452,7 +452,7 @@ export function runPlanningManageTests(): PlanningManageSummary {
     stillRejected.conflictCount === 0 &&
       stillRejected.nextRequests.find((r) => r.id === 'REQ-A')!.status === 'CANCELLED'
   );
-  // Source color change vs ORM decision: preserved + conflict flagged.
+  // Source color change vs ORM decision: sheet color is ignored — ORM decisions and sourceStatus stay intact with zero conflicts.
   const conflicted = reconcileImport(
     stored,
     [{ ...stored[1], sourceStatus: 'rejected' }],
@@ -460,39 +460,37 @@ export function runPlanningManageTests(): PlanningManageSummary {
   );
   const kept = conflicted.nextRequests.find((r) => r.id === 'REQ-B')!;
   check(
-    'Color conflict preserves ORM status, slot, and session',
-    conflicted.conflictCount === 1 &&
+    'Sheet color difference preserves ORM status, slot, session, and sourceStatus without conflict',
+    conflicted.conflictCount === 0 &&
+      conflicted.unchangedCount === 1 &&
       kept.status === 'APPROVED' &&
       kept.confirmedSlotId === 'slot-1' &&
       kept.schoolSessionId === 'sess-sept-2026' &&
-      kept.sourceStatus === 'rejected'
+      kept.sourceStatus === 'planned_today'
   );
   check(
-    'Color conflict opens one reviewable exception',
-    conflicted.nextExceptions.length === 1 &&
-      conflicted.nextExceptions[0].type === 'SOURCE_CONFLICT' &&
-      conflicted.nextExceptions[0].resolved === false &&
-      conflicted.nextExceptions[0].requestId === 'REQ-B'
+    'Sheet color difference opens zero exceptions',
+    conflicted.nextExceptions.length === 0
   );
-  // Repeat conflict does not duplicate the open exception.
+  // Repeat re-import with a different sheet color stays a clean no-op.
   const again = reconcileImport(
     conflicted.nextRequests,
     [{ ...stored[1], sourceStatus: 'rejected' }],
     conflicted.nextExceptions
   );
   check(
-    'Repeated conflict never duplicates the open exception',
-    again.conflictCount === 0 && again.nextExceptions.length === 1
+    'Repeated re-import with ignored sheet color creates no exceptions',
+    again.conflictCount === 0 && again.unchangedCount === 1 && again.nextExceptions.length === 0
   );
-  // Fresh rows still import alongside conflicts.
+  // Fresh rows still import cleanly when existing rows differ only by sheet color.
   const mixed = reconcileImport(
     stored,
     [{ ...stored[1], sourceStatus: 'rejected' }, req({ id: 'REQ-NEW', status: 'READY_FOR_REVIEW' })],
     []
   );
   check(
-    'Fresh rows import while conflicts flag separately',
-    mixed.freshCount === 1 && mixed.conflictCount === 1 && mixed.nextRequests.length === 4
+    'Fresh rows import cleanly while sheet color differences on existing rows are ignored',
+    mixed.freshCount === 1 && mixed.conflictCount === 0 && mixed.nextRequests.length === 4
   );
   // Row shift in the sheet (same stable ID, different identity): stored
   // values are never overwritten with another row's data — flagged instead.
@@ -859,10 +857,11 @@ export function runPlanningManageTests(): PlanningManageSummary {
     []
   );
   check(
-    'Color-only change moves the color without refresh audit spam',
-    colorOnly.conflictCount === 1 &&
+    'Color-only change is ignored cleanly without conflict or audit spam',
+    colorOnly.conflictCount === 0 &&
       colorOnly.refreshedCount === 0 &&
-      colorOnly.unchangedCount === 0 &&
+      colorOnly.unchangedCount === 1 &&
+      colorOnly.nextRequests.find((r) => r.id === 'REQ-OLD-3')!.sourceStatus === 'untreated' &&
       colorOnly.nextRequests.find((r) => r.id === 'REQ-OLD-3')!.auditLog.length === 0
   );
   const numbered = reconcileImport(

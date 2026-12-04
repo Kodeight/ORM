@@ -751,5 +751,28 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
       !popSlice.includes('scale(')
   );
 
+  // §10 — Treat with AI in workflow modal, no AI search in Planning, and bulk status options without date prompt
+  check(
+    'Planning removes AI search mode toggle and parseSearch call',
+    !ttSrc.includes('handleNlSearch') &&
+      !ttSrc.includes('parseSearch') &&
+      !ttSrc.includes('searchMode') &&
+      ttSrc.includes('searchQuery')
+  );
+  check(
+    'TreatmentWorkflowModal replaces Analyze with AI by Treat with AI calling treatRequest',
+    treatModalSrc.includes('AIClient.treatRequest(') &&
+      treatModalSrc.includes('t.treatment.treatWithAi') &&
+      !treatModalSrc.includes('analyzeExplicit')
+  );
+  check(
+    'BulkTreatmentModal includes planOtherDay and planSameDay under leaveUntreated and reject without date prompt',
+    bulkModalSrc.includes("value: '__planned_other'") &&
+      bulkModalSrc.includes("value: '__planned_today'") &&
+      bulkModalSrc.includes('t.bulk.planOtherDay') &&
+      bulkModalSrc.includes('t.bulk.planSameDay') &&
+      bulkModalSrc.indexOf("value: '__planned_other'") > bulkModalSrc.indexOf("value: '__reject'")
+  );
+
   return { passed, failed, logs };
 }

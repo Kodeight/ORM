@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'lucide-react';
-import { MakeUpRequest } from '../../types';
+import { MakeUpRequest, MakeUpSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle, formatGroupWithLevel } from '../../services/planningManage';
@@ -9,22 +9,22 @@ import { ModalShell } from '../layout/ModalShell';
 interface TreatmentWorkflowModalProps {
   request: MakeUpRequest;
   onClose: () => void;
-  onTreated: (updated: MakeUpRequest) => void;
+  onTreated: (updated: MakeUpRequest, freshSlots?: MakeUpSlot[], opts?: { keepOpen?: boolean }) => void;
 }
 
 /**
  * Real individual-treatment workflow (Phase 3):
  * 1. loads the original submission + group verbatim, 2. server resolves the
- * session + Planning candidates, 3. Gemini interprets the request
- * best-effort, 4. candidates are validated + ranked with student-preference
- * priority, 5. admin reviews and confirms, 6. decision persists idempotently.
+ * session + Planning candidates, 3. Gemini can read & treat the request
+ * directly against validated candidates, 4. candidates are validated + ranked
+ * with student-preference priority, 5. admin reviews and confirms, 6. decision persists idempotently.
  */
 export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   request,
   onClose,
   onTreated,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const [data, setData] = useState<RecommendResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +33,9 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [done, setDone] = useState<MakeUpRequest | null>(null);
   const [copied, setCopied] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
+  const [treatingAi, setTreatingAi] = useState(false);
+  const [aiTreatmentReason, setAiTreatmentReason] = useState<string | null>(null);
+  const [aiSelectedLabel, setAiSelectedLabel] = useState<string | null>(null);
   const [suggesting, setSuggesting] = useState(false);
   const [aiMsg, setAiMsg] = useState<string | null>(null);
 
@@ -103,22 +105,51 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     }
   };
 
-  // Explicit AI actions (never automatic): analysis + group suggestion.
-  const handleAnalyze = async () => {
-    if (analyzing) return;
-    setAnalyzing(true);
+  // Explicit AI actions (never automatic): AI reads & treats the request, plus group suggestion.
+  const handleTreatWithAI = async () => {
+    if (treatingAi || confirming || done) return;
+    setTreatingAi(true);
     setAiMsg(null);
+    setConfirmError(null);
     try {
       const { AIClient } = await import('../../services/aiClient');
-      const res = await AIClient.analyzeRequest(request.id, true);
-      if (res.request) {
-        onTreated(res.request);
-        setData((prev) => (prev ? { ...prev, request: res.request!, aiAnalysis: res.analysis, aiUnavailable: undefined } : prev));
+      const res = await AIClient.treatRequest(request.id, language);
+      if (res.treated && res.request) {
+        setAiTreatmentReason(res.reason);
+        setAiSelectedLabel(res.selectedCandidate?.label || null);
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                request: res.request!,
+                aiAnalysis: res.analysis || prev.aiAnalysis,
+                aiUnavailable: undefined,
+                alreadyTreated: true,
+              }
+            : prev
+        );
+        setDone(res.request);
+        onTreated(res.request, res.slots, { keepOpen: true });
+      } else {
+        if (res.request) {
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  request: res.request!,
+                  aiAnalysis: res.analysis || prev.aiAnalysis,
+                  aiUnavailable: undefined,
+                }
+              : prev
+          );
+          onTreated(res.request, res.slots, { keepOpen: true });
+        }
+        setAiMsg(res.reason || t.treatment.aiNeedsReviewBanner);
       }
     } catch (err: any) {
       setAiMsg(err.serverMessage || t.treatment.aiUnavailable);
     } finally {
-      setAnalyzing(false);
+      setTreatingAi(false);
     }
   };
 
@@ -130,7 +161,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
       const { AIClient } = await import('../../services/aiClient');
       const res = await AIClient.suggestGroupMatch(request.id);
       if (res.request) {
-        onTreated(res.request);
+        onTreated(res.request, undefined, { keepOpen: true });
         setData((prev) => (prev ? { ...prev, request: res.request! } : prev));
       }
       if (!res.suggestion) setAiMsg(res.detail || t.requests.matchLowConfidence);
@@ -292,20 +323,21 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 {t.treatment.aiUnavailable} ({data.aiUnavailable})
               </p>
             )}
-            {!data.aiAnalysis && (
+            {!data.alreadyTreated && (
               <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={handleAnalyze}
-                  disabled={analyzing}
-                  className="flex-1 min-w-[140px] py-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 disabled:opacity-50 text-violet-200 text-[11px] font-bold transition cursor-pointer"
+                  onClick={handleTreatWithAI}
+                  disabled={treatingAi || confirming}
+                  className="flex-1 min-w-[140px] py-2 rounded-lg border border-red-500/40 bg-red-600/15 hover:bg-red-600/25 disabled:opacity-50 text-red-100 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  {analyzing ? t.treatment.analyzingShort : t.treatment.analyzeExplicit}
+                  {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
                 </button>
                 {data.groupMatch && (data.groupMatch.state === 'ambiguous' || data.groupMatch.state === 'unmatched') && (
                   <button
                     onClick={handleSuggestGroup}
-                    disabled={suggesting}
-                    className="flex-1 min-w-[140px] py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-neutral-100 text-[11px] font-bold transition cursor-pointer"
+                    disabled={suggesting || treatingAi}
+                    className="flex-1 min-w-[140px] py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-neutral-100 text-xs font-bold transition cursor-pointer"
                   >
                     {suggesting ? t.requests.matchWorking : t.requests.matchSuggestBtn}
                   </button>
@@ -495,9 +527,11 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 <p className="font-bold text-sm">{t.treatment.impossibleDone}</p>
               </div>
             ) : (
-              <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs text-center space-y-1">
+              <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs text-center space-y-1.5">
                 <CheckCircle className="w-6 h-6 mx-auto" />
-                <p className="font-bold text-sm">{t.treatment.done}</p>
+                <p className="font-bold text-sm">{aiTreatmentReason ? t.treatment.aiTreatedBanner : t.treatment.done}</p>
+                {aiSelectedLabel && <p className="font-semibold text-white">{aiSelectedLabel}</p>}
+                {aiTreatmentReason && <p className="text-emerald-100/90 leading-relaxed">{aiTreatmentReason}</p>}
                 <p className="font-mono">{contactLine(done)}</p>
               </div>
             )}

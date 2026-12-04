@@ -406,7 +406,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="pwa-header-safe sticky top-0 z-20 bg-[#0B0B0D]/95 backdrop-blur-md border-b border-white/10 px-4 sm:px-6 py-3 lg:py-4 shadow-2xs">
+    <header className="pwa-header-safe odak-header-surface sticky top-0 z-20 bg-[#0B0B0D]/95 backdrop-blur-md border-b border-white/10 px-4 sm:px-6 py-3 lg:py-4 shadow-2xs">
       {/* Row 1 (all viewports): title + refresh. Desktop adds the selector here. */}
       <div className="flex items-center justify-between gap-2 sm:gap-4">
         {/* Left Zone: Title & Mobile Drawer Button */}

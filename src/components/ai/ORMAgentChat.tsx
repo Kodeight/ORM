@@ -40,7 +40,7 @@ import {
   AgentToolStep,
   AIClient,
 } from '../../services/aiClient';
-import { getAuthToken, notifySessionExpired } from '../../services/apiClient';
+import { getAuthToken, isUnauthorizedError, notifySessionExpired } from '../../services/apiClient';
 import {
   LIVE_INPUT_SAMPLE_RATE,
   LIVE_OUTPUT_SAMPLE_RATE,
@@ -413,6 +413,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const callReadyRef = useRef(false);
   const callClosingRef = useRef(false);
   const callTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const callHandshakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const callUserTurnAccRef = useRef('');
   const callAssistantTurnAccRef = useRef('');
   const mountedRef = useRef(true);
@@ -550,6 +551,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       callClosingRef.current = true;
       flushCallTurnToHistory();
 
+      if (callHandshakeTimerRef.current) {
+        clearTimeout(callHandshakeTimerRef.current);
+        callHandshakeTimerRef.current = null;
+      }
       if (callTimerRef.current) {
         clearInterval(callTimerRef.current);
         callTimerRef.current = null;
@@ -1433,7 +1438,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   };
 
   const markVoiceCallReady = () => {
+    if (callHandshakeTimerRef.current) {
+      clearTimeout(callHandshakeTimerRef.current);
+      callHandshakeTimerRef.current = null;
+    }
     callReadyRef.current = true;
+    void callInputCtxRef.current?.resume?.().catch(() => {});
+    void callOutputCtxRef.current?.resume?.().catch(() => {});
     setCallState('listening');
     if (callTimerRef.current) clearInterval(callTimerRef.current);
     callTimerRef.current = setInterval(() => {
@@ -1489,6 +1500,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           if (callClosingRef.current || !mountedRef.current) return;
           const msg = await parseWsFrameJson(event.data);
           if (!msg) return;
+
+          if (msg.error) {
+            teardownCallResources({ sendHangup: false, keepErrorState: true });
+            setCallError(t.agent.callConnectionError);
+            setCallState('error');
+            return;
+          }
 
           if (msg.setupComplete && !callReadyRef.current) {
             markVoiceCallReady();
@@ -1578,6 +1596,26 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                 .catch(() => {
                   if (callClosingRef.current || !mountedRef.current) return;
                   setCallActiveTool({ label: toolName, status: 'error' });
+                  if (directWs.readyState === WebSocket.OPEN) {
+                    directWs.send(
+                      JSON.stringify({
+                        toolResponse: {
+                          functionResponses: [
+                            {
+                              id: call.id,
+                              name: toolName,
+                              response: {
+                                ok: false,
+                                error: 'TOOL_ERROR',
+                                summary: 'Tool lookup failed.',
+                              },
+                              scheduling: 'WHEN_IDLE',
+                            },
+                          ],
+                        },
+                      })
+                    );
+                  }
                 });
             }
           }
@@ -1585,26 +1623,32 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       };
 
       directWs.onerror = () => {
-        if (callClosingRef.current || !mountedRef.current) return;
+        if (callClosingRef.current || !mountedRef.current || callWsRef.current !== directWs) return;
         teardownCallResources({ sendHangup: false, keepErrorState: true });
         setCallError(t.agent.callConnectionError);
         setCallState('error');
       };
 
-      directWs.onclose = () => {
-        if (callClosingRef.current || !mountedRef.current) return;
-        if (!callReadyRef.current) {
+      directWs.onclose = (ev) => {
+        if (callClosingRef.current || !mountedRef.current || callWsRef.current !== directWs) return;
+        if (!callReadyRef.current || (ev?.code && ev.code !== 1000 && ev.code !== 1001)) {
           teardownCallResources({ sendHangup: false, keepErrorState: true });
           setCallError(t.agent.callConnectionError);
           setCallState('error');
         } else {
           teardownCallResources({ sendHangup: false });
+          setVoiceNotice(t.agent.callEndedNotice);
         }
       };
     } catch (err: any) {
       if (callClosingRef.current || !mountedRef.current) return;
       teardownCallResources({ sendHangup: false, keepErrorState: true });
-      setCallError(err?.serverMessage || t.agent.callConnectionError);
+      if (isUnauthorizedError(err)) {
+        notifySessionExpired();
+        setCallError(t.requests.matchExpired);
+      } else {
+        setCallError(err?.serverMessage || t.agent.callConnectionError);
+      }
       setCallState('error');
     }
   };
@@ -1885,8 +1929,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       };
 
       const triggerProxyFailureOrFallback = () => {
-        if (callClosingRef.current || !mountedRef.current) return;
-        // If server never rejected via JSON error and WS proxy never became ready (e.g. serverless),
+        if (callClosingRef.current || !mountedRef.current || callWsRef.current !== ws) return;
+        if (callHandshakeTimerRef.current) {
+          clearTimeout(callHandshakeTimerRef.current);
+          callHandshakeTimerRef.current = null;
+        }
+        // If server never rejected via JSON error and WS proxy never became ready (e.g. serverless or stalled upgrade),
         // seamlessly switch to single-use constrained ephemeral token WebSocket.
         if (!callReadyRef.current && !callServerErrorRef.current && !callFallbackTriedRef.current) {
           callFallbackTriedRef.current = true;
@@ -1913,6 +1961,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           teardownCallResources({ sendHangup: false });
         }
       };
+
+      if (callHandshakeTimerRef.current) {
+        clearTimeout(callHandshakeTimerRef.current);
+      }
+      callHandshakeTimerRef.current = setTimeout(() => {
+        triggerProxyFailureOrFallback();
+      }, 9500);
 
       ws.onerror = () => {
         triggerProxyFailureOrFallback();

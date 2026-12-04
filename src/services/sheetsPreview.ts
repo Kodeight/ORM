@@ -303,8 +303,8 @@ export function resolvePreviewRow(
   const missedLessonRaw = hasLessonColumn ? lessonHeader : '';
   const missedLesson = lessonVal || dateVal || opts.missedLessonFallback || 'Cours raté';
 
-  const isTreated = Boolean(opts.isTreated);
-  const sourceStatus = opts.sourceStatus || 'untreated';
+  const isTreated = false;
+  const sourceStatus = 'untreated' as const;
 
   // Required-missing → REJECTED with an explicit, field-naming error.
   // Nothing is defaulted ('Inconnu'/level placeholders are gone).
@@ -441,8 +441,8 @@ export function mapSheetRowsToPreview(
 
   const rows: PreviewRow[] = dataRows.map((item) =>
     resolvePreviewRow(item.values || [], headerMap, item.rowNumber, sessionShortCode, {
-      isTreated: item.isTreated,
-      sourceStatus: item.sourceStatus,
+      isTreated: false,
+      sourceStatus: 'untreated',
     })
   );
 
@@ -474,12 +474,9 @@ export interface PreviewRequestContext {
  * traceable audit entry. Callers filter to valid rows first.
  */
 export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): MakeUpRequest {
-  let mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
-  if (r.sourceStatus === 'planned_today' || r.sourceStatus === 'planned_other_day') {
-    mappedStatus = 'APPROVED';
-  } else if (r.sourceStatus === 'rejected') {
-    mappedStatus = 'CANCELLED';
-  }
+  // Google Sheet cell colors are ignored: every imported row starts untreated
+  // and ready for review inside ORM until an administrator treats it.
+  const mappedStatus: MakeUpRequest['status'] = 'READY_FOR_REVIEW';
 
   const stableId = `REQ-${ctx.sessionShortCode || 'SESS'}-${r.rowNumber.toString().padStart(4, '0')}`;
 
@@ -531,9 +528,9 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     submittedAtRaw: r.horodateur || '',
     status: mappedStatus,
     priority: 'NORMAL',
-    availabilityStatus: r.isTreated ? 'BOOKING_CONFIRMED' : 'NOT_CHECKED',
-    zoomStatus: r.isTreated ? 'SENT' : 'MISSING',
-    sourceStatus: r.sourceStatus,
+    availabilityStatus: 'NOT_CHECKED',
+    zoomStatus: 'MISSING',
+    sourceStatus: 'untreated',
     auditLog: [
       {
         id: 'aud-' + Date.now() + '-' + r.rowNumber,

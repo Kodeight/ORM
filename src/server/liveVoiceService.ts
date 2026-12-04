@@ -26,7 +26,7 @@ import {
   GoogleGenAI,
   InteractionStatus,
   Modality,
-  ThinkingLevel,
+  Type,
   type FunctionDeclaration,
   type LiveServerMessage,
 } from '@google/genai';
@@ -100,10 +100,22 @@ export function resolveLiveAuthSession(
 export function buildLiveVoiceReadTools(): FunctionDeclaration[] {
   return ORM_AGENT_TOOL_DECLARATIONS.filter(
     (decl) => decl.name && !String(decl.name).startsWith('propose_')
-  ).map((decl) => ({
-    ...decl,
-    behavior: Behavior.NON_BLOCKING,
-  }));
+  ).map((decl) => {
+    const hasEmptyObjectParams =
+      decl.parameters?.type === Type.OBJECT &&
+      Object.keys(decl.parameters.properties || {}).length === 0;
+    if (hasEmptyObjectParams) {
+      const { parameters: _emptyParams, ...rest } = decl;
+      return {
+        ...rest,
+        behavior: Behavior.NON_BLOCKING,
+      };
+    }
+    return {
+      ...decl,
+      behavior: Behavior.NON_BLOCKING,
+    };
+  });
 }
 
 export function buildLiveVoiceSystemInstruction(args: {
@@ -145,9 +157,12 @@ export interface LiveSessionCandidate {
 
 export function buildLiveConnectCandidates(systemInstruction: string): LiveSessionCandidate[] {
   const readTools = buildLiveVoiceReadTools();
+  // Use standard real-time Live audio model (`gemini-3.8-live`) with NON_BLOCKING
+  // tools rather than `gemini-3.8-live-extended-thinking` whose background
+  // Thinker delegation can stall in IN_PROGRESS or fail with "Thinker delegation failed".
   return [
     {
-      model: LIVE_VOICE_PRIMARY_MODEL,
+      model: LIVE_VOICE_FALLBACK_MODEL,
       apiVersion: 'v1beta',
       config: {
         responseModalities: [Modality.AUDIO],
@@ -156,7 +171,6 @@ export function buildLiveConnectCandidates(systemInstruction: string): LiveSessi
         },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         tools: [{ functionDeclarations: readTools }],
         systemInstruction,
       },
@@ -166,9 +180,6 @@ export function buildLiveConnectCandidates(systemInstruction: string): LiveSessi
       apiVersion: 'v1beta',
       config: {
         responseModalities: [Modality.AUDIO],
-        speechConfig: {
-          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
-        },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         tools: [{ functionDeclarations: readTools }],
@@ -250,7 +261,15 @@ export async function establishLiveVoiceSession(
     let setupCompleteDone = false;
     let runtimeSocketClosed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let rejectEarly: ((reason?: unknown) => void) | null = null;
     try {
+      const earlyFailPromise = new Promise<never>((_resolve, reject) => {
+        rejectEarly = reject;
+        timer = setTimeout(() => {
+          reject(new Error(`Live setup timeout on ${cand.model}`));
+        }, timeoutMs);
+      });
+
       const connectPromise = opts.connectSession({
         model: cand.model,
         apiVersion: cand.apiVersion,
@@ -265,26 +284,26 @@ export async function establishLiveVoiceSession(
           onerror: (errEvent: any) => {
             if (setupCompleteDone) {
               opts.onRuntimeError(errEvent);
+            } else {
+              rejectEarly?.(new Error(String(errEvent?.message || `Live handshake error on ${cand.model}`)));
             }
           },
           onclose: (closeEvent: any) => {
             runtimeSocketClosed = true;
             if (setupCompleteDone) {
               opts.onRuntimeClose(closeEvent);
+            } else {
+              const reason = String(closeEvent?.reason || '').trim();
+              rejectEarly?.(new Error(reason || `Live handshake closed (${closeEvent?.code || 1006}) on ${cand.model}`));
             }
           },
         },
       });
 
-      const timeoutPromise = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`Live setup timeout on ${cand.model}`));
-        }, timeoutMs);
-      });
-
-      const session = await Promise.race([connectPromise, timeoutPromise]);
+      const session = await Promise.race([connectPromise, earlyFailPromise]);
       if (timer) clearTimeout(timer);
       timer = null;
+      rejectEarly = null;
 
       if (opts.isClosed() || runtimeSocketClosed) {
         try {
@@ -387,7 +406,7 @@ export async function createLiveVoiceEphemeralToken(opts: {
 
   const attempts: Array<{ model: string; config: Record<string, unknown> }> = [
     {
-      model: LIVE_VOICE_PRIMARY_MODEL,
+      model: LIVE_VOICE_FALLBACK_MODEL,
       config: {
         responseModalities: [Modality.AUDIO],
         speechConfig: {
@@ -395,7 +414,6 @@ export async function createLiveVoiceEphemeralToken(opts: {
         },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         tools: [{ functionDeclarations: readTools }],
         systemInstruction,
       },
@@ -404,9 +422,6 @@ export async function createLiveVoiceEphemeralToken(opts: {
       model: LIVE_VOICE_FALLBACK_MODEL,
       config: {
         responseModalities: [Modality.AUDIO],
-        speechConfig: {
-          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
-        },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         tools: [{ functionDeclarations: readTools }],
@@ -443,6 +458,7 @@ export async function createLiveVoiceEphemeralToken(opts: {
       }
     } catch (err: any) {
       lastErr = err;
+      console.warn('[ai/agent/live-token] ephemeral attempt failed:', String(err?.message || err || ''));
       const classified = isFatalAuthOrConfigError(err);
       if (classified.fatal) {
         const wrapped = new Error(err?.message || classified.code);
@@ -535,7 +551,7 @@ export function attachLiveVoiceWebSocketServer(
     let pathname = '/';
     try {
       const parsed = new URL(req.url || '/', 'http://localhost');
-      pathname = parsed.pathname;
+      pathname = (parsed.pathname || '/').replace(/\/+$/, '') || '/';
     } catch {
       return;
     }
@@ -788,14 +804,38 @@ export function attachLiveVoiceWebSocketServer(
               cleanup();
             }
           },
-          onRuntimeClose: () => {
+          onRuntimeClose: (closeEvent: any) => {
             if (!closed) {
-              sendJson(clientWs, { type: 'ended' });
-              if (clientWs.readyState === WebSocket.OPEN) {
-                try {
-                  clientWs.close(1000, 'Live session ended');
-                } catch {
-                  /* ignore */
+              const closeCode = Number(closeEvent?.code || 1000);
+              const closeReason = String(closeEvent?.reason || '').trim();
+              const isAbnormal =
+                (closeCode !== 1000 && closeCode !== 1001) ||
+                /fail|error|delegation/i.test(closeReason);
+              if (isAbnormal) {
+                console.warn(`[ai/agent/live] runtime closed abnormally (${closeCode}): ${closeReason}`);
+                sendJson(clientWs, {
+                  type: 'error',
+                  code: 'LIVE_ERROR',
+                  message:
+                    opts.language === 'en'
+                      ? 'Voice call connection interrupted. Please try again.'
+                      : 'La connexion de l’appel vocal a été interrompue. Réessayez.',
+                });
+                if (clientWs.readyState === WebSocket.OPEN) {
+                  try {
+                    clientWs.close(1011, 'Live session interrupted');
+                  } catch {
+                    /* ignore */
+                  }
+                }
+              } else {
+                sendJson(clientWs, { type: 'ended' });
+                if (clientWs.readyState === WebSocket.OPEN) {
+                  try {
+                    clientWs.close(1000, 'Live session ended');
+                  } catch {
+                    /* ignore */
+                  }
                 }
               }
               cleanup();

@@ -19,6 +19,7 @@ interface RowState {
   data?: RecommendResponse;
   selected: { kind: 'slot' | 'lesson'; id: string } | null;
   reject: boolean;
+  manualStatus?: 'planned_today' | 'planned_other';
   /** No eligible session chosen: leave the request untouched (non traitée). */
   skipped?: boolean;
   error?: string;
@@ -70,6 +71,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               phase: 'failed',
               selected: null,
               reject: false,
+              manualStatus: undefined,
               error: t.treatment.loadFailed,
             };
           }
@@ -79,6 +81,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               phase: 'failed',
               selected: null,
               reject: false,
+              manualStatus: undefined,
               error: friendlyError(item.error, item.message, t.treatment.loadFailed),
             };
           }
@@ -109,6 +112,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             // Never auto-reject: without an eligible session the request
             // simply stays untreated (the administrator may still reject).
             reject: false,
+            manualStatus: undefined,
             error: undefined,
           };
         })
@@ -120,7 +124,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       setRows((prev) =>
         prev.map((row) =>
           idSet.has(row.request.id)
-            ? { ...row, phase: 'failed', selected: null, reject: false, error: msg }
+            ? { ...row, phase: 'failed', selected: null, reject: false, manualStatus: undefined, error: msg }
             : row
         )
       );
@@ -165,8 +169,18 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     try {
       // Only explicit choices reach the API. Rows without a session are left
       // untouched ("non traitée") instead of being automatically rejected.
-      const confirmable = rows.filter((row) => row.phase === 'ready' && (row.reject || row.selected));
+      const confirmable = rows.filter(
+        (row) =>
+          (row.phase === 'ready' && (row.reject || row.selected)) ||
+          (row.phase === 'ready' && Boolean(row.manualStatus))
+      );
       const items = confirmable.map((row) => {
+        if (row.manualStatus) {
+          return {
+            requestId: row.request.id,
+            decision: row.manualStatus,
+          };
+        }
         const scheduled = !row.reject && row.selected;
         const slotCand =
           scheduled && row.selected!.kind === 'slot'
@@ -222,7 +236,11 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   const failRows = rows.filter((r) => r.result && !r.result.ok);
   const skippedRows = rows.filter((r) => r.skipped);
   const failedAnalysisRows = rows.filter((r) => r.phase === 'failed');
-  const confirmableCount = rows.filter((row) => row.phase === 'ready' && (row.reject || row.selected)).length;
+  const confirmableCount = rows.filter(
+    (row) =>
+      (row.phase === 'ready' && (row.reject || row.selected)) ||
+      (row.phase === 'ready' && Boolean(row.manualStatus))
+  ).length;
   const analyzing = rows.some((r) => r.phase === 'pending');
 
   const contactText = okRows
@@ -247,7 +265,15 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     const body = okRows
       .map((r) => {
         const u = r.request;
-        return [u.studentName, u.studentPhone || u.studentEmail || '', u.scheduledDate || '', u.level, 'scheduled']
+        const statusVal =
+          u.sourceStatus === 'rejected' || u.status === 'CANCELLED'
+            ? 'rejected'
+            : u.sourceStatus === 'planned_today'
+              ? 'planned_today'
+              : u.sourceStatus === 'planned_other_day'
+                ? 'planned_other_day'
+                : 'scheduled';
+        return [u.studentName, u.studentPhone || u.studentEmail || '', u.scheduledDate || '', u.level, statusVal]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
           .join(';');
       })
@@ -316,22 +342,37 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       });
     options.push(
       { value: '__none', label: t.bulk.leaveUntreated },
-      { value: '__reject', label: t.treatment.reject }
+      { value: '__reject', label: t.treatment.reject },
+      { value: '__planned_other', label: t.bulk.planOtherDay },
+      { value: '__planned_today', label: t.bulk.planSameDay }
     );
+
+    const currentValue = row.reject
+      ? '__reject'
+      : row.manualStatus === 'planned_other'
+        ? '__planned_other'
+        : row.manualStatus === 'planned_today'
+          ? '__planned_today'
+          : row.selected
+            ? rowKey(row.selected)
+            : '__none';
 
     return (
       <DarkSelect
-        value={row.reject ? '__reject' : row.selected ? rowKey(row.selected) : '__none'}
+        value={currentValue}
         options={options}
         disabled={confirming}
         ariaLabel={`${t.bulk.colProposed} — ${row.request.studentName}`}
         onChange={(value) => {
-          if (value === '__reject') setRow(row.request.id, { reject: true, selected: null });
-          else if (value === '__none') setRow(row.request.id, { reject: false, selected: null });
+          if (value === '__reject') setRow(row.request.id, { reject: true, selected: null, manualStatus: undefined });
+          else if (value === '__none') setRow(row.request.id, { reject: false, selected: null, manualStatus: undefined });
+          else if (value === '__planned_other') setRow(row.request.id, { reject: false, selected: null, manualStatus: 'planned_other' });
+          else if (value === '__planned_today') setRow(row.request.id, { reject: false, selected: null, manualStatus: 'planned_today' });
           else {
             const [kind, ...rest] = value.split(':');
             setRow(row.request.id, {
               reject: false,
+              manualStatus: undefined,
               selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
             });
           }
@@ -348,6 +389,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
         : <span className="text-red-300 text-[11px] font-bold">{t.bulk.failed}</span>;
     }
     if (row.reject) return <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>;
+    if (row.manualStatus === 'planned_other') return <span className="text-amber-300 text-[11px] font-bold">{t.bulk.planOtherDay}</span>;
+    if (row.manualStatus === 'planned_today') return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.planSameDay}</span>;
     if (!row.selected) return <span className="text-neutral-300 text-[11px] font-bold">{t.bulk.leaveUntreated}</span>;
     return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>;
   };

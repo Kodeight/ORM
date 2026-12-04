@@ -31,9 +31,11 @@ import {
   suggestGroupMatch,
   summarizeWorkload,
   transcribeVoiceAudio,
+  treatRequestWithAI,
   validateAgentAttachments,
   ValidatedAgentAttachment,
   ValidatedProposalInput,
+  type AITreatmentCandidateInput,
 } from './geminiService.ts';
 import { AuthenticatedUser } from './auth.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
@@ -41,13 +43,19 @@ import {
   createLiveVoiceEphemeralToken,
   executeLiveVoiceReadTool,
 } from './liveVoiceService.ts';
+import { evaluateMakeupRequestForAgent } from './makeupAgentMatching.ts';
+import {
+  computeRecommendationForRequest,
+  validatePlanningConfirm,
+  validateTreatmentConfirm,
+} from './treatmentRoutes.ts';
 import { evaluateCandidateSlots, DEFAULT_SCHEDULING_CONFIG } from '../services/schedulingEngine.ts';
 import {
   computeIntelligenceCounts,
   computeRequestSourceHash,
   needsAnalysis,
 } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
+import { distinctGroups, formatGroupWithLevel, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
 import { extractMentionedDates } from '../services/dateText.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { AI_ANALYSIS_SCHEMA_VERSION, MakeUpRequest, RequestAIAnalysis } from '../types/index.ts';
@@ -877,6 +885,385 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         error: 'TOOL_ERROR',
         summary: err?.message || 'Erreur lors de la consultation ORM.',
       });
+    }
+  });
+
+  /**
+   * POST /api/ai/treat-request — Reads a single makeup request alongside real
+   * Planning lessons, dedicated MakeUpSlots, constraints, and conflicts, lets
+   * Gemini decide the best validated session (or flag manual review), and
+   * commits the decision atomically when a valid session is chosen.
+   */
+  router.post('/treat-request', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'coordinateur', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const userKey = String(authUser.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`treat:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        error: 'AI_RATE_LIMITED',
+        message: 'Trop de requêtes IA. Réessayez dans un instant.',
+      });
+    }
+
+    const { requestId, language } = req.body || {};
+    if (!requestId || typeof requestId !== 'string') {
+      return res.status(400).json({ error: 'MISSING_REQUEST_ID', message: 'Identifiant de demande requis.' });
+    }
+    const lang: 'fr' | 'en' = language === 'en' ? 'en' : 'fr';
+
+    try {
+      const opId = `aitr-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(opId);
+      const target = data.requests.find((r) => r.id === requestId);
+      if (!target) {
+        return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Demande introuvable.' });
+      }
+      const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId);
+      if (!session) {
+        return res.status(422).json({ error: 'SESSION_MISMATCH', message: 'Session scolaire de la demande introuvable.' });
+      }
+
+      if (
+        target.confirmedSlotId ||
+        target.confirmedLesson ||
+        target.status === 'CONFIRMED' ||
+        target.status === 'APPROVED' ||
+        target.status === 'CANCELLED' ||
+        target.status === 'COMPLETED'
+      ) {
+        return res.json({
+          success: true,
+          treated: false,
+          alreadyTreated: true,
+          action: 'ALREADY_TREATED',
+          reason:
+            lang === 'en'
+              ? 'This request has already been treated.'
+              : 'Cette demande a déjà été traitée.',
+          request: target,
+          slots: data.slots,
+        });
+      }
+
+      const rec = computeRecommendationForRequest(data, requestId, { eligibleOnly: true });
+      if (!rec.ok) {
+        return res.status(rec.status).json({ error: rec.error, message: rec.message });
+      }
+      const agentEval = evaluateMakeupRequestForAgent(target, data, { lang });
+
+      const missedIso = (rec.payload.missedLesson?.date || target.missedDate || '').slice(0, 10);
+      const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
+        Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
+
+      const candidateMap = new Map<string, AITreatmentCandidateInput>();
+      const addCand = (c: AITreatmentCandidateInput) => {
+        if (!candidateMap.has(c.candidateKey)) {
+          candidateMap.set(c.candidateKey, c);
+        }
+      };
+
+      const rawAgentCands = [
+        ...(agentEval.bestCandidate ? [agentEval.bestCandidate] : []),
+        ...agentEval.alternatives,
+      ];
+      for (const ac of rawAgentCands) {
+        if (ac.sourceType === 'slot' && ac.slotId) {
+          addCand({
+            candidateKey: `slot:${ac.slotId}`,
+            kind: 'slot',
+            date: ac.date,
+            dayName: ac.dayName,
+            startTime: ac.startTime,
+            endTime: ac.endTime,
+            groupLabel: ac.groupName,
+            teacherName: ac.teacherName,
+            lessonTitle: ac.lessonTitle,
+            level: ac.level,
+            isSameDay: Boolean(ac.isSameDay),
+            matchesPreference: ac.matchedPreferences.length > 0,
+            satisfiesAfter: Boolean(rec.payload.preferredAfter && ac.date >= rec.payload.preferredAfter),
+            capacityLabel: ac.capacityLabel,
+            capacityVerified: ac.capacityVerified,
+            explanation: ac.matchedPreferences.join(', ') || agentEval.conflictVerification.summary,
+          });
+        } else if (ac.sourceType === 'planning' && ac.lessonId) {
+          addCand({
+            candidateKey: `lesson:${ac.lessonId}`,
+            kind: 'lesson',
+            date: ac.date,
+            dayName: ac.dayName,
+            startTime: ac.startTime,
+            endTime: ac.endTime,
+            groupLabel: formatGroupWithLevel(ac.groupName, ac.level || target.level) || ac.groupName,
+            teacherName: ac.teacherName,
+            lessonTitle: ac.lessonTitle,
+            level: ac.level,
+            isSameDay: Boolean(ac.isSameDay),
+            matchesPreference: ac.matchedPreferences.length > 0,
+            satisfiesAfter: Boolean(rec.payload.preferredAfter && ac.date >= rec.payload.preferredAfter),
+            capacityLabel: ac.capacityLabel,
+            capacityVerified: ac.capacityVerified,
+            explanation: ac.matchedPreferences.join(', ') || agentEval.conflictVerification.summary,
+          });
+        }
+      }
+
+      const slotPool = Array.isArray(rec.payload.candidates) ? rec.payload.candidates : [];
+      const planningPool = Array.isArray(rec.payload.planningCandidates) ? rec.payload.planningCandidates : [];
+      for (const s of [...slotPool].sort((a, b) => (isSameDayCand(a) === isSameDayCand(b) ? 0 : isSameDayCand(a) ? 1 : -1))) {
+        if (!s.eligible) continue;
+        addCand({
+          candidateKey: `slot:${s.slotId}`,
+          kind: 'slot',
+          date: s.date,
+          dayName: s.dayOfWeek,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          groupLabel: s.groupLabel,
+          teacherName: s.teacherName,
+          lessonTitle: s.groupLabel,
+          level: s.level,
+          isSameDay: isSameDayCand(s),
+          matchesPreference: Boolean(s.matchesPreference),
+          satisfiesAfter: Boolean(s.satisfiesAfter),
+          explanation: s.explanation || '',
+        });
+      }
+      for (const l of [...planningPool].sort((a, b) => (isSameDayCand(a) === isSameDayCand(b) ? 0 : isSameDayCand(a) ? 1 : -1))) {
+        if (!l.eligible) continue;
+        addCand({
+          candidateKey: `lesson:${l.lessonId}`,
+          kind: 'lesson',
+          date: l.date,
+          dayName: l.dayName,
+          startTime: l.startTime,
+          endTime: l.endTime,
+          groupLabel: formatGroupWithLevel(l.groupName, l.level || target.level) || l.groupName,
+          teacherName: l.teacherName,
+          lessonTitle: l.lessonTitle || '',
+          level: l.level,
+          isSameDay: isSameDayCand(l),
+          matchesPreference: Boolean(l.matchesPreference),
+          satisfiesAfter: Boolean(l.satisfiesAfter),
+          capacityVerified: l.capacityVerified,
+          conflictUnverified: l.conflictUnverified,
+          explanation: l.explanation || '',
+        });
+      }
+
+      const allCandidates = [...candidateMap.values()].sort((a, b) =>
+        a.isSameDay === b.isSameDay ? 0 : a.isSameDay ? 1 : -1
+      );
+
+      const baseInput = buildAnalysisInput(target, session.shortCode);
+      const missedLessonObj = rec.payload.missedLesson;
+      const missedLessonDetails = missedLessonObj?.found
+        ? `${missedLessonObj.dayName || ''} ${missedLessonObj.date || ''} ${missedLessonObj.startTime || ''} · ${missedLessonObj.teacherName || ''} · ${missedLessonObj.lessonTitle || ''}`.trim()
+        : undefined;
+
+      const model = getGeminiModel();
+      let aiDecision;
+      try {
+        aiDecision = await treatRequestWithAI(
+          {
+            ...baseInput,
+            resolvedGroups: rec.payload.groupMatch?.candidates || [],
+            missedLessonFound: Boolean(missedLessonObj?.found),
+            missedLessonDetails,
+            extractedHardRequirements: agentEval.extractedConstraints.hardRequirements,
+            extractedPreferences: agentEval.extractedConstraints.preferences,
+            extractedAmbiguities: agentEval.extractedConstraints.ambiguityNotes,
+            noSessionExplanation: rec.payload.noSessionExplanation || agentEval.rejectedSummary,
+            language: lang,
+          },
+          allCandidates
+        );
+      } catch (aiErr: any) {
+        const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
+        const status = code === 'GEMINI_NOT_CONFIGURED' ? 503 : 502;
+        return res.status(status).json({
+          error: code,
+          message:
+            aiErr instanceof GeminiError
+              ? aiErr.message
+              : lang === 'en'
+                ? 'AI treatment unavailable right now.'
+                : 'Traitement IA indisponible pour le moment.',
+        });
+      }
+
+      const analysis: RequestAIAnalysis = {
+        requestId: target.id,
+        schoolSessionId: target.schoolSessionId,
+        status: 'AVAILABLE',
+        model,
+        schemaVersion: AI_ANALYSIS_SCHEMA_VERSION,
+        analyzedAt: new Date().toISOString(),
+        sourceHash: computeRequestSourceHash(target),
+        summary: aiDecision.summary,
+        missingInformation: aiDecision.missingInformation,
+        ambiguities: aiDecision.ambiguities,
+        suggestedQuestions: aiDecision.suggestedQuestions,
+        needsManualContact: aiDecision.decision === 'NEEDS_REVIEW' ? aiDecision.needsManualContact : false,
+        contactReason: aiDecision.decision === 'NEEDS_REVIEW' ? aiDecision.contactReason : undefined,
+        retryCount: target.aiAnalysis?.retryCount || 0,
+      };
+
+      const todayIso = getTodayInAlgiers();
+      const performedBy = `${authUser.email || 'coordinateur'} (IA)`;
+
+      if (aiDecision.decision === 'SCHEDULE' && aiDecision.chosenCandidateKey) {
+        const commitOp = `${opId}-c`;
+        const freshData = await getAppDataAsync(commitOp);
+        const freshTarget = freshData.requests.find((r) => r.id === target.id);
+        const freshSession = freshTarget
+          ? freshData.schoolSessions.find((s) => s.id === freshTarget.schoolSessionId)
+          : undefined;
+        if (!freshTarget || !freshSession) {
+          return res.status(404).json({ error: 'REQUEST_NOT_FOUND', message: 'Demande introuvable.' });
+        }
+
+        const key = aiDecision.chosenCandidateKey;
+        if (key.startsWith('lesson:')) {
+          const lessonId = key.slice('lesson:'.length);
+          const check = validatePlanningConfirm(freshTarget, freshData.timetable, lessonId, freshSession, todayIso);
+          if (check.ok && !check.duplicate) {
+            const lesson = freshData.timetable.find((l) => l.id === check.lessonId)!;
+            const prevSlotId = freshTarget.confirmedSlotId;
+            const nextSlots = prevSlotId
+              ? freshData.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+              : freshData.slots;
+            const updatedReq: MakeUpRequest = {
+              ...freshTarget,
+              status: 'APPROVED',
+              sourceStatus: check.scheduledDate === todayIso ? 'planned_today' : 'planned_other_day',
+              scheduledDate: check.scheduledDate,
+              proposedSlotId: undefined,
+              confirmedSlotId: undefined,
+              confirmedLesson: {
+                lessonId: lesson.id,
+                date: lesson.date || check.scheduledDate || '',
+                dayName: lesson.dayName,
+                startTime: lesson.startTime,
+                endTime: lesson.endTime,
+                groupName: lesson.groupName,
+                teacherName: lesson.teacherName,
+                lessonTitle: lesson.lessonTitle || '',
+              },
+              availabilityStatus: 'BOOKING_APPROVED',
+              aiAnalysis: analysis,
+              auditLog: [
+                {
+                  id: `aud-${Date.now().toString(36)}`,
+                  timestamp: new Date().toLocaleString(),
+                  atISO: new Date().toISOString(),
+                  action: 'TREATMENT_DECISION',
+                  performedBy,
+                  details: `Traité par IA (${check.scheduledDate}) — Planning ${lesson.groupName} ${lesson.date} ${lesson.startTime} (${lesson.teacherName}). ${aiDecision.reason}`.slice(0, 500),
+                },
+                ...freshTarget.auditLog,
+              ],
+            };
+            const saved = await saveAppDataAsync(
+              { requests: freshData.requests.map((r) => (r.id === freshTarget.id ? updatedReq : r)), slots: nextSlots },
+              commitOp
+            );
+            const persistedReq = saved.requests.find((r) => r.id === freshTarget.id)!;
+            console.log(`[ai:${opId}] treated ${freshTarget.id} -> lesson ${lesson.id} (${check.scheduledDate})`);
+            return res.json({
+              success: true,
+              treated: true,
+              action: 'SCHEDULE',
+              reason: aiDecision.reason,
+              selectedCandidate: {
+                kind: 'lesson',
+                id: lesson.id,
+                label: `${lesson.dayName} ${lesson.date} · ${lesson.startTime}-${lesson.endTime} · ${lesson.groupName} (${lesson.teacherName})`,
+                date: check.scheduledDate || lesson.date || '',
+              },
+              analysis,
+              request: persistedReq,
+              slots: saved.slots,
+            });
+          }
+        } else if (key.startsWith('slot:')) {
+          const slotId = key.slice('slot:'.length);
+          const check = validateTreatmentConfirm(freshTarget, freshData.slots, 'scheduled', slotId, undefined, todayIso);
+          if (check.ok && !check.duplicate) {
+            const slot = freshData.slots.find((s) => s.id === check.slotId)!;
+            const prevSlotId = freshTarget.confirmedSlotId;
+            const nextSlots = freshData.slots.map((s) => {
+              if (s.id === slot.id && s.id !== prevSlotId) return { ...s, bookedCount: s.bookedCount + 1 };
+              if (prevSlotId && s.id === prevSlotId) return { ...s, bookedCount: Math.max(0, s.bookedCount - 1) };
+              return s;
+            });
+            const updatedReq: MakeUpRequest = {
+              ...freshTarget,
+              status: 'APPROVED',
+              sourceStatus: check.scheduledDate === todayIso ? 'planned_today' : 'planned_other_day',
+              scheduledDate: check.scheduledDate,
+              proposedSlotId: slot.id,
+              confirmedSlotId: slot.id,
+              confirmedLesson: undefined,
+              availabilityStatus: 'BOOKING_APPROVED',
+              aiAnalysis: analysis,
+              auditLog: [
+                {
+                  id: `aud-${Date.now().toString(36)}`,
+                  timestamp: new Date().toLocaleString(),
+                  atISO: new Date().toISOString(),
+                  action: 'TREATMENT_DECISION',
+                  performedBy,
+                  details: `Traité par IA (${check.scheduledDate}) — créneau ${slot.dayOfWeek} ${slot.date} ${slot.startTime} (${slot.teacherName}). ${aiDecision.reason}`.slice(0, 500),
+                },
+                ...freshTarget.auditLog,
+              ],
+            };
+            const saved = await saveAppDataAsync(
+              { requests: freshData.requests.map((r) => (r.id === freshTarget.id ? updatedReq : r)), slots: nextSlots },
+              commitOp
+            );
+            const persistedReq = saved.requests.find((r) => r.id === freshTarget.id)!;
+            console.log(`[ai:${opId}] treated ${freshTarget.id} -> slot ${slot.id} (${check.scheduledDate})`);
+            return res.json({
+              success: true,
+              treated: true,
+              action: 'SCHEDULE',
+              reason: aiDecision.reason,
+              selectedCandidate: {
+                kind: 'slot',
+                id: slot.id,
+                label: `${slot.dayOfWeek} ${slot.date} · ${slot.startTime}-${slot.endTime} · ${slot.teacherName}`,
+                date: check.scheduledDate || slot.date,
+              },
+              analysis,
+              request: persistedReq,
+              slots: saved.slots,
+            });
+          }
+        }
+      }
+
+      // NEEDS_REVIEW or fallback when fresh validation declined the candidate:
+      // save AI analysis without altering request status or fabricating a slot.
+      const saved = await saveAppDataAsync(
+        { requests: data.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: analysis } : r)) },
+        opId
+      );
+      const savedReq = saved.requests.find((r) => r.id === target.id)!;
+      console.log(`[ai:${opId}] reviewed ${target.id} -> NEEDS_REVIEW`);
+      return res.json({
+        success: true,
+        treated: false,
+        action: 'NEEDS_REVIEW',
+        reason: aiDecision.reason,
+        analysis,
+        request: savedReq,
+        slots: saved.slots,
+      });
+    } catch (err: any) {
+      console.error('[ai/treat-request] failed:', err?.message);
+      return res.status(500).json({ error: 'AI_TREAT_FAILED', message: 'Échec du traitement IA de la demande.' });
     }
   });
 

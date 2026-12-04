@@ -96,6 +96,23 @@ export interface GroupMatchResponse {
   request?: MakeUpRequest;
 }
 
+export interface TreatRequestResponse {
+  success: boolean;
+  treated: boolean;
+  alreadyTreated?: boolean;
+  action: 'SCHEDULE' | 'NEEDS_REVIEW' | 'ALREADY_TREATED';
+  reason: string;
+  selectedCandidate?: {
+    kind: 'slot' | 'lesson';
+    id: string;
+    label: string;
+    date: string;
+  };
+  analysis?: RequestAIAnalysis;
+  request?: MakeUpRequest;
+  slots?: MakeUpSlot[];
+}
+
 export class AIClient {
   static async getStatus(): Promise<AIStatusResponse> {
     const res = await fetch('/api/ai/status', { headers: getAuthHeaders(), credentials: 'include' });
@@ -109,6 +126,10 @@ export class AIClient {
 
   static analyzeRequest(requestId: string, force = false): Promise<AnalyzeResponse> {
     return postAI<AnalyzeResponse>('/analyze', { requestId, force });
+  }
+
+  static treatRequest(requestId: string, language: 'fr' | 'en' = 'fr'): Promise<TreatRequestResponse> {
+    return postAI<TreatRequestResponse>('/treat-request', { requestId, language });
   }
 
   static retryAnalysis(requestId: string): Promise<AnalyzeResponse> {

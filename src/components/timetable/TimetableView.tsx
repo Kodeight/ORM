@@ -53,7 +53,6 @@ import {
   useSessionSwitchReset,
   writeSessionFilters,
 } from '../../services/sessionFilterStorage';
-import { AIClient } from '../../services/aiClient';
 import { getTodayInAlgiers } from '../../services/sessionService';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { ModalShell } from '../layout/ModalShell';
@@ -135,11 +134,6 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
     return saved?.viewMode === 'LIST' ? 'LIST' : 'WEEK';
   });
-
-  // Natural-language search (explicit submit; ordinary search needs no AI)
-  const [nlQuery, setNlQuery] = useState('');
-  const [nlLoading, setNlLoading] = useState(false);
-  const [nlNotice, setNlNotice] = useState<string | null>(null);
 
   // Lesson editing + jump-to-lesson highlight
   const [editingLesson, setEditingLesson] = useState<TimetableSlot | null>(null);
@@ -275,13 +269,9 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     setDateTo('');
     setChangedOnly(false);
     setSearchQuery('');
-    setNlQuery('');
-    setNlNotice(null);
     clearSessionFilters(FILTER_STORAGE_KEYS.planning);
   };
 
-  // Single search experience: keywords (instant) or AI (explicit submit).
-  const [searchMode, setSearchMode] = useState<'keywords' | 'ai'>('keywords');
   const [showFilters, setShowFilters] = useState<boolean>(() => {
     const saved = readSessionFilters<PlanningStoredFilters>(FILTER_STORAGE_KEYS.planning, sessionId);
     return typeof saved?.showFilters === 'boolean' ? saved.showFilters : false;
@@ -312,39 +302,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     setDateTo('');
     setChangedOnly(false);
     setSearchQuery('');
-    setNlQuery('');
-    setNlNotice(null);
     clearSessionFilters(FILTER_STORAGE_KEYS.planning);
   });
-
-  // Natural-language search → validated params applied to real filters.
-  const handleNlSearch = async () => {
-    if (!nlQuery.trim() || nlLoading || !activeSession) return;
-    setNlLoading(true);
-    setNlNotice(null);
-    try {
-      const res = await AIClient.parseSearch(activeSession.id, nlQuery.trim());
-      const p = res.params;
-      if (p.level) setSelectedLevel(p.level);
-      if (p.teacher) setSelectedTeacher(p.teacher);
-      if (p.group) setSelectedGroup(p.group);
-      if (p.dateFrom) setDateFrom(p.dateFrom);
-      if (p.dateTo) setDateTo(p.dateTo);
-      if (p.changedOnly) setChangedOnly(true);
-      setSearchQuery((p.keywords || []).join(' '));
-      setNlNotice(
-        res.aiGenerated
-          ? null
-          : 'Recherche IA indisponible — recherche par mots-clés appliquée.'
-      );
-    } catch {
-      // Fallback: ordinary keyword search, never a dead end.
-      setSearchQuery(nlQuery.trim());
-      setNlNotice('Recherche IA indisponible — recherche par mots-clés appliquée.');
-    } finally {
-      setNlLoading(false);
-    }
-  };
 
   // Jump directly to a lesson: week anchor + highlight, no reload.
   const handleJumpToLesson = (lesson: TimetableSlot) => {
@@ -673,55 +632,21 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
             </div>
           </div>
 
-        {/* Single search: keywords (instant) or natural language (explicit AI submit).
-            On narrow viewports the search input takes its own full-width row so it
-            never collides with the level tabs or filter controls. */}
-        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 w-full">
-          <div className="odak-segmented-track flex bg-white/10 p-0.5 rounded-lg border border-white/10 shrink-0 self-start sm:self-auto" role="tablist" aria-label="Mode de recherche">
-            {(['keywords', 'ai'] as const).map((mode) => (
-              <button
-                key={mode}
-                role="tab"
-                aria-selected={searchMode === mode}
-                onClick={() => {
-                  setSearchMode(mode);
-                  setNlNotice(null);
-                }}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer shrink-0 ${
-                  searchMode === mode ? 'bg-white/15 text-white shadow-xs odak-segmented-active' : 'text-neutral-400 hover:text-white odak-segmented-idle'
-                }`}
-              >
-                {mode === 'keywords' ? 'Mots-clés' : 'IA'}
-              </button>
-            ))}
-          </div>
+        {/* Keyword search input across title, teacher, group, level, and date. */}
+        <div className="mt-3 flex items-center gap-2 w-full">
           <div className="relative flex-1 w-full min-w-0">
             <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={searchMode === 'keywords' ? searchQuery : nlQuery}
-              onChange={(e) => {
-                if (searchMode === 'keywords') setSearchQuery(e.target.value);
-                else setNlQuery(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && searchMode === 'ai') handleNlSearch();
-              }}
-              placeholder={
-                searchMode === 'keywords'
-                  ? 'Rechercher : titre, prof, groupe, niveau, date…'
-                  : 'Question : ex. cours reportés de B1 la semaine prochaine…'
-              }
-              aria-label={searchMode === 'keywords' ? 'Recherche par mots-clés' : 'Recherche en langage naturel'}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Rechercher : titre, prof, groupe, niveau, date…"
+              aria-label="Recherche par mots-clés"
               className="w-full bg-black/60 text-neutral-100 border border-white/10 rounded-lg pl-8 pr-8 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-red-500 placeholder:text-neutral-400 min-w-0"
             />
-            {(searchQuery.trim() || nlQuery.trim()) && (
+            {searchQuery.trim() && (
               <button
-                onClick={() => {
-                  setSearchQuery('');
-                  setNlQuery('');
-                  setNlNotice(null);
-                }}
+                onClick={() => setSearchQuery('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
                 aria-label="Effacer la recherche"
               >
@@ -729,20 +654,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
               </button>
             )}
           </div>
-          {searchMode === 'ai' && (
-            <button
-              onClick={handleNlSearch}
-              disabled={nlLoading || !nlQuery.trim()}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-white/10 border border-white/10 hover:bg-white/15 disabled:opacity-50 text-white transition cursor-pointer shrink-0 sm:self-auto"
-            >
-              {nlLoading ? 'Interprétation…' : 'Interpréter'}
-            </button>
-          )}
         </div>
-        {nlNotice && (
-          <p className="mt-2 text-[11px] text-neutral-400">{nlNotice}</p>
-        )}
-        {searchMode === 'keywords' && searchQuery.trim() && filteredSlots.length > 0 && (
+        {searchQuery.trim() && filteredSlots.length > 0 && (
           <p className="mt-2 text-[11px] text-neutral-400 tabular-nums">
             {filteredSlots.length} résultat{filteredSlots.length > 1 ? 's' : ''} —{' '}
             <button onClick={() => handleJumpToLesson(filteredSlots[0])} className="font-bold text-red-300 hover:underline cursor-pointer">
