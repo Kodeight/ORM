@@ -9,6 +9,7 @@ import {
   UserCheck,
   FileSpreadsheet,
   Edit,
+  Loader2,
 } from 'lucide-react';
 import {
   AvailabilityStatus,
@@ -245,7 +246,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   onClearInitialSelectedRequest,
   loadError = null,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const treatmentCategoryLabels: Record<TreatmentCategory, string> = {
     UNTREATED: t.treatment.statusUntreated,
     REJECTED: t.treatment.statusRejected,
@@ -407,6 +408,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   // AI analysis state (per selected request — no auto-fetch on render)
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [treatingAi, setTreatingAi] = useState(false);
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
@@ -919,6 +921,30 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       }
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const handleTreatWithAI = async (req: MakeUpRequest) => {
+    if (treatingAi) return;
+    setTreatingAi(true);
+    setAiError(null);
+    try {
+      const res = await AIClient.treatRequest(req.id, language);
+      if (res.treated && res.request) {
+        onUpdateRequest(res.request);
+        setSelectedRequest(res.request);
+        setAiError(null);
+      } else {
+        if (res.request) {
+          onUpdateRequest(res.request);
+          setSelectedRequest(res.request);
+        }
+        setAiError(res.reason || t.treatment.aiNeedsReviewBanner);
+      }
+    } catch (err: any) {
+      setAiError(err.serverMessage || t.treatment.aiUnavailable);
+    } finally {
+      setTreatingAi(false);
     }
   };
 
@@ -1845,41 +1871,26 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                     </p>
                   )}
                   <button
-                    onClick={() => handleAnalyze(selectedRequest, true)}
-                    disabled={aiLoading}
-                    className="text-[11px] font-bold text-violet-300 hover:text-violet-200 underline disabled:opacity-50 cursor-pointer"
+                    onClick={() => handleTreatWithAI(selectedRequest)}
+                    disabled={aiLoading || treatingAi}
+                    className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                   >
-                    {aiLoading ? 'Analyse en cours…' : selectedRequest.aiAnalysis.sourceHash !== undefined && aiError ? 'Réessayer l’analyse' : 'Réanalyser (la source a changé ou sur demande)'}
-                  </button>
-                </div>
-              ) : selectedRequest.aiAnalysis?.status === 'FAILED' || selectedRequest.aiAnalysis?.status === 'UNAVAILABLE' || selectedRequest.aiAnalysis?.status === 'STALE' ? (
-                <div className="space-y-2 text-xs">
-                  <p className="text-neutral-400">
-                    {selectedRequest.aiAnalysis.status === 'STALE'
-                      ? 'La demande a été modifiée depuis la dernière analyse.'
-                      : selectedRequest.aiAnalysis.status === 'UNAVAILABLE'
-                        ? 'Analyse IA non configurée côté serveur.'
-                        : 'La dernière analyse a échoué. La demande d’origine est conservée.'}
-                  </p>
-                  <button
-                    onClick={() => handleAnalyze(selectedRequest, true)}
-                    disabled={aiLoading}
-                    className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
-                  >
-                    {aiLoading ? 'Analyse en cours…' : 'Réessayer l’analyse'}
+                    {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
                   </button>
                 </div>
               ) : (
                 <div className="space-y-2 text-xs">
                   <p className="text-neutral-400 leading-relaxed">
-                    Aucune analyse pour l’instant. L’analyse résume la demande et détecte les informations manquantes pour l’arbitrage interne — sans jamais modifier les données source.
+                    L’IA lit et traite cette demande automatiquement (analyse, sélection du créneau optimal et attribution).
                   </p>
                   <button
-                    onClick={() => handleAnalyze(selectedRequest)}
-                    disabled={aiLoading}
-                    className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white font-bold text-[11px] transition cursor-pointer"
+                    onClick={() => handleTreatWithAI(selectedRequest)}
+                    disabled={aiLoading || treatingAi}
+                    className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                   >
-                    {aiLoading ? 'Analyse en cours…' : 'Analyser cette demande'}
+                    {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
                   </button>
                 </div>
               )}
