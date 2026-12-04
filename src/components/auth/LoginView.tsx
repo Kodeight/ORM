@@ -153,10 +153,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialRea
   };
 
   return (
-    <div className="min-h-screen bg-[#08080A] text-neutral-100 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden select-none">
+    <div className="min-h-lvh bg-[#08080A] text-neutral-100 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-x-clip select-none">
       {/* Refined subtle German ambient accents */}
       <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-neutral-900 via-red-600 to-amber-500/80" />
-      <div className="absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
+      <div className="hidden sm:block absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
       {/* Gold ambient glow: desktop-only. On the installed iPhone PWA it
           bled into the bottom safe area as an unwanted gold band. */}
       <div className="hidden sm:block absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
@@ -165,7 +165,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialRea
         initial={false}
         animate="visible"
         variants={animVariants}
-        className="w-full max-w-md bg-[#0B0B0D] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10 backdrop-blur-md"
+        className="w-full max-w-md bg-[#0B0B0D] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10"
       >
         {/* Brand Header — shared logo treatment */}
         <div className="flex flex-col items-center text-center mb-6">

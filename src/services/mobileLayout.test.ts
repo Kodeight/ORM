@@ -263,18 +263,28 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   // 12. iOS/PWA gray screen resume fix & tight standalone bottom spacing.
   const mainTsx = readRel('main.tsx');
   const indexHtmlContent = fs.existsSync(indexHtmlPath) ? fs.readFileSync(indexHtmlPath, 'utf-8') : '';
+  const viteConfigPath = path.resolve(process.cwd(), 'vite.config.ts');
+  const viteConfigContent = fs.existsSync(viteConfigPath) ? fs.readFileSync(viteConfigPath, 'utf-8') : '';
+  const rootCssBlock = (css.match(/#root\s*\{([^}]*)\}/) || [])[1] || '';
+  const htmlBodyCssBlock = (css.match(/html,\s*body\s*\{([^}]*)\}/) || [])[1] || '';
   check(
     'iOS/PWA surfaces stay opaque (no standalone backdrop-filter gray snapshot), span 100lvh, and tighten bottom nav gap',
     indexHtmlContent.includes('background-color: #08080a') &&
       indexHtmlContent.includes('min-height: 100lvh') &&
       css.includes('min-height: 100lvh') &&
-      css.includes('bottom: max(0.125rem, calc(env(safe-area-inset-bottom) - 1.375rem))') &&
+      css.includes('bottom: max(0.4375rem, calc(env(safe-area-inset-bottom) - 1.0625rem))') &&
       css.includes('.odak-header-surface') &&
+      css.includes('[class*="backdrop-blur"]') &&
+      rootCssBlock.includes('overflow-x: clip') &&
+      !htmlBodyCssBlock.includes('overflow-x: hidden') &&
       app.includes('syncThemeSurfaces') &&
       app.includes('visibilitychange') &&
       app.includes('pagehide') &&
       app.includes('pageshow') &&
       app.includes('requestAnimationFrame') &&
+      !app.includes("opacity = '0.999'") &&
+      dashboard.includes('active={!standaloneOrIOS}') &&
+      viteConfigContent.includes('manifest: false') &&
       !mainTsx.includes("controllerchange', () => {\n            if (refreshing) return;\n            refreshing = true;\n            window.location.reload()")
   );
 

@@ -19,18 +19,33 @@ export const ENTRANCE_OFFSET = 12;
 
 const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
 
+export function isStandaloneOrIOS(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { standalone?: boolean };
+  const standalone =
+    nav.standalone === true ||
+    (typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches);
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  return standalone || isIOS;
+}
+
 export const PageContainer: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
   className,
 }) => {
   const reduce = useReducedMotion();
+  const skipMotion = Boolean(reduce) || isStandaloneOrIOS();
   return (
     <motion.div
-      initial={reduce ? false : 'hidden'}
+      initial={skipMotion ? false : 'hidden'}
       animate="visible"
       variants={{
         hidden: { opacity: 1 },
-        visible: { opacity: 1, transition: { staggerChildren: reduce ? 0 : 0.04 } },
+        visible: { opacity: 1, transition: { staggerChildren: skipMotion ? 0 : 0.04 } },
       }}
       className={className}
     >
@@ -45,14 +60,15 @@ export const PageSection: React.FC<{
   [key: string]: unknown;
 }> = ({ children, className, ...rest }) => {
   const reduce = useReducedMotion();
+  const skipMotion = Boolean(reduce) || isStandaloneOrIOS();
   return (
     <motion.div
       variants={{
-        hidden: { opacity: 0.92, y: reduce ? 0 : Math.min(8, ENTRANCE_OFFSET) },
+        hidden: { opacity: skipMotion ? 1 : 0.92, y: skipMotion ? 0 : Math.min(8, ENTRANCE_OFFSET) },
         visible: {
           opacity: 1,
           y: 0,
-          transition: { duration: reduce ? 0 : 0.24, ease: EASE },
+          transition: { duration: skipMotion ? 0 : 0.24, ease: EASE },
         },
       }}
       className={className}

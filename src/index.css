@@ -111,6 +111,10 @@ html[data-theme="light"] {
     --font-mono: 'JetBrains Mono', monospace;
   }
   
+  html {
+    overscroll-behavior: none;
+  }
+
   html, body {
     font-family: var(--font-sans);
     min-height: 100%;
@@ -119,11 +123,6 @@ html[data-theme="light"] {
     color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    /* The app shell owns the entire viewport background — no browser/PWA-owned
-       strip should ever show through. Overscroll is disabled so the shell
-       background is always visible at the edges. */
-    overscroll-behavior: none;
-    overflow-x: hidden;
     /* -webkit-tap-highlight-color removed intentionally: native focus rings
        are preserved for accessibility. */
   }
@@ -138,13 +137,14 @@ html[data-theme="light"] {
 }
 
 /* The root always fills the viewport with the shell colour, so any downdrag
-   or background snapshot on iOS shows the exact app surface — never gray. */
+   or background snapshot on iOS shows the exact app surface — never gray.
+   Uses overflow-x: clip (not hidden) on mobile so WebKit never creates a nested
+   scroll container or breaks sticky headers / GPU tile rasterization. */
 #root {
   min-height: 100%;
   min-height: 100lvh;
   background-color: #08080a;
-  overscroll-behavior: none;
-  overflow-x: hidden;
+  overflow-x: clip;
   width: 100%;
 }
 html[data-theme="light"] #root {
@@ -604,7 +604,7 @@ html[data-theme="light"] .odak-modal-footer {
       padding-top: max(0.75rem, env(safe-area-inset-top));
     }
     .odak-mobile-capsule {
-      bottom: max(0.125rem, calc(env(safe-area-inset-bottom) - 1.375rem));
+      bottom: max(0.4375rem, calc(env(safe-area-inset-bottom) - 1.0625rem));
     }
   }
   /* Extra top breathing space only on shorter phones (e.g. iPhone SE, mini, 12/13/14,
@@ -1124,15 +1124,19 @@ html[data-theme="light"] .odak-mobile-capsule .group:hover .odak-mobile-nav-icon
 }
 
 /* iOS WebKit / Standalone PWA compositing guard:
-   Live CABackdropLayer (-webkit-backdrop-filter) and LiquidGlass SVG lenses
-   inside Web.app are purged when backgrounded into the App Switcher, causing
-   a solid gray (#4a5054 / #4e5659) snapshot & resume frame. Use crisp opaque
-   surfaces in standalone PWA and iOS WebKit while keeping blur on desktop. */
+   Live CABackdropLayer (-webkit-backdrop-filter), CSS isolation, and
+   LiquidGlass SVG lenses inside Web.app are purged when backgrounded into
+   the App Switcher, causing a solid gray (#4a5054 / #4e5659) snapshot &
+   resume frame. Use crisp opaque surfaces in standalone PWA and iOS WebKit
+   while keeping blur on desktop. */
 @media (display-mode: standalone) {
+  .odak-stage {
+    isolation: auto;
+  }
   .odak-glass {
     background-color: #111115;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
   .odak-liquid-host {
     background-color: #111115;
@@ -1147,27 +1151,43 @@ html[data-theme="light"] .odak-mobile-capsule .group:hover .odak-mobile-nav-icon
   }
   .odak-mobile-capsule {
     background: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
   .odak-header-surface {
     background-color: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .odak-modal-overlay,
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .orm-composer-shell {
+    background-color: #121216;
+  }
+  .orm-archive-drawer {
+    background-color: #0b0b0d;
   }
   html[data-theme="light"] .odak-glass,
   html[data-theme="light"] .odak-liquid-host,
   html[data-theme="light"] .odak-mobile-capsule,
-  html[data-theme="light"] .odak-header-surface {
+  html[data-theme="light"] .odak-header-surface,
+  html[data-theme="light"] .orm-composer-shell,
+  html[data-theme="light"] .orm-archive-drawer {
     background-color: #ffffff;
     background: #ffffff;
   }
 }
 @supports (-webkit-touch-callout: none) {
+  .odak-stage {
+    isolation: auto;
+  }
   .odak-glass {
     background-color: #111115;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
   .odak-liquid-host {
     background-color: #111115;
@@ -1182,94 +1202,31 @@ html[data-theme="light"] .odak-mobile-capsule .group:hover .odak-mobile-nav-icon
   }
   .odak-mobile-capsule {
     background: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
   .odak-header-surface {
     background-color: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .odak-modal-overlay,
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .orm-composer-shell {
+    background-color: #121216;
+  }
+  .orm-archive-drawer {
+    background-color: #0b0b0d;
   }
   html[data-theme="light"] .odak-glass,
   html[data-theme="light"] .odak-liquid-host,
   html[data-theme="light"] .odak-mobile-capsule,
-  html[data-theme="light"] .odak-header-surface {
-    background-color: #ffffff;
-    background: #ffffff;
-  }
-}
-
-/* iOS WebKit / Standalone PWA compositing guard:
-   Live CABackdropLayer (-webkit-backdrop-filter) and LiquidGlass SVG lenses
-   inside Web.app are purged when backgrounded into the App Switcher, causing
-   a solid gray (#4a5054 / #4e5659) snapshot & resume frame. Use crisp opaque
-   surfaces in standalone PWA and iOS WebKit while keeping blur on desktop. */
-@media (display-mode: standalone) {
-  .odak-glass {
-    background-color: #111115;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .odak-liquid-host {
-    background-color: #111115;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-  }
-  .odak-liquid-host > .ql-lens,
-  .odak-liquid-host > .ql-tint,
-  .odak-liquid-host > .ql-sheen,
-  .odak-liquid-host > .ql-rim,
-  .odak-liquid-host > .ql-noise {
-    display: none !important;
-  }
-  .odak-mobile-capsule {
-    background: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .odak-header-surface {
-    background-color: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  html[data-theme="light"] .odak-glass,
-  html[data-theme="light"] .odak-liquid-host,
-  html[data-theme="light"] .odak-mobile-capsule,
-  html[data-theme="light"] .odak-header-surface {
-    background-color: #ffffff;
-    background: #ffffff;
-  }
-}
-@supports (-webkit-touch-callout: none) {
-  .odak-glass {
-    background-color: #111115;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .odak-liquid-host {
-    background-color: #111115;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-  }
-  .odak-liquid-host > .ql-lens,
-  .odak-liquid-host > .ql-tint,
-  .odak-liquid-host > .ql-sheen,
-  .odak-liquid-host > .ql-rim,
-  .odak-liquid-host > .ql-noise {
-    display: none !important;
-  }
-  .odak-mobile-capsule {
-    background: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .odak-header-surface {
-    background-color: #0b0b0d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  html[data-theme="light"] .odak-glass,
-  html[data-theme="light"] .odak-liquid-host,
-  html[data-theme="light"] .odak-mobile-capsule,
-  html[data-theme="light"] .odak-header-surface {
+  html[data-theme="light"] .odak-header-surface,
+  html[data-theme="light"] .orm-composer-shell,
+  html[data-theme="light"] .orm-archive-drawer {
     background-color: #ffffff;
     background: #ffffff;
   }

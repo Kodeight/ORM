@@ -47,10 +47,12 @@ import { AppState } from './services/storage';
 import { shouldPausePolling } from './services/pollBackoff';
 import { useLanguage } from './i18n/LanguageContext';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
+import { isStandaloneOrIOS } from './components/layout/PageMotion';
 
 export default function App() {
   const { language, t } = useLanguage();
   const reduceMotion = useReducedMotion();
+  const disableRouteMotion = Boolean(reduceMotion) || isStandaloneOrIOS();
 
   // Authentication State — Initially unauthenticated until verified by server session
   const [isVerifyingSession, setIsVerifyingSession] = useState(true);
@@ -145,7 +147,6 @@ export default function App() {
   };
   // Appearance — Settings-only switch, persisted per device, dark default.
   const [theme, setTheme] = useState<'dark' | 'light'>(() => AppState.getTheme());
-  const [resumeTick, setResumeTick] = useState(0);
   const syncThemeSurfaces = useCallback((activeTheme: 'dark' | 'light') => {
     const bg = activeTheme === 'light' ? '#ffffff' : '#08080a';
     const root = document.documentElement;
@@ -171,38 +172,26 @@ export default function App() {
   }, [theme, syncThemeSurfaces]);
 
   // iOS Safari / standalone PWA snapshot & resume guard:
-  // 1. On hide/pagehide: flush opaque theme surfaces before UIKit snapshots.
-  // 2. On visible/pageshow: force a real compositor tile repaint on #root
-  //    using a sub-perceptual opacity flush (never transform, which alters fixed
-  //    containing blocks) so WebKit never stays on a gray snapshot layer.
+  // Synchronize opaque theme surfaces on visibilitychange/pagehide/pageshow
+  // without mutating #root opacity or forcing root re-renders (which promotes
+  // #root to an offscreen CALayer and triggers WebKit gray tiles on resume).
   useEffect(() => {
     let rafId = 0;
-    const flushRepaint = () => {
+    const syncOnResume = () => {
       syncThemeSurfaces(theme);
-      const rootEl = document.getElementById('root');
-      if (rootEl) {
-        rootEl.style.opacity = '0.999';
-        void rootEl.offsetHeight;
-        cancelAnimationFrame(rafId);
-        rafId = requestAnimationFrame(() => {
-          rootEl.style.opacity = '';
-          void rootEl.offsetHeight;
-        });
-      }
-      setResumeTick((n) => n + 1);
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        syncThemeSurfaces(theme);
+      });
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        syncThemeSurfaces(theme);
-      } else if (document.visibilityState === 'visible') {
-        flushRepaint();
-      }
+      syncOnResume();
     };
     const onPageHide = () => {
       syncThemeSurfaces(theme);
     };
-    const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted || document.visibilityState === 'visible') flushRepaint();
+    const onPageShow = () => {
+      syncOnResume();
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
@@ -1187,17 +1176,16 @@ export default function App() {
             Shared bottom rule (mobile): clears the 56px capsule with minimal
             breathing room. Desktop keeps lg:overflow-y-auto and lg:pb-0 / lg:pb-8. */}
         <main
-          data-resume-tick={resumeTick}
           className={`flex-1 lg:min-h-0 lg:overflow-y-auto ${currentSection === 'dashboard' ? 'bg-[#08080A] p-0 pb-[4.5rem] lg:pb-0' : 'p-4 sm:p-6 lg:p-8 pb-[4.75rem] lg:pb-8'}`}
         >
           <AnimatePresence initial={false}>
-            {/* Route-level opacity cross-fade reveal with opaque shell background. */}
+            {/* Route-level opacity cross-fade reveal with opaque shell background (instant on iOS/standalone). */}
             <motion.div
               key={currentSection}
-              initial={reduceMotion ? false : { opacity: 0.72 }}
+              initial={disableRouteMotion ? false : { opacity: 0.72 }}
               animate={{ opacity: 1 }}
-              exit={{ opacity: reduceMotion ? 1 : 0, transition: { duration: reduceMotion ? 0 : 0.14 } }}
-              transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.32, 0.72, 0, 1] }}
+              exit={{ opacity: disableRouteMotion ? 1 : 0, transition: { duration: disableRouteMotion ? 0 : 0.14 } }}
+              transition={{ duration: disableRouteMotion ? 0 : 0.22, ease: [0.32, 0.72, 0, 1] }}
               className="bg-[#08080A] min-h-full"
             >
             {currentSection === 'dashboard' && (

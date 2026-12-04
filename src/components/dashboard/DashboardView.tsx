@@ -47,7 +47,7 @@ import {
   useSessionSwitchReset,
   writeSessionFilters,
 } from '../../services/sessionFilterStorage';
-import { PageContainer, PageSection } from '../layout/PageMotion';
+import { isStandaloneOrIOS, PageContainer, PageSection } from '../layout/PageMotion';
 
 /**
  * Count-up number: animates from the previous value to the new one on first
@@ -152,6 +152,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     NEEDS_REVIEW: d.statusReview,
   };
   const reduceMotion = useReducedMotion();
+  const standaloneOrIOS = useMemo(() => isStandaloneOrIOS(), []);
 
   const sessionId = activeSession?.id;
 
@@ -388,6 +389,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 2. FILTER BAR — selective liquid glass over the dark stage */}
       <PageSection>
         <LiquidGlass
+          active={!standaloneOrIOS}
           config={{ material: 'regular', borderRadius: 12, appearance: 'dark', refractionMode: 'css' }}
           className="odak-liquid-host"
         >

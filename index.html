@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr" class="text-neutral-100 antialiased" style="min-height: 100%; min-height: 100lvh; background-color: #08080a; color-scheme: dark; overscroll-behavior: none;">
+<html lang="fr" class="text-neutral-100 antialiased" style="min-height: 100%; min-height: 100lvh; background-color: #08080a; color-scheme: dark;">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -10,6 +10,7 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#08080A" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ORM" />
@@ -19,6 +20,16 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <style>
+      html, body, #root {
+        min-height: 100%;
+        min-height: 100lvh;
+        background-color: #08080a;
+      }
+      html[data-theme="light"], html[data-theme="light"] body, html[data-theme="light"] #root {
+        background-color: #ffffff;
+      }
+    </style>
     <script>
       (function () {
         var isLight = false;
@@ -38,8 +49,8 @@
       })();
     </script>
   </head>
-  <body class="text-neutral-100 selection:bg-red-600 selection:text-white" style="min-height: 100%; min-height: 100lvh; background-color: #08080a; overscroll-behavior: none;">
-    <div id="root" style="min-height: 100%; min-height: 100lvh; background-color: #08080a; overscroll-behavior: none;"></div>
+  <body class="text-neutral-100 selection:bg-red-600 selection:text-white">
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
