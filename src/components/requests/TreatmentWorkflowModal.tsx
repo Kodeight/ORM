@@ -264,16 +264,30 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                   : t.treatment.groupUnresolved}
               </span>
             </div>
-            <div className="flex justify-between gap-3">
-              <span className="text-neutral-400">{t.treatment.resolvedLesson}</span>
-              <span className="font-semibold text-neutral-100 text-right">
-                {data.missedLesson?.found
-                  ? `${data.missedLesson.dayName || ''} ${data.missedLesson.date || ''} ${data.missedLesson.startTime || ''}${data.missedLesson.teacherName ? ` · ${data.missedLesson.teacherName}` : ''}${data.missedLesson.lessonTitle ? ` · ${data.missedLesson.lessonTitle}` : ''}`.trim()
-                  : data.missedLesson?.invalidDate
-                    ? `Date invalide dans le calendrier (${request.missedDateRaw || request.missedDate})`
-                    : t.treatment.lessonNotFound}
-              </span>
-            </div>
+            {data.missedLesson?.lessons && data.missedLesson.lessons.length > 1 ? (
+              <div className="space-y-1">
+                <span className="text-neutral-400">{t.treatment.resolvedLesson} ({data.missedLesson.lessons.length} dates)</span>
+                <div className="space-y-1 mt-1">
+                  {data.missedLesson.lessons.map((ls, idx) => (
+                    <div key={idx} className="text-xs bg-white/5 rounded p-2 border border-white/10 flex justify-between gap-2">
+                      <span className="font-mono text-neutral-300">{ls.date} ({ls.dayName})</span>
+                      <span className="font-semibold text-neutral-100 text-right">{ls.lessonTitle || 'Leçon'} · {ls.groupName}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-between gap-3">
+                <span className="text-neutral-400">{t.treatment.resolvedLesson}</span>
+                <span className="font-semibold text-neutral-100 text-right">
+                  {data.missedLesson?.found
+                    ? `${data.missedLesson.dayName || ''} ${data.missedLesson.date || ''} ${data.missedLesson.startTime || ''}${data.missedLesson.teacherName ? ` · ${data.missedLesson.teacherName}` : ''}${data.missedLesson.lessonTitle ? ` · ${data.missedLesson.lessonTitle}` : ''}`.trim()
+                    : data.missedLesson?.invalidDate
+                      ? `Date invalide dans le calendrier (${request.missedDateRaw || request.missedDate})`
+                      : t.treatment.lessonNotFound}
+                </span>
+              </div>
+            )}
             {data.missedLesson && !data.missedLesson.found && data.missedLesson.searchedDates && data.missedLesson.searchedDates.length > 0 && (
               <p className="text-[11px] text-neutral-400">
                 {t.treatment.searchedDates} {data.missedLesson.searchedDates.join(', ')}
@@ -328,7 +342,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 <button
                   onClick={handleTreatWithAI}
                   disabled={treatingAi || confirming}
-                  className="flex-1 min-w-[140px] py-2 rounded-lg border border-red-500/40 bg-red-600/15 hover:bg-red-600/25 disabled:opacity-50 text-red-100 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+                  className="flex-1 min-w-[140px] py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                 >
                   {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}

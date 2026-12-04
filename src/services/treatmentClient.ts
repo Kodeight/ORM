@@ -103,6 +103,16 @@ export interface ResolvedMissedLessonDTO {
   searchedDates?: string[];
   reason?: string;
   invalidDate?: boolean;
+  lessons?: Array<{
+    date?: string;
+    dayName?: string;
+    startTime?: string;
+    endTime?: string;
+    groupName?: string;
+    teacherName?: string;
+    lessonTitle?: string;
+    lessonNumber?: number;
+  }>;
 }
 
 export interface ResolvedScheduleDTO {

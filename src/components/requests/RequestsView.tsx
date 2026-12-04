@@ -1873,7 +1873,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <button
                     onClick={() => handleTreatWithAI(selectedRequest)}
                     disabled={aiLoading || treatingAi}
-                    className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                    className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                   >
                     {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
@@ -1887,7 +1887,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   <button
                     onClick={() => handleTreatWithAI(selectedRequest)}
                     disabled={aiLoading || treatingAi}
-                    className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                    className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                   >
                     {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
@@ -1899,115 +1899,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   {aiError}
                 </p>
               )}
-            </div>
-
-            {/* Direct treatment-status controls (compact selectable indicators) */}
-            <StatusControls
-              request={selectedRequest}
-              slots={slots}
-              onApplied={(updated, freshSlots) => {
-                if (onApplyServerTreatment) {
-                  onApplyServerTreatment(updated, freshSlots);
-                } else {
-                  onUpdateRequest(updated);
-                }
-                setSelectedRequest(updated);
-              }}
-            />
-
-            {/* Send to manual Exception Queue (explicit action + reason + audit) */}
-            {onSendToExceptions && (
-              <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
-                <span className="text-xs font-bold text-neutral-100">
-                  {t.exceptions.sendTitle}
-                </span>
-                {exceptionSent ? (
-                  <p className="text-[11px] font-bold text-emerald-300">{t.exceptions.sendConfirm} ✓</p>
-                ) : (
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={exceptionReason}
-                      onChange={(e) => setExceptionReason(e.target.value)}
-                      placeholder={t.exceptions.sendPlaceholder}
-                      className="flex-1 min-w-0 text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-red-500"
-                    />
-                    <button
-                      onClick={() => {
-                        onSendToExceptions(selectedRequest.id, exceptionReason);
-                        setExceptionSent(true);
-                      }}
-                      className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-bold transition cursor-pointer whitespace-nowrap"
-                    >
-                      {t.exceptions.sendAction}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Manual Availability Status Tracker */}
-            <div className="space-y-2 pt-2 border-t border-white/10">
-              <label className="text-xs font-bold text-neutral-100 flex items-center gap-1">
-                <UserCheck className="w-3.5 h-3.5 text-red-600" />
-                <span>{t.requests.availabilityTrackerTitle}</span>
-              </label>
-              <select
-                aria-label="Availability Status"
-                value={selectedRequest.availabilityStatus}
-                onChange={(e) =>
-                  handleAvailabilityChange(
-                    selectedRequest,
-                    e.target.value as AvailabilityStatus
-                  )
-                }
-                className="odak-select w-full"
-              >
-                <option value="NOT_CHECKED">{t.availability.NOT_CHECKED}</option>
-                <option value="CONTACT_ATTEMPTED">{t.availability.CONTACT_ATTEMPTED}</option>
-                <option value="AVAILABILITY_CONFIRMED">{t.availability.AVAILABILITY_CONFIRMED}</option>
-                <option value="ALTERNATIVE_REQUESTED">{t.availability.ALTERNATIVE_REQUESTED}</option>
-                <option value="BOOKING_APPROVED">{t.availability.BOOKING_APPROVED}</option>
-                <option value="BOOKING_CONFIRMED">{t.availability.BOOKING_CONFIRMED}</option>
-                <option value="CANCELLED_BY_STUDENT">{t.availability.CANCELLED_BY_STUDENT}</option>
-              </select>
-
-              {/* Notes textarea */}
-              <div className="pt-1">
-                <span className="text-[11px] text-neutral-400 block mb-1">{t.requests.telegramNotesLabel}</span>
-                <textarea
-                  value={selectedRequest.availabilityNotes || ''}
-                  onChange={(e) =>
-                    handleAvailabilityChange(
-                      selectedRequest,
-                      selectedRequest.availabilityStatus,
-                      e.target.value
-                    )
-                  }
-                  placeholder={t.requests.telegramNotesPlaceholder}
-                  rows={2}
-                  className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 focus:bg-black/60 focus:outline-none focus:ring-1 focus:ring-red-500 text-neutral-100"
-                />
-              </div>
-            </div>
-
-            {/* Audit Log Trail */}
-            <div className="pt-2 border-t border-white/10">
-              <span className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-2">
-                <History className="w-3.5 h-3.5 text-neutral-400" />
-                <span>{t.requests.auditTitle.replace('{count}', selectedRequest.auditLog.length.toString())}</span>
-              </span>
-              <div className="space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
-                {selectedRequest.auditLog.map((log) => (
-                  <div key={log.id} className="p-2 bg-white/5 rounded border border-white/10 text-neutral-400">
-                    <div className="flex justify-between font-semibold text-neutral-100">
-                      <span>{log.action}</span>
-                      <span className="text-neutral-400 font-mono text-[10px]">{log.timestamp}</span>
-                    </div>
-                    <p className="mt-0.5">{log.details}</p>
-                  </div>
-                ))}
-              </div>
             </div>
             </div>
 

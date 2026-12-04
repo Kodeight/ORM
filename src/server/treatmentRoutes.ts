@@ -78,6 +78,16 @@ export interface ResolvedMissedLesson {
   searchedDates?: string[];
   reason?: string;
   invalidDate?: boolean;
+  lessons?: Array<{
+    date?: string;
+    dayName?: string;
+    startTime?: string;
+    endTime?: string;
+    groupName?: string;
+    teacherName?: string;
+    lessonTitle?: string;
+    lessonNumber?: number;
+  }>;
 }
 
 /**
@@ -208,22 +218,32 @@ export function resolveMissedLesson(
     ? inScope.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
     : inScope;
   const pool = inGroup.length > 0 ? inGroup : inScope;
-  if (pool.length === 1) {
-    const l = pool[0];
+  if (pool.length >= 1) {
+    const primary = pool[0];
     return {
       found: true,
-      date: l.date,
-      dayName: l.dayName,
-      startTime: l.startTime,
-      endTime: l.endTime,
-      groupName: l.groupName,
-      teacherName: l.teacherName,
-      lessonTitle: l.lessonTitle,
-      lessonNumber: typeof (l as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as { lessonNumber: number }).lessonNumber : undefined,
+      date: primary.date,
+      dayName: primary.dayName,
+      startTime: primary.startTime,
+      endTime: primary.endTime,
+      groupName: primary.groupName,
+      teacherName: primary.teacherName,
+      lessonTitle: primary.lessonTitle,
+      lessonNumber: typeof (primary as { lessonNumber?: unknown }).lessonNumber === 'number' ? (primary as { lessonNumber: number }).lessonNumber : undefined,
       searchedDates: dates,
+      lessons: pool.map((l) => ({
+        date: l.date || '',
+        dayName: l.dayName,
+        startTime: l.startTime,
+        endTime: l.endTime,
+        groupName: l.groupName,
+        teacherName: l.teacherName,
+        lessonTitle: l.lessonTitle,
+        lessonNumber: typeof (l as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as { lessonNumber: number }).lessonNumber : undefined,
+      })),
     };
   }
-  return { found: false, reason: pool.length > 1 ? 'AMBIGUOUS_DATE' : 'NO_LESSON_ON_DATE', searchedDates: dates };
+  return { found: false, reason: 'NO_LESSON_ON_DATE', searchedDates: dates };
 }
 
 /**
