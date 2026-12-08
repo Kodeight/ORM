@@ -231,6 +231,57 @@ export interface AuditEvent {
   details: string;
 }
 
+export interface ConfirmedLessonAssignment {
+  missedIndex: number;
+  missedDate: string;
+  missedLessonTitle: string;
+  missedLessonNumber?: number;
+  sourceType: 'lesson' | 'slot';
+  lessonId?: string;
+  slotId?: string;
+  date: string;
+  dayName: string;
+  startTime: string;
+  endTime: string;
+  groupName: string;
+  teacherName: string;
+  lessonTitle: string;
+  persistedAt: string;
+  rationale?: string;
+}
+
+export interface UnresolvedMissedLesson {
+  missedIndex: number;
+  missedDateRaw?: string;
+  missedDate?: string;
+  missedLessonTitle?: string;
+  missedLessonNumber?: number;
+  reasonCode:
+    | 'AMBIGUOUS_DATE'
+    | 'INVALID_DATE'
+    | 'NO_PARSEABLE_DATE'
+    | 'NO_LESSON_IN_PLANNING'
+    | 'NO_ELIGIBLE_SLOT'
+    | 'CAPACITY_FULL'
+    | 'STUDENT_CONFLICT'
+    | 'AMBIGUOUS_LESSON'
+    | 'OUT_OF_SESSION';
+  reason: string;
+}
+
+export interface AITreatmentState {
+  status: 'PROCESSING' | 'PARTIALLY_TREATED' | 'TREATED' | 'FAILED';
+  totalMissedCount: number;
+  assignedCount: number;
+  unresolvedCount: number;
+  retryable: boolean;
+  startedAt?: string;
+  completedAt?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  summary: string;
+}
+
 export interface MakeUpRequest {
   id: string;
   schoolSessionId: string; // STRICT ISOLATION: e.g. "sess-sept-2026"
@@ -251,8 +302,12 @@ export interface MakeUpRequest {
   missedDate: string;
   /** Source date cell verbatim (trimmed); never truncated or fabricated. */
   missedDateRaw?: string;
-  /** Every parseable date from the source cell, as YYYY-MM-DD (source order). */
+  /** Every validated parseable date from the source cell, as YYYY-MM-DD (source order). */
   missedDates?: string[];
+  /** Unvalidated heuristic date candidates separated from validatedDates (e.g., uncertain text like "le 12 peut-être"). */
+  parsedDateCandidates?: string[];
+  /** Validation status of the student's date input. */
+  dateValidationStatus?: 'VALID' | 'AMBIGUOUS' | 'INVALID' | 'EMPTY';
   /** Source lesson cell verbatim (trimmed); '' when no lesson column exists. */
   missedLessonRaw?: string;
   reason: string;
@@ -283,6 +338,11 @@ export interface MakeUpRequest {
    * from the date value. A date is not a lesson: matching and displays
    * must never treat it as lesson content. */
   missedLessonFromDate?: boolean;
+
+  // Multi-lesson AI treatment persistence (one persisted assignment per missed lesson)
+  confirmedLessons?: ConfirmedLessonAssignment[];
+  unresolvedLessons?: UnresolvedMissedLesson[];
+  aiTreatmentState?: AITreatmentState;
 
   // AI analysis (Gemini) — optional intelligence layer, stored separately
   // from authoritative fields. Never the source of truth.

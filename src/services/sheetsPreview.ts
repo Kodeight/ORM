@@ -31,6 +31,8 @@ export type PreviewRow = ImportPreviewRow & {
   importCategory: 'NEW' | 'EXISTING' | 'UPDATED' | 'REJECTED';
   /** True when no lesson column existed and the label derives from the date. */
   lessonFromDate?: boolean;
+  parsedDateCandidates?: string[];
+  dateValidationStatus?: 'VALID' | 'AMBIGUOUS' | 'INVALID' | 'EMPTY';
 };
 
 export interface PreviewReport {
@@ -327,6 +329,8 @@ export function resolvePreviewRow(
     missedDate,
     missedDateRaw: dateFields.missedDateRaw,
     missedDates: dateFields.missedDates,
+    parsedDateCandidates: dateFields.parsedDateCandidates,
+    dateValidationStatus: dateFields.dateValidationStatus,
     missedLesson,
     missedLessonRaw,
     phone: phone || '—',
@@ -516,8 +520,10 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     missedLessonNumber: 0,
     missedLessonTitle: r.missedLesson,
     missedDate: r.missedDate,
-    missedDateRaw: r.missedDateRaw || '',
+    missedDateRaw: r.missedDateRaw ?? '',
     missedDates: r.missedDates && r.missedDates.length > 0 ? [...r.missedDates] : undefined,
+    parsedDateCandidates: r.parsedDateCandidates && r.parsedDateCandidates.length > 0 ? [...r.parsedDateCandidates] : undefined,
+    dateValidationStatus: r.dateValidationStatus,
     missedLessonRaw: r.missedLessonRaw || '',
     // The form-submitted absence reason passes through verbatim ('' when
     // unmapped, shown as "Motif non indiqué") — never a technical label.

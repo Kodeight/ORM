@@ -48,27 +48,224 @@ export function isChangedLesson(slot: TimetableSlot): boolean {
   return Boolean(slot.effectiveTimeChange || slot.manualEdit);
 }
 
+export type LessonCanonicalKind = 'lektion' | 'kapitel' | 'modul' | 'unit' | 'cours';
+
+export interface ParsedLessonSpecifier {
+  kind: LessonCanonicalKind;
+  number: number;
+  rangeEnd?: number;
+  rawMatch: string;
+  displayLabel: string;
+}
+
+export interface ParsedLessonQuery {
+  raw: string;
+  isLessonQuery: boolean;
+  isExploratorySimilar: boolean;
+  specifiers: ParsedLessonSpecifier[];
+  displayLabel: string;
+  remainingTokens: string[];
+}
+
+export function normalizeSearchFold(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/([a-z])(\d)/g, (full, ch, digit, offset, str) => {
+      // Preserve level/group codes like a1, a2, b1, b2 while splitting compound lesson tokens like lektion6 -> lektion 6
+      const before = str.slice(Math.max(0, offset - 12), offset + 1);
+      if (/(?:^|[^a-z])(lektion|lecon|lesson|kapitel|chapitre|modul|module|unite|unit|cours)$/i.test(before)) {
+        return `${ch} ${digit}`;
+      }
+      return full;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function canonicalKindFor(word: string): LessonCanonicalKind {
+  const w = word.toLowerCase();
+  if (w === 'kapitel' || w === 'chapitre') return 'kapitel';
+  if (w === 'modul' || w === 'module') return 'modul';
+  if (w === 'unit' || w === 'unite') return 'unit';
+  if (w === 'cours') return 'cours';
+  return 'lektion';
+}
+
+function displayPrefixFor(kind: LessonCanonicalKind): string {
+  switch (kind) {
+    case 'kapitel': return 'Kapitel';
+    case 'modul': return 'Modul';
+    case 'unit': return 'Unit';
+    case 'cours': return 'Cours';
+    default: return 'Lektion';
+  }
+}
+
+const LESSON_KIND_ALIASES: Record<LessonCanonicalKind, string[]> = {
+  lektion: ['lektion', 'lecon', 'lesson'],
+  kapitel: ['kapitel', 'chapitre'],
+  modul: ['modul', 'module'],
+  unit: ['unit', 'unite'],
+  cours: ['cours'],
+};
+
+const LESSON_SPECIFIER_RE =
+  /\b(lektions?|lecons?|lessons?|kapitels?|chapitres?|moduls?|modules?|unites?|units?|cours)\s*(?:(?:number|num(?:ero)?|n°|no|#)\s*)?[:.\-#]?\s*0*(\d{1,3})(?:\s*[-–]\s*0*(\d{1,3}))?\b/gi;
+
+const EXPLORATORY_SIMILAR_RE =
+  /\b(?:similar|proche|proches|similaire|similaires|related|voisin|voisins|voisine|voisines|close\s+to|nearby|around|equivalent|equivalents)\b/i;
+
+export function parseLessonQuery(query: string): ParsedLessonQuery {
+  const raw = String(query || '').trim();
+  const isExploratorySimilar = EXPLORATORY_SIMILAR_RE.test(
+    raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  );
+  const normalized = normalizeSearchFold(raw);
+  const specifiers: ParsedLessonSpecifier[] = [];
+  const consumedSpans: Array<[number, number]> = [];
+
+  for (const m of normalized.matchAll(LESSON_SPECIFIER_RE)) {
+    const rawWord = (m[1] || '').replace(/s$/i, '');
+    const kind = canonicalKindFor(rawWord);
+    const num = parseInt(m[2], 10);
+    if (!Number.isFinite(num)) continue;
+    const rangeEnd = m[3] ? parseInt(m[3], 10) : undefined;
+    const displayLabel = rangeEnd !== undefined
+      ? `${displayPrefixFor(kind)} ${num}-${rangeEnd}`
+      : `${displayPrefixFor(kind)} ${num}`;
+    specifiers.push({
+      kind,
+      number: num,
+      rangeEnd,
+      rawMatch: m[0],
+      displayLabel,
+    });
+    const idx = m.index ?? 0;
+    consumedSpans.push([idx, idx + m[0].length]);
+  }
+
+  let remainder = normalized;
+  if (consumedSpans.length > 0) {
+    let cursor = 0;
+    const chunks: string[] = [];
+    for (const [s, e] of consumedSpans) {
+      if (s > cursor) chunks.push(normalized.slice(cursor, s));
+      cursor = e;
+    }
+    if (cursor < normalized.length) chunks.push(normalized.slice(cursor));
+    remainder = chunks.join(' ');
+  }
+
+  const remainingTokens = remainder
+    .split(/\s+/)
+    .map((t) => t.replace(/^[:.,;!?()\[\]"']+|[:.,;!?()\[\]"']+$/g, ''))
+    .filter(Boolean);
+
+  return {
+    raw,
+    isLessonQuery: specifiers.length > 0,
+    isExploratorySimilar,
+    specifiers,
+    displayLabel: specifiers.map((s) => s.displayLabel).join(' '),
+    remainingTokens,
+  };
+}
+
+export function textMatchesLessonSpecifier(text: string, spec: ParsedLessonSpecifier): boolean {
+  const norm = normalizeSearchFold(text);
+  if (!norm) return false;
+  const aliases = LESSON_KIND_ALIASES[spec.kind].join('|');
+  if (spec.rangeEnd !== undefined) {
+    const reRange = new RegExp(
+      `\\b(?:${aliases})s?\\s*(?:(?:number|num(?:ero)?|n°|no|#)\\s*)?[:.\\-#]?\\s*0*${spec.number}\\s*[-–]\\s*0*${spec.rangeEnd}(?!\\d)`,
+      'i'
+    );
+    return reRange.test(norm);
+  }
+  const reExact = new RegExp(
+    `\\b(?:${aliases})s?\\s*(?:(?:number|num(?:ero)?|n°|no|#)\\s*)?[:.\\-#]?\\s*0*${spec.number}(?![\\d]|\\s*[-–]\\s*\\d)`,
+    'i'
+  );
+  return reExact.test(norm);
+}
+
+function haystackMatchesToken(haystack: string, token: string): boolean {
+  if (!token) return true;
+  if (/^\d+$/.test(token)) {
+    const num = parseInt(token, 10);
+    const numRe = new RegExp(`(?<!\\d)0*${num}(?!\\d)`);
+    return numRe.test(haystack);
+  }
+  return haystack.includes(token);
+}
+
 export function lessonMatchesQuery(slot: TimetableSlot, query: string): boolean {
-  const q = (query || '').trim().toLowerCase();
+  const q = (query || '').trim();
   if (!q) return true;
-  const haystack = [
-    slot.lessonTitle || '',
-    slot.teacherName || '',
-    slot.groupName || '',
-    slot.groupId || '',
-    slot.level || '',
-    slot.date || '',
-    slot.dayName || '',
-    slot.startTime || '',
-    slot.endTime || '',
-    slot.category || '',
-  ]
-    .join(' ')
-    .toLowerCase();
-  return q
+  const parsed = parseLessonQuery(q);
+  const haystack = normalizeSearchFold(
+    [
+      slot.lessonTitle || '',
+      slot.teacherName || '',
+      slot.groupName || '',
+      slot.groupId || '',
+      slot.level || '',
+      slot.date || '',
+      slot.dayName || '',
+      slot.startTime || '',
+      slot.endTime || '',
+      slot.category || '',
+    ].join(' ')
+  );
+
+  if (parsed.isLessonQuery) {
+    const titleStr = slot.lessonTitle || '';
+    if (!parsed.specifiers.every((spec) => textMatchesLessonSpecifier(titleStr, spec))) {
+      return false;
+    }
+    return parsed.remainingTokens.every((tok) => haystackMatchesToken(haystack, tok));
+  }
+
+  return normalizeSearchFold(q)
     .split(/\s+/)
     .filter(Boolean)
-    .every((token) => haystack.includes(token));
+    .every((token) => haystackMatchesToken(haystack, token));
+}
+
+export function requestMatchesSearchQuery(req: MakeUpRequest, query: string): boolean {
+  const q = (query || '').trim();
+  if (!q) return true;
+  const parsed = parseLessonQuery(q);
+  const haystack = normalizeSearchFold(
+    [
+      req.id || '',
+      req.studentName || '',
+      req.studentPhone || '',
+      req.studentEmail || '',
+      req.missedLessonTitle || '',
+      req.missedDateRaw || '',
+      req.missedDate || '',
+      req.regularTeacherName || '',
+      req.level || '',
+      req.regularGroupId || '',
+      req.submittedGroup || '',
+    ].join(' ')
+  );
+
+  if (parsed.isLessonQuery) {
+    const lessonHay = [req.missedLessonTitle || '', req.missedLessonRaw || ''].join(' ');
+    if (!parsed.specifiers.every((spec) => textMatchesLessonSpecifier(lessonHay, spec))) {
+      return false;
+    }
+    return parsed.remainingTokens.every((tok) => haystackMatchesToken(haystack, tok));
+  }
+
+  return normalizeSearchFold(q)
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((token) => haystackMatchesToken(haystack, token));
 }
 
 export function filterPlanningLessons(slots: TimetableSlot[], f: PlanningFilter): TimetableSlot[] {
@@ -809,6 +1006,9 @@ export function categorizeRequest(
   todayISO = ''
 ): TreatmentCategory {
   if (req.status === 'CANCELLED' || req.sourceStatus === 'rejected') return 'REJECTED';
+  // Partial or failed AI treatment must NEVER be misclassified as fully planned/treated.
+  if (req.aiTreatmentState?.status === 'PARTIALLY_TREATED') return 'NEEDS_REVIEW';
+  if (req.aiTreatmentState?.status === 'FAILED') return 'NEEDS_REVIEW';
   if (req.sourceStatus === 'planned_today') return 'PLANNED_TODAY';
   if (req.sourceStatus === 'planned_other_day') return 'PLANNED_OTHER';
   if (req.status === 'COMPLETED') return 'PLANNED_OTHER';
@@ -1533,7 +1733,7 @@ export function normalizeGroupName(value: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/^(?:GROUPE?|GROUP)(?:[._\-\s]+|$)/, '')
-    .replace(/[._\-/]+/g, ' ')
+    .replace(/[._\-/()[\]]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -2195,4 +2395,41 @@ export function resolveGroupAgainstPlanning(
   }
 
   return { state: 'unmatched', candidates: [], parsed, source: 'none' };
+}
+
+/**
+ * Identifies whether two MakeUpRequest records belong to the same student
+ * across both canonical student IDs and Google Sheets imported rows
+ * (`stu-imp-<row>`), matching by studentId, email, phone suffix, or full name.
+ */
+export function isSameStudent(
+  a: Pick<MakeUpRequest, 'studentId' | 'studentName' | 'studentPhone' | 'studentEmail'>,
+  b: Pick<MakeUpRequest, 'studentId' | 'studentName' | 'studentPhone' | 'studentEmail'>
+): boolean {
+  const idA = (a.studentId || '').trim();
+  const idB = (b.studentId || '').trim();
+  if (idA && idB && !idA.startsWith('stu-imp-') && !idB.startsWith('stu-imp-') && idA === idB) {
+    return true;
+  }
+  const emailA = (a.studentEmail || '').trim().toLowerCase();
+  const emailB = (b.studentEmail || '').trim().toLowerCase();
+  if (emailA && emailB && emailA === emailB) return true;
+
+  const normPhone = (p?: string) => (p || '').replace(/\D+/g, '').slice(-9);
+  const pA = normPhone(a.studentPhone);
+  const pB = normPhone(b.studentPhone);
+  if (pA.length >= 8 && pB.length >= 8 && pA === pB) return true;
+
+  const normName = (n?: string) =>
+    (n || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const nA = normName(a.studentName);
+  const nB = normName(b.studentName);
+  if (!nA || !nB || nA !== nB) return false;
+  if (pA.length >= 8 && pB.length >= 8 && pA !== pB) return false;
+  return true;
 }

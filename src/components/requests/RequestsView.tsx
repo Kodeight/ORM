@@ -2,31 +2,42 @@ import React, { useState, useEffect } from 'react';
 import {
   Search,
   ClipboardList,
-  Video,
   X,
-  MessageSquare,
-  History,
-  UserCheck,
   FileSpreadsheet,
   Edit,
   Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import {
-  AvailabilityStatus,
   MakeUpRequest,
   MakeUpSlot,
   RequestStatus,
   SchoolSession,
   TimetableSlot,
-  ZoomLinkStatus,
 } from '../../types';
 import { TreatmentWorkflowModal } from './TreatmentWorkflowModal';
 import { BulkTreatmentModal } from './BulkTreatmentModal';
 import { SchedulingRuleConfig } from '../../services/schedulingEngine';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { getTodayInAlgiers } from '../../services/sessionService';
-import { extractMentionedDates } from '../../services/dateText';
-import { categorizeRequest, displayLessonTitle, displaySourceNumber, formatGroupWithLevel, isAwaitingTreatment, matchesLevelFilter, partitionBulkStatusResults, resolveGroupAgainstPlanning, sortRequests, treatmentRowClass as treatmentRowClassFor, type TreatmentCategory, type RequestSortKey } from '../../services/planningManage';
+import { analyzeMissedDateSegments } from '../../services/dateText';
+import {
+  categorizeRequest,
+  displayLessonTitle,
+  displaySourceNumber,
+  formatGroupWithLevel,
+  isAwaitingTreatment,
+  matchesLevelFilter,
+  partitionBulkStatusResults,
+  requestMatchesSearchQuery,
+  resolveGroupAgainstPlanning,
+  sortRequests,
+  treatmentRowClass as treatmentRowClassFor,
+  type TreatmentCategory,
+  type RequestSortKey,
+} from '../../services/planningManage';
 import {
   clearSessionFilters,
   FILTER_STORAGE_KEYS,
@@ -37,7 +48,7 @@ import {
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { ModalShell } from '../layout/ModalShell';
-import { AIClient } from '../../services/aiClient';
+import { AIClient, type BatchTreatResponse } from '../../services/aiClient';
 import { TreatmentClient } from '../../services/treatmentClient';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
@@ -53,160 +64,27 @@ const TREATMENT_CATEGORIES: TreatmentCategory[] = [
 
 const DIRECT_STATUS_ORDER: DirectStatus[] = ['UNTREATED', 'PLANNED_TODAY', 'PLANNED_OTHER', 'REJECTED'];
 
-/** Every requested date, in source order; resolves stored short dates dynamically while preserving raw text. */
+/** Every validated date, in source order; preserves uncertain/ambiguous raw text verbatim without guessing. */
 function formatMissedDates(req: MakeUpRequest): string {
-  const parsed =
-    req.missedDates && req.missedDates.length > 0
-      ? req.missedDates
-      : extractMentionedDates(req.missedDateRaw || req.missedDate || '', { allowBareDay: true });
-  if (parsed.length > 0) {
-    const raw = (req.missedDateRaw || '').trim();
-    const formatted = parsed.join(' · ');
-    return raw && !parsed.includes(raw) ? `${formatted} (${raw})` : formatted;
+  const raw = (req.missedDateRaw ?? req.missedDate ?? '').trim();
+  if (
+    Array.isArray(req.missedDates) &&
+    req.missedDates.length > 0 &&
+    req.dateValidationStatus !== 'AMBIGUOUS' &&
+    req.dateValidationStatus !== 'INVALID'
+  ) {
+    const formatted = req.missedDates.join(' · ');
+    return raw && !req.missedDates.includes(raw) ? `${formatted} (${raw})` : formatted;
+  }
+  const segs = analyzeMissedDateSegments(raw, { allowBareDay: true });
+  const validDates = segs.filter((s) => s.status === 'VALID').flatMap((s) => s.validatedDates);
+  const hasNonValid = segs.some((s) => s.status !== 'VALID');
+  if (validDates.length > 0 && !hasNonValid) {
+    const formatted = validDates.join(' · ');
+    return raw && !validDates.includes(raw) ? `${formatted} (${raw})` : formatted;
   }
   return req.missedDateRaw || req.missedDate || '';
 }
-
-/**
- * Four compact selectable treatment-status indicators (radiogroup). Selection
- * persists through the existing treatment backend immediately (no extra
- * confirmation for routine changes); failures never touch persisted state.
- * Fully undo-compatible via the parent history. AI interpretation status is
- * never read or written here.
- */
-const StatusControls: React.FC<{
-  request: MakeUpRequest;
-  slots: MakeUpSlot[];
-  onApplied: (updated: MakeUpRequest, freshSlots: MakeUpSlot[]) => void;
-}> = ({ request, slots, onApplied }) => {
-  const { t } = useLanguage();
-  const [busy, setBusy] = useState<DirectStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [savedFlash, setSavedFlash] = useState(false);
-  const [otherDate, setOtherDate] = useState(() =>
-    /^\d{4}-\d{2}-\d{2}$/.test(request.scheduledDate || '')
-      ? (request.scheduledDate as string)
-      : new Date(new Date(`${getTodayInAlgiers()}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
-  );
-  const btnRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    setError(null);
-    setSavedFlash(false);
-    setOtherDate(
-      /^\d{4}-\d{2}-\d{2}$/.test(request.scheduledDate || '')
-        ? (request.scheduledDate as string)
-        : new Date(new Date(`${getTodayInAlgiers()}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
-    );
-  }, [request.id]);
-
-  const current = categorizeRequest(request, slots, getTodayInAlgiers());
-  const labels: Record<DirectStatus, string> = {
-    UNTREATED: t.treatment.statusUntreated,
-    PLANNED_TODAY: t.treatment.statusToday,
-    PLANNED_OTHER: t.treatment.statusOther,
-    REJECTED: t.treatment.statusRejected,
-  };
-  const dots: Record<DirectStatus, string | null> = {
-    UNTREATED: null,
-    PLANNED_TODAY: 'bg-emerald-500',
-    PLANNED_OTHER: 'bg-amber-400',
-    REJECTED: 'bg-red-500',
-  };
-
-  const apply = async (value: DirectStatus) => {
-    if (busy) return;
-    setBusy(value);
-    setError(null);
-    setSavedFlash(false);
-    try {
-      const res = await TreatmentClient.setStatus(
-        request.id,
-        value,
-        value === 'PLANNED_OTHER' ? otherDate : undefined
-      );
-      onApplied(res.request, res.slots);
-      setSavedFlash(true);
-      window.setTimeout(() => setSavedFlash(false), 2500);
-    } catch (err: any) {
-      setError(err.serverMessage || t.treatment.statusFailed);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const onKeyDown = (e: React.KeyboardEvent, index: number) => {
-    const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
-    if (dir === 0) return;
-    e.preventDefault();
-    const next = (index + dir + DIRECT_STATUS_ORDER.length) % DIRECT_STATUS_ORDER.length;
-    btnRefs.current[next]?.focus();
-    void apply(DIRECT_STATUS_ORDER[next]);
-  };
-
-  return (
-    <div className="rounded-xl border border-white/10 p-3.5 space-y-2">
-      <span className="text-xs font-bold text-neutral-100">{t.treatment.statusTitle}</span>
-      <div role="radiogroup" aria-label={t.treatment.statusTitle} className="grid grid-cols-2 gap-1.5">
-        {DIRECT_STATUS_ORDER.map((value, i) => {
-          const checked = current === value;
-          return (
-            <button
-              key={value}
-              ref={(el) => {
-                btnRefs.current[i] = el;
-              }}
-              role="radio"
-              aria-checked={checked}
-              disabled={busy !== null}
-              onClick={() => void apply(value)}
-              onKeyDown={(e) => onKeyDown(e, i)}
-              className={`inline-flex items-center gap-1.5 px-2 py-2 min-h-[44px] rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:cursor-wait ${
-                checked
-                  ? 'border-red-500/60 bg-red-500/10 text-white'
-                  : 'border-white/10 bg-white/5 text-neutral-300 hover:border-white/25 hover:text-white'
-              }`}
-            >
-              {dots[value] ? (
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[value]}`} aria-hidden="true" />
-              ) : (
-                <span className="w-1.5 h-1.5 rounded-full shrink-0 border border-neutral-500" aria-hidden="true" />
-              )}
-              <span className="truncate">{busy === value ? t.treatment.statusSaving : labels[value]}</span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="flex items-center gap-2">
-        <label htmlFor="status-other-date" className="text-[11px] text-neutral-400 shrink-0">
-          {t.treatment.statusOtherDate}
-        </label>
-        <input
-          id="status-other-date"
-          type="date"
-          value={otherDate}
-          onChange={(e) => setOtherDate(e.target.value)}
-          className="flex-1 min-w-0 text-xs p-1.5 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-red-500"
-        />
-      </div>
-      {request.scheduledDate && (
-        <p className="text-[11px] text-neutral-400">
-          {t.treatment.scheduledOn} <span className="font-bold text-white font-mono">{request.scheduledDate}</span>
-        </p>
-      )}
-      {error && (
-        <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5" role="alert">
-          {error}
-        </p>
-      )}
-      {savedFlash && !error && (
-        <p className="text-[11px] font-bold text-emerald-300" role="status">
-          {t.treatment.statusSaved}
-        </p>
-      )}
-    </div>
-  );
-};
 
 interface RequestsViewProps {
   requests: MakeUpRequest[];
@@ -234,11 +112,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   slots,
   timetable,
   activeSession,
-  schedulingConfig,
+  schedulingConfig: _schedulingConfig,
   onUpdateRequest,
   onBulkUpdate,
   onApplyServerTreatment,
-  onSendToExceptions,
+  onSendToExceptions: _onSendToExceptions,
   onNavigateToImports,
   initialFilter,
   initialSearchQuery = '',
@@ -405,10 +283,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     };
   }, [selectedRequest?.id]);
 
-  // AI analysis state (per selected request — no auto-fetch on render)
-  const [aiLoading, setAiLoading] = useState(false);
+  // Direct automatic AI treatment state (per request + batch)
   const [aiError, setAiError] = useState<string | null>(null);
   const [treatingAi, setTreatingAi] = useState(false);
+  const [batchAiBusy, setBatchAiBusy] = useState(false);
+  const [batchAiError, setBatchAiError] = useState<string | null>(null);
+  const [batchAiReport, setBatchAiReport] = useState<BatchTreatResponse | null>(null);
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
@@ -418,8 +298,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [treatWorkflow, setTreatWorkflow] = useState<MakeUpRequest | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
-  const [exceptionReason, setExceptionReason] = useState('');
-  const [exceptionSent, setExceptionSent] = useState(false);
 
   // Group correction inline-edit state (pencil icon beside submitted group).
   const [groupEditMode, setGroupEditMode] = useState(false);
@@ -446,8 +324,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   useEffect(() => {
     setAiError(null);
     setMatchMsg(null);
-    setExceptionReason('');
-    setExceptionSent(false);
   }, [selectedRequest?.id]);
 
   // Advisory group-match suggestion: deterministic or AI-backed, stored
@@ -559,20 +435,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     if (treatmentFilter !== 'ALL' && categorizeRequest(req, slots, getTodayInAlgiers()) !== treatmentFilter) {
       return false;
     }
-    // Search query — broad: id, name, phone, lesson, teacher, level, group, submittedGroup
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const match =
-        req.id.toLowerCase().includes(q) ||
-        req.studentName.toLowerCase().includes(q) ||
-        req.studentPhone.toLowerCase().includes(q) ||
-        req.missedLessonTitle.toLowerCase().includes(q) ||
-        (req.missedDateRaw || '').toLowerCase().includes(q) ||
-        req.regularTeacherName.toLowerCase().includes(q) ||
-        (req.level || '').toLowerCase().includes(q) ||
-        (req.regularGroupId || '').toLowerCase().includes(q) ||
-        (req.submittedGroup || '').toLowerCase().includes(q);
-      if (!match) return false;
+    // Exact, deterministic search across lesson numbers/titles, student, phone, level, group, dates
+    if (searchQuery.trim() && !requestMatchesSearchQuery(req, searchQuery)) {
+      return false;
     }
     return true;
   });
@@ -827,124 +692,66 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     persistLayout(order, colWidths);
   };
 
-  // Action: Save Availability Change
-  const handleAvailabilityChange = (
-    req: MakeUpRequest,
-    newAvail: AvailabilityStatus,
-    notes?: string
-  ) => {
-    let nextStatus: RequestStatus = req.status;
-    if (newAvail === 'CONTACT_ATTEMPTED' && req.status === 'NEW') {
-      nextStatus = 'AWAITING_STUDENT';
-    } else if (newAvail === 'AVAILABILITY_CONFIRMED' && (req.status === 'AWAITING_STUDENT' || req.status === 'READY_FOR_REVIEW')) {
-      nextStatus = 'APPROVED';
-    } else if (newAvail === 'BOOKING_CONFIRMED') {
-      nextStatus = 'CONFIRMED';
-    } else if (newAvail === 'CANCELLED_BY_STUDENT') {
-      nextStatus = 'CANCELLED';
-    }
-
-    const updated: MakeUpRequest = {
-      ...req,
-      availabilityStatus: newAvail,
-      availabilityNotes: notes !== undefined ? notes : req.availabilityNotes,
-      status: nextStatus,
-      auditLog: [
-        {
-          id: 'aud-' + Date.now(),
-          timestamp: new Date().toLocaleString(),
-          action: 'AVAILABILITY_UPDATE',
-          performedBy: t.common.coordinator,
-          details: `${newAvail}${notes ? ` (Notes: ${notes})` : ''}`,
-        },
-        ...req.auditLog,
-      ],
-    };
-    onUpdateRequest(updated);
-    if (selectedRequest && selectedRequest.id === req.id) {
-      setSelectedRequest(updated);
-    }
-  };
-
-  // Action: Update Zoom Link & Status
-  const handleUpdateZoom = (
-    req: MakeUpRequest,
-    zoomLink: string,
-    zoomStatus: ZoomLinkStatus
-  ) => {
-    const updated: MakeUpRequest = {
-      ...req,
-      zoomLink,
-      zoomStatus,
-      zoomSentAt: zoomStatus === 'SENT' ? new Date().toLocaleString() : req.zoomSentAt,
-      status: zoomStatus === 'SENT' ? 'CONFIRMED' : req.status,
-      auditLog: [
-        {
-          id: 'aud-' + Date.now(),
-          timestamp: new Date().toLocaleString(),
-          action: 'ZOOM_UPDATE',
-          performedBy: t.common.coordinator,
-          details: `${zoomStatus} : ${zoomLink}`,
-        },
-        ...req.auditLog,
-      ],
-    };
-    onUpdateRequest(updated);
-    if (selectedRequest && selectedRequest.id === req.id) {
-      setSelectedRequest(updated);
-    }
-  };
-
-  // Action: AI analysis (explicit click only — never on render/refresh)
-  const handleAnalyze = async (req: MakeUpRequest, retry = false) => {
-    if (aiLoading) return;
-    setAiLoading(true);
-    setAiError(null);
-    try {
-      const res = retry
-        ? await AIClient.retryAnalysis(req.id)
-        : await AIClient.analyzeRequest(req.id);
-      if (res.request) {
-        onUpdateRequest(res.request);
-        setSelectedRequest(res.request);
-      }
-    } catch (err: any) {
-      if (err.message === 'UNAUTHORIZED') {
-        setAiError('Session expirée. Reconnectez-vous.');
-      } else if (err.analysis) {
-        // Server retained the request and marked analysis FAILED.
-        onUpdateRequest({ ...req, aiAnalysis: err.analysis });
-        setSelectedRequest({ ...req, aiAnalysis: err.analysis });
-        setAiError(err.serverMessage || 'Analyse IA impossible pour le moment.');
-      } else {
-        setAiError(err.serverMessage || 'Analyse IA indisponible. Demande conservée.');
-      }
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
   const handleTreatWithAI = async (req: MakeUpRequest) => {
     if (treatingAi) return;
     setTreatingAi(true);
     setAiError(null);
     try {
       const res = await AIClient.treatRequest(req.id, language);
-      if (res.treated && res.request) {
-        onUpdateRequest(res.request);
+      if (res.request) {
+        if (res.slots && onApplyServerTreatment) {
+          onApplyServerTreatment(res.request, res.slots);
+        } else {
+          onUpdateRequest(res.request);
+        }
         setSelectedRequest(res.request);
+      }
+      if (res.treated || res.partial || res.alreadyTreated) {
         setAiError(null);
       } else {
-        if (res.request) {
-          onUpdateRequest(res.request);
-          setSelectedRequest(res.request);
-        }
         setAiError(res.reason || t.treatment.aiNeedsReviewBanner);
       }
     } catch (err: any) {
       setAiError(err.serverMessage || t.treatment.aiUnavailable);
     } finally {
       setTreatingAi(false);
+    }
+  };
+
+  const handleBatchTreatWithAI = async (overrideIds?: string[]) => {
+    if (batchAiBusy) return;
+    const idsToRun = overrideIds && overrideIds.length > 0
+      ? overrideIds
+      : selectedVisibleIds.length > 0
+        ? selectedVisibleIds
+        : undefined;
+    setBatchAiBusy(true);
+    setBatchAiError(null);
+    try {
+      const res = await AIClient.treatBatch({
+        requestIds: idsToRun,
+        sessionId: activeSession?.id,
+        language,
+      });
+      const updatedReqs = res.results
+        .map((r) => r.outcome.request)
+        .filter((r): r is MakeUpRequest => Boolean(r));
+      if (updatedReqs.length > 0) {
+        if (onBulkUpdate) onBulkUpdate(updatedReqs);
+        else updatedReqs.forEach(onUpdateRequest);
+      }
+      setBatchAiReport(res);
+      // Deselect fully treated rows, keep partial/failed rows selectable for instant retry
+      const retryIds = new Set(
+        res.results
+          .filter((r) => r.outcome.status === 'PARTIALLY_TREATED' || r.outcome.status === 'FAILED')
+          .map((r) => r.requestId)
+      );
+      setSelectedIds(retryIds);
+    } catch (err: any) {
+      setBatchAiError(err.serverMessage || t.treatment.aiUnavailable);
+    } finally {
+      setBatchAiBusy(false);
     }
   };
 
@@ -1021,6 +828,23 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   // stuck rows keep their red row tint for visibility.
   const renderTreatmentBadge = (req: MakeUpRequest) => {
     const cat = categorizeRequest(req, slots, getTodayInAlgiers());
+    const aiState = req.aiTreatmentState;
+    if (aiState?.status === 'PARTIALLY_TREATED') {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-200 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-400" aria-hidden="true" />
+          {t.treatment.partialTreated} ({aiState.assignedCount}/{aiState.totalMissedCount})
+        </span>
+      );
+    }
+    if (aiState?.status === 'FAILED' && (cat === 'UNTREATED' || cat === 'NEEDS_REVIEW')) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-200 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-rose-500" aria-hidden="true" />
+          {t.treatment.aiFailedRetry}
+        </span>
+      );
+    }
     const dots: Record<TreatmentCategory, string | null> = {
       UNTREATED: null,
       REJECTED: 'bg-red-500',
@@ -1306,6 +1130,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               {t.bulk.bulkStatusApply}
             </button>
             <button
+              onClick={() => void handleBatchTreatWithAI()}
+              disabled={batchAiBusy}
+              className="flex-1 sm:flex-none px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap inline-flex items-center justify-center gap-1.5 shadow-md"
+            >
+              {batchAiBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {batchAiBusy
+                ? t.bulk.aiBatchRunning
+                : selectedVisibleIds.length > 0
+                  ? `${t.bulk.aiBatchAction} (${selectedVisibleIds.length})`
+                  : t.bulk.aiBatchAction}
+            </button>
+            <button
               onClick={() => setBulkOpen(true)}
               disabled={selectedVisibleIds.length === 0}
               className="flex-1 sm:flex-none px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap"
@@ -1313,6 +1149,75 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               {t.bulk.action} ({selectedVisibleIds.length})
             </button>
           </div>
+
+          {batchAiError && (
+            <p role="alert" className="w-full text-[11px] font-semibold rounded-lg px-2.5 py-1.5 text-red-200 bg-red-500/15 border border-red-500/30">
+              {batchAiError}
+            </p>
+          )}
+
+          {batchAiReport && (
+            <div className="w-full rounded-xl border border-purple-500/30 bg-purple-500/10 p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-purple-200">{t.bulk.aiReportTitle}</p>
+                <div className="flex items-center gap-2">
+                  {batchAiReport.results.some((r) => r.outcome.status === 'FAILED' || r.outcome.status === 'PARTIALLY_TREATED') && (
+                    <button
+                      type="button"
+                      disabled={batchAiBusy}
+                      onClick={() =>
+                        void handleBatchTreatWithAI(
+                          batchAiReport.results
+                            .filter((r) => r.outcome.status === 'FAILED' || r.outcome.status === 'PARTIALLY_TREATED')
+                            .map((r) => r.requestId)
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" /> {t.treatment.retryWithAi}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setBatchAiReport(null)}
+                    className="text-neutral-400 hover:text-white text-[11px] cursor-pointer"
+                  >
+                    {t.bulk.aiReportClose}
+                  </button>
+                </div>
+              </div>
+              <p className="text-neutral-200">
+                {t.bulk.aiReportSummary
+                  .replace('{processed}', String(batchAiReport.requestsProcessed))
+                  .replace('{assigned}', String(batchAiReport.totalLessonsAssigned))
+                  .replace('{partial}', String(batchAiReport.requestsPartiallyTreated))
+                  .replace('{failed}', String(batchAiReport.requestsFailed))}
+              </p>
+              {batchAiReport.results.length > 0 && (
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pt-1">
+                  {batchAiReport.results.map((r) => (
+                    <div key={r.requestId} className="rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white truncate">{r.studentName}</p>
+                        <p className="text-[11px] text-neutral-300 leading-snug">{r.outcome.reason}</p>
+                      </div>
+                      <span
+                        className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          r.outcome.status === 'TREATED' || r.outcome.alreadyTreated
+                            ? 'bg-emerald-500/20 text-emerald-200'
+                            : r.outcome.status === 'PARTIALLY_TREATED'
+                              ? 'bg-amber-500/20 text-amber-200'
+                              : 'bg-rose-500/20 text-rose-200'
+                        }`}
+                      >
+                        {r.outcome.assignedCount ?? 0}/{r.outcome.totalMissedCount ?? 0}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {(bulkStatusMsg || bulkStatusError) && (
             <p
@@ -1819,81 +1724,96 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               )}
             </div>
 
-            {/* AI Analysis Card — advisory interpretation, never authoritative */}
-            <div className="rounded-xl border border-violet-500/30 bg-violet-500/15 p-3.5 space-y-2.5">
+            {/* Automatic Multi-Lesson AI Treatment Card */}
+            <div className="rounded-xl border border-violet-500/30 bg-violet-500/15 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold flex items-center gap-1.5 text-violet-200">
                   <ClipboardList className="w-4 h-4" /> {t.requests.aiTitle}
                 </span>
-                {selectedRequest.aiAnalysis?.status === 'AVAILABLE' && (
-                  <span className="text-[10px] text-neutral-400 font-mono shrink-0">
-                    {t.requests.aiAnalyzedOn.replace('{date}', selectedRequest.aiAnalysis.analyzedAt.slice(0, 10))}
+                {selectedRequest.aiTreatmentState?.status === 'TREATED' && (
+                  <span className="text-[10px] font-bold text-emerald-200 bg-emerald-500/20 px-2 py-0.5 rounded">
+                    ✓ {selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount}
+                  </span>
+                )}
+                {selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' && (
+                  <span className="text-[10px] font-bold text-amber-200 bg-amber-500/20 px-2 py-0.5 rounded">
+                    {t.treatment.partialTreated} ({selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount})
+                  </span>
+                )}
+                {selectedRequest.aiTreatmentState?.status === 'FAILED' && (
+                  <span className="text-[10px] font-bold text-rose-200 bg-rose-500/20 px-2 py-0.5 rounded">
+                    {t.treatment.aiFailedRetry}
                   </span>
                 )}
               </div>
 
-              {selectedRequest.aiAnalysis?.status === 'AVAILABLE' ? (
-                <div className="space-y-2 text-xs text-neutral-300">
-                  <p className="leading-relaxed">{selectedRequest.aiAnalysis.summary}</p>
-                  {selectedRequest.aiAnalysis.missingInformation.length > 0 && (
-                    <div>
-                      <p className="font-bold text-amber-200">Informations manquantes :</p>
-                      <ul className="list-disc list-inside text-amber-200">
-                        {selectedRequest.aiAnalysis.missingInformation.map((m, i) => (
-                          <li key={i}>{m}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {selectedRequest.aiAnalysis.ambiguities.length > 0 && (
-                    <div>
-                      <p className="font-bold text-neutral-100">Points à vérifier :</p>
-                      <ul className="list-disc list-inside">
-                        {selectedRequest.aiAnalysis.ambiguities.map((m, i) => (
-                          <li key={i}>{m}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {selectedRequest.aiAnalysis.suggestedQuestions.length > 0 && (
-                    <div>
-                      <p className="font-bold text-neutral-100">Questions à trancher :</p>
-                      <ul className="list-disc list-inside">
-                        {selectedRequest.aiAnalysis.suggestedQuestions.map((m, i) => (
-                          <li key={i}>{m}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {selectedRequest.aiAnalysis.needsManualContact && (
-                    <p className="font-bold text-orange-200">
-                      Contact manuel recommandé{selectedRequest.aiAnalysis.contactReason ? ` : ${selectedRequest.aiAnalysis.contactReason}` : '.'}
-                    </p>
-                  )}
-                  <button
-                    onClick={() => handleTreatWithAI(selectedRequest)}
-                    disabled={aiLoading || treatingAi}
-                    className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
-                  >
-                    {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  <p className="text-neutral-400 leading-relaxed">
-                    L’IA lit et traite cette demande automatiquement (analyse, sélection du créneau optimal et attribution).
+              {selectedRequest.aiTreatmentState?.summary && (
+                <p className="text-xs text-neutral-200 leading-relaxed">
+                  {selectedRequest.aiTreatmentState.summary}
+                </p>
+              )}
+
+              {selectedRequest.confirmedLessons && selectedRequest.confirmedLessons.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {t.treatment.assignedSessionsLabel} ({selectedRequest.confirmedLessons.length})
                   </p>
-                  <button
-                    onClick={() => handleTreatWithAI(selectedRequest)}
-                    disabled={aiLoading || treatingAi}
-                    className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
-                  >
-                    {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
-                  </button>
+                  <div className="space-y-1.5">
+                    {selectedRequest.confirmedLessons.map((cl, idx) => (
+                      <div key={idx} className="rounded-lg bg-black/40 border border-emerald-500/25 p-2 text-[11px] space-y-0.5">
+                        <p className="text-neutral-400">
+                          <span className="font-mono text-neutral-300">{cl.missedDate}</span>
+                          {cl.missedLessonTitle ? ` · ${cl.missedLessonTitle}` : ''}
+                        </p>
+                        <p className="font-semibold text-emerald-200">
+                          → {cl.dayName} {cl.date} {cl.startTime}–{cl.endTime} · {cl.groupName} ({cl.teacherName})
+                        </p>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
+
+              {selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {t.treatment.unresolvedReasonsLabel} ({selectedRequest.unresolvedLessons.length})
+                  </p>
+                  <div className="space-y-1.5">
+                    {selectedRequest.unresolvedLessons.map((ul, idx) => (
+                      <div key={idx} className="rounded-lg bg-black/40 border border-amber-500/25 p-2 text-[11px] space-y-0.5">
+                        <p className="font-semibold text-neutral-100">
+                          {ul.missedDate || ul.missedDateRaw || `#${ul.missedIndex + 1}`}
+                          {ul.missedLessonTitle ? ` · ${ul.missedLessonTitle}` : ''}
+                        </p>
+                        <p className="text-amber-200/90 leading-snug">{ul.reason}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedRequest.aiTreatmentState?.status !== 'TREATED' && (
+                <button
+                  onClick={() => void handleTreatWithAI(selectedRequest)}
+                  disabled={treatingAi}
+                  className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                >
+                  {treatingAi ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED' ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : null}
+                  {treatingAi
+                    ? t.treatment.treatingWithAi
+                    : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED'
+                      ? t.treatment.retryWithAi
+                      : t.treatment.treatWithAi}
+                </button>
+              )}
+
               {aiError && (
                 <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
                   {aiError}

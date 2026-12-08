@@ -256,35 +256,172 @@ export function hasInvalidCalendarDateMention(
   return res.validDates.length === 0 && res.rejectedCount > 0;
 }
 
+export function hasUncertainDateLanguage(text: string): boolean {
+  const ascii = String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!ascii) return false;
+  if (ascii.includes('?')) return true;
+  if (
+    /\b(?:peut[\s-]*etre|maybe|perhaps|possibly|probably|probablement|possiblement|je\s+crois|je\s+pense|pas\s+sur|pas\s+sure|pas\s+certain|uncertain|not\s+sure|je\s+(?:ne\s+)?sais\s+pas|aucune\s+idee|n['’]?importe\s+quand|environ|a\s+peu\s+pres|approx\w*|ou\s+bien|vers\s+le)\b/.test(
+      ascii
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface MissedDateSegmentAnalysis {
+  rawSegment: string;
+  status: 'VALID' | 'AMBIGUOUS' | 'INVALID' | 'EMPTY';
+  validatedDates: string[];
+  parsedCandidates: string[];
+}
+
+/**
+ * Splits a multi-date raw text into independent student segments (e.g.
+ * "29/11/2026 et le 12 peut-être") and evaluates each segment independently
+ * so an uncertain segment never invalidates a confirmed date and vice versa,
+ * and never copies/smears dates across segments.
+ */
+export function analyzeMissedDateSegments(
+  raw: string,
+  options?: number | ExtractDatesOptions
+): MissedDateSegmentAnalysis[] {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  const opts: ExtractDatesOptions =
+    typeof options === 'number'
+      ? { defaultYear: options, allowBareDay: true }
+      : { allowBareDay: true, ...(options || {}) };
+
+  const rawParts = trimmed
+    .split(/\s*(?:,|;|\n|\r|\band\b|\bet\b|&)\s*/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const parts = rawParts.length > 0 ? rawParts : [trimmed];
+
+  // Propagate explicit month/year only from non-uncertain parts in the same submission when trailing bare days appear
+  const nonUncertainText = parts.filter((p) => !hasUncertainDateLanguage(p)).join(' ');
+  const explMonths = Object.keys(FRENCH_MONTHS).join('|');
+  const explMonthMatch = nonUncertainText
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .match(new RegExp(`\\b(${explMonths})\\b(?:\\s+(20\\d{2}))?`));
+  const inheritedOpts: ExtractDatesOptions = { ...opts };
+  if (explMonthMatch && !opts.defaultMonth) {
+    inheritedOpts.defaultMonth = parseInt(FRENCH_MONTHS[explMonthMatch[1]], 10);
+    if (explMonthMatch[2] && !opts.defaultYear) {
+      inheritedOpts.defaultYear = parseInt(explMonthMatch[2], 10);
+    }
+  }
+
+  return parts.map((seg) => {
+    const parsed = analyzeMentionedDates(seg, inheritedOpts);
+    const uncertain = hasUncertainDateLanguage(seg);
+    if (uncertain) {
+      return {
+        rawSegment: seg,
+        status: 'AMBIGUOUS' as const,
+        validatedDates: [],
+        parsedCandidates: parsed.validDates,
+      };
+    }
+    if (parsed.validDates.length > 0) {
+      return {
+        rawSegment: seg,
+        status: 'VALID' as const,
+        validatedDates: parsed.validDates,
+        parsedCandidates: parsed.validDates,
+      };
+    }
+    if (parsed.rejectedCount > 0 || /\d/.test(seg)) {
+      return {
+        rawSegment: seg,
+        status: 'INVALID' as const,
+        validatedDates: [],
+        parsedCandidates: [],
+      };
+    }
+    return {
+      rawSegment: seg,
+      status: 'AMBIGUOUS' as const,
+      validatedDates: [],
+      parsedCandidates: [],
+    };
+  });
+}
+
 export interface MissedDateFields {
-  /** First parseable date (YYYY-MM-DD), else the raw text, else ''. */
+  /** First validated date (YYYY-MM-DD), else the raw text verbatim, else ''. */
   missedDate: string;
-  /** Every parseable date, in source order. */
+  /** Every validated parseable date, in source order (never includes uncertain guesses). */
   missedDates: string[];
   /** Source text verbatim (trimmed); never truncated or replaced. */
   missedDateRaw: string;
+  /** Heuristic candidates separated from validated dates when ambiguous/uncertain. */
+  parsedDateCandidates: string[];
+  /** Validation state of the student's date input. */
+  dateValidationStatus: 'VALID' | 'AMBIGUOUS' | 'INVALID' | 'EMPTY';
 }
 
 /**
  * Resolves the missed-date fields from a dedicated date source cell. Bare day
  * numbers ("29", "5") and French expressions ("le 29") resolve to the
  * current month/year in Africa/Algiers while keeping `missedDateRaw` verbatim.
- * Invalid or empty inputs never fabricate a fallback date.
+ * Uncertain inputs (e.g. "le 12 peut-être"), invalid dates ("31 février"), and
+ * empty inputs NEVER fabricate a validated fallback date.
  */
 export function resolveMissedDateFields(
   raw: string,
   options?: number | ExtractDatesOptions
 ): MissedDateFields {
   const missedDateRaw = String(raw || '').trim();
-  const opts: ExtractDatesOptions =
-    typeof options === 'number'
-      ? { defaultYear: options, allowBareDay: true }
-      : { allowBareDay: true, ...(options || {}) };
-  const missedDates = extractMentionedDates(missedDateRaw, opts);
+  if (!missedDateRaw) {
+    return {
+      missedDate: '',
+      missedDates: [],
+      missedDateRaw: '',
+      parsedDateCandidates: [],
+      dateValidationStatus: 'EMPTY',
+    };
+  }
+  const segments = analyzeMissedDateSegments(missedDateRaw, options);
+  const validatedDates: string[] = [];
+  const parsedDateCandidates: string[] = [];
+  let hasInvalid = false;
+  let hasAmbiguous = false;
+
+  for (const s of segments) {
+    for (const d of s.validatedDates) {
+      if (!validatedDates.includes(d)) validatedDates.push(d);
+    }
+    for (const c of s.parsedCandidates) {
+      if (!parsedDateCandidates.includes(c)) parsedDateCandidates.push(c);
+    }
+    if (s.status === 'INVALID') hasInvalid = true;
+    if (s.status === 'AMBIGUOUS') hasAmbiguous = true;
+  }
+
+  const dateValidationStatus: MissedDateFields['dateValidationStatus'] =
+    hasAmbiguous
+      ? 'AMBIGUOUS'
+      : hasInvalid && validatedDates.length === 0
+        ? 'INVALID'
+        : validatedDates.length > 0
+          ? 'VALID'
+          : 'INVALID';
+
   return {
-    missedDate: missedDates[0] || missedDateRaw,
-    missedDates,
+    missedDate: validatedDates[0] || missedDateRaw,
+    missedDates: validatedDates,
     missedDateRaw,
+    parsedDateCandidates,
+    dateValidationStatus,
   };
 }
 

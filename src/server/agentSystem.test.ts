@@ -1986,5 +1986,99 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     );
   }
 
+  // =========================================================================
+  // PART I: Exact Lesson Identification, Zero Hallucinated Substitutes & Chat Placeholder
+  // =========================================================================
+  {
+    const { translations } = await import('../i18n/translations.ts');
+    check(
+      'ORM chat composer placeholder is localized strictly to "Demander à ORM" (FR) and "Ask ORM" (EN)',
+      translations.fr.agent.inputPlaceholder === 'Demander à ORM' &&
+        translations.en.agent.inputPlaceholder === 'Ask ORM'
+    );
+
+    const exactPlanData: AppDataPayload = {
+      ...data,
+      timetable: [
+        makeLesson({ id: 'ex-l5', lessonTitle: 'Lektion 5 : Alltag', lessonNumber: 5, groupName: 'A1A-DEC26' }),
+        makeLesson({ id: 'ex-l6', lessonTitle: 'Lektion 6 : Freizeit', lessonNumber: 6, groupName: 'A1B-DEC26', date: '2026-12-09' }),
+        makeLesson({ id: 'ex-l7', lessonTitle: 'Lektion 7 : Arbeit', lessonNumber: 7, groupName: 'A1C-DEC26', date: '2026-12-10' }),
+        makeLesson({ id: 'ex-l16', lessonTitle: 'Lektion 16 : Zukunft', lessonNumber: 16, groupName: 'A1D-DEC26', date: '2026-12-11' }),
+        makeLesson({ id: 'ex-l60', lessonTitle: 'Lektion 60 : Examen', lessonNumber: 60, groupName: 'A1E-DEC26', date: '2026-12-12' }),
+      ],
+    };
+
+    const toolCtx: AgentToolContext = {
+      user: ADMIN_USER,
+      activeSessionId: session.id,
+      activeSessionCode: 'DEC26',
+      language: 'en',
+      referenceDate: REF_DATE,
+      artifacts: {},
+    };
+
+    const resL6 = await executeAgentTool('search_planning', { query: 'Lektion 6' }, toolCtx, exactPlanData);
+    const resL6Compact = await executeAgentTool('search_planning', { query: 'Lektion6' }, toolCtx, exactPlanData);
+    const resNum6 = await executeAgentTool('search_planning', { query: 'lesson number 6' }, toolCtx, exactPlanData);
+
+    const hitsA = ((resL6.data as any)?.lessons || []).map((l: any) => l.id);
+    const hitsB = ((resL6Compact.data as any)?.lessons || []).map((l: any) => l.id);
+    const hitsC = ((resNum6.data as any)?.lessons || []).map((l: any) => l.id);
+    check(
+      'search_planning exact mode ("Lektion 6", "Lektion6", "lesson number 6") returns strictly Lektion 6 (never 5/7/16/60)',
+      hitsA.join(',') === 'ex-l6' && hitsB.join(',') === 'ex-l6' && hitsC.join(',') === 'ex-l6'
+    );
+
+    // No Lektion 6 present + similar mode requested -> returns exploratory nearby lessons flagged approximate
+    const noL6Data: AppDataPayload = {
+      ...data,
+      timetable: exactPlanData.timetable.filter((l) => l.id !== 'ex-l6'),
+    };
+    const similarRes = await executeAgentTool(
+      'search_planning',
+      { query: 'Lektion 6', searchMode: 'similar' },
+      toolCtx,
+      noL6Data
+    );
+    const simData = similarRes.data as any;
+    check(
+      'Exploratory similar mode explicitly surfaces approximateMatches when user asks for similar lessons',
+      simData?.approximateMatches === true &&
+        simData?.exactMatchesCount === 0 &&
+        Array.isArray(simData?.lessons) &&
+        simData.lessons.some((l: any) => l.id === 'ex-l5' || l.id === 'ex-l7')
+    );
+
+    // Deterministic post-tool guard overrides hallucinated nearby lesson when user asks exact lookup with 0 matches
+    let guardRound = 0;
+    const guardedTurn = await runORMAgentTurn({
+      message: 'Find me Lektion 6',
+      history: [],
+      toolContext: toolCtx,
+      todayAlgiers: '2026-12-01',
+      tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+      executeTool: (name, args, c) => executeAgentTool(name, args, c, noL6Data),
+      agentGenerate: async () => {
+        guardRound += 1;
+        if (guardRound === 1) {
+          return {
+            text: '',
+            functionCalls: [
+              { id: 'fc-l6', name: 'search_planning', args: { query: 'Lektion 6' } },
+            ],
+          };
+        }
+        return {
+          text: 'Here is a similar lesson: Lektion 7 : Arbeit is scheduled on 2026-12-10.',
+        };
+      },
+    });
+    check(
+      'runORMAgentTurn deterministic guard suppresses hallucinated nearby lessons when exact lesson is missing',
+      guardedTurn.text === 'No session matching exact Lektion 6 was found in the planning.' &&
+        !guardedTurn.text.includes('Lektion 7')
+    );
+  }
+
   return { passed, failed, logs };
 }

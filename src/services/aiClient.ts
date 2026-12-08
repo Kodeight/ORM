@@ -99,9 +99,19 @@ export interface GroupMatchResponse {
 export interface TreatRequestResponse {
   success: boolean;
   treated: boolean;
+  partial?: boolean;
   alreadyTreated?: boolean;
-  action: 'SCHEDULE' | 'NEEDS_REVIEW' | 'ALREADY_TREATED';
+  duplicate?: boolean;
+  retryable?: boolean;
+  action: 'SCHEDULE' | 'PARTIALLY_TREATED' | 'ALREADY_TREATED' | 'NEEDS_REVIEW' | 'FAILED';
+  status?: 'TREATED' | 'PARTIALLY_TREATED' | 'FAILED' | 'ALREADY_TREATED';
+  totalMissedCount?: number;
+  assignedCount?: number;
+  unresolvedCount?: number;
+  confirmedLessons?: import('../types/index.ts').ConfirmedLessonAssignment[];
+  unresolvedLessons?: import('../types/index.ts').UnresolvedMissedLesson[];
   reason: string;
+  error?: string;
   selectedCandidate?: {
     kind: 'slot' | 'lesson';
     id: string;
@@ -111,6 +121,24 @@ export interface TreatRequestResponse {
   analysis?: RequestAIAnalysis;
   request?: MakeUpRequest;
   slots?: MakeUpSlot[];
+}
+
+export interface BatchTreatResponse {
+  success: boolean;
+  requestsProcessed: number;
+  requestsFullyTreated: number;
+  requestsPartiallyTreated: number;
+  requestsFailed: number;
+  requestsSkippedAlreadyTreated: number;
+  totalLessonsAssigned: number;
+  totalLessonsUnresolved: number;
+  results: Array<{
+    requestId: string;
+    studentName: string;
+    outcome: TreatRequestResponse;
+  }>;
+  requests: MakeUpRequest[];
+  slots: MakeUpSlot[];
 }
 
 export class AIClient {
@@ -130,6 +158,14 @@ export class AIClient {
 
   static treatRequest(requestId: string, language: 'fr' | 'en' = 'fr'): Promise<TreatRequestResponse> {
     return postAI<TreatRequestResponse>('/treat-request', { requestId, language });
+  }
+
+  static treatBatch(params: {
+    requestIds?: string[];
+    sessionId?: string;
+    language?: 'fr' | 'en';
+  }): Promise<BatchTreatResponse> {
+    return postAI<BatchTreatResponse>('/treat-batch', params);
   }
 
   static retryAnalysis(requestId: string): Promise<AnalyzeResponse> {

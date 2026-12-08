@@ -1,5 +1,5 @@
 import { MakeUpRequest, MakeUpSlot, SlotRecommendation, TimetableSlot } from '../types/index.ts';
-import { levelsCompatible } from './planningManage.ts';
+import { isSameStudent, levelsCompatible } from './planningManage.ts';
 
 export interface SchedulingRuleConfig {
   preferSameTeacherWeight: number; // default 40
@@ -28,6 +28,26 @@ function parseHour(timeStr: string): number {
   return match ? parseInt(match[1], 10) : 18;
 }
 
+function parseMinutes(timeStr: string): number | null {
+  const m = /^(\d{1,2})[:hH](\d{2})/.exec((timeStr || '').trim());
+  if (!m) return null;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+function timeWindowsOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  const s1 = parseMinutes(aStart);
+  const s2 = parseMinutes(bStart);
+  if (s1 === null || s2 === null) {
+    const h1 = parseHour(aStart);
+    const h2Start = parseHour(bStart);
+    const h2End = parseHour(bEnd);
+    return h1 >= h2Start && h1 < h2End;
+  }
+  const e1 = parseMinutes(aEnd) ?? s1 + 120;
+  const e2 = parseMinutes(bEnd) ?? s2 + 120;
+  return s1 < e2 && s2 < e1;
+}
+
 /**
  * Parse date string "YYYY-MM-DD" into days from epoch for simple diff
  */
@@ -46,7 +66,8 @@ export function evaluateCandidateSlots(
   allSlots: MakeUpSlot[],
   studentTimetable: TimetableSlot[],
   otherConfirmedRequests: MakeUpRequest[] = [],
-  config: SchedulingRuleConfig = DEFAULT_SCHEDULING_CONFIG
+  config: SchedulingRuleConfig = DEFAULT_SCHEDULING_CONFIG,
+  todayIso = ''
 ): SlotRecommendation[] {
   const recommendations: SlotRecommendation[] = [];
 
@@ -57,9 +78,14 @@ export function evaluateCandidateSlots(
     : 18;
 
   const requestSubmissionDay = parseDateDays(request.submissionDate || '2026-10-11');
+  const missedIso = /^\d{4}-\d{2}-\d{2}$/.test(request.missedDate || '')
+    ? (request.missedDate || '').slice(0, 10)
+    : '';
+  const slotIsoFor = (d?: string) => (/^\d{4}-\d{2}-\d{2}$/.test((d || '').slice(0, 10)) ? (d || '').slice(0, 10) : '');
 
   for (const slot of allSlots) {
     const rejectionReasons: string[] = [];
+    const slotIso = slotIsoFor(slot.date);
 
     // HARD CONSTRAINT 1: School Session Isolation
     // NON-NEGOTIABLE: Never mix different periods!
@@ -68,6 +94,14 @@ export function evaluateCandidateSlots(
       rejectionReasons.push(
         `Session scolaire incompatible: le créneau appartient à "${slot.schoolSessionId}" tandis que la demande est "${request.schoolSessionId}".`
       );
+    }
+
+    // HARD CONSTRAINT 1b: Never propose past sessions or the missed lesson's original date
+    if (todayIso && slotIso && slotIso < todayIso) {
+      rejectionReasons.push(`Séance passée (${slotIso}).`);
+    }
+    if (missedIso && slotIso && slotIso === missedIso) {
+      rejectionReasons.push('Même date que le cours manqué — une autre date est requise.');
     }
 
     // HARD CONSTRAINT 2: Slot Active & Available
@@ -109,37 +143,44 @@ export function evaluateCandidateSlots(
     let conflictWithConfirmedBooking = false;
 
     if (sessionMatch && levelMatch) {
-      // Check weekday match against timetable
+      // Check exact calendar date when both entries carry dates; otherwise match weekday.
       for (const tt of studentTimetable) {
-        if (
-          tt.schoolSessionId === request.schoolSessionId &&
-          tt.dayName.toLowerCase() === slot.dayOfWeek.toLowerCase()
-        ) {
-          const ttStart = parseHour(tt.startTime);
-          const ttEnd = parseHour(tt.endTime);
-          // If slot start overlaps with regular group window
-          if (slotHour >= ttStart && slotHour < ttEnd) {
-            studentHasGroupLessonConflict = true;
-            rejectionReasons.push(
-              `Conflit d'emploi du temps: l'étudiant a déjà son cours de groupe habituel (${tt.groupName}) le ${slot.dayOfWeek} de ${tt.startTime} à ${tt.endTime}.`
-            );
-            break;
-          }
+        if (tt.schoolSessionId !== request.schoolSessionId) continue;
+        const ttIso = slotIsoFor(tt.date);
+        const dayOrDateMatches =
+          ttIso && slotIso
+            ? ttIso === slotIso
+            : (tt.dayName || '').toLowerCase() === (slot.dayOfWeek || '').toLowerCase();
+        if (dayOrDateMatches && timeWindowsOverlap(slot.startTime, slot.endTime, tt.startTime, tt.endTime)) {
+          studentHasGroupLessonConflict = true;
+          rejectionReasons.push(
+            `Conflit d'emploi du temps: l'étudiant a déjà son cours de groupe habituel (${tt.groupName}) le ${slot.dayOfWeek} de ${tt.startTime} à ${tt.endTime}.`
+          );
+          break;
         }
       }
 
       // HARD CONSTRAINT 7: Conflict with another confirmed booking for the same student
       for (const conf of otherConfirmedRequests) {
-        if (
-          conf.studentId === request.studentId &&
-          conf.id !== request.id &&
-          conf.confirmedSlotId === slot.id
-        ) {
+        if (conf.id === request.id || !isSameStudent(conf, request)) continue;
+        if (conf.confirmedSlotId === slot.id) {
           conflictWithConfirmedBooking = true;
           rejectionReasons.push(
             `Conflit: l'étudiant a déjà un autre rattrapage confirmé sur ce même créneau (Demande #${conf.id}).`
           );
           break;
+        }
+        const confDate = slotIsoFor(conf.confirmedLesson?.date || conf.scheduledDate);
+        if (confDate && slotIso && confDate === slotIso) {
+          const confStart = conf.confirmedLesson?.startTime || '';
+          const confEnd = conf.confirmedLesson?.endTime || '';
+          if (!confStart || timeWindowsOverlap(slot.startTime, slot.endTime, confStart, confEnd)) {
+            conflictWithConfirmedBooking = true;
+            rejectionReasons.push(
+              `Conflit: l'étudiant a déjà un autre rattrapage confirmé à cette date (${confDate}${confStart ? ` ${confStart}` : ''}).`
+            );
+            break;
+          }
         }
       }
     }
@@ -224,10 +265,6 @@ export function evaluateCandidateSlots(
       explanation,
     });
   }
-
-  const missedIso = /^\d{4}-\d{2}-\d{2}$/.test(request.missedDate || '')
-    ? (request.missedDate || '').slice(0, 10)
-    : '';
 
   // Sort candidates: eligible first, different-day slots ahead of same-day
   // fallback slots, then by descending score, then earliest date.

@@ -3,7 +3,7 @@ import { X, Loader2, CheckCircle, Copy, Download, RotateCcw } from 'lucide-react
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
-import { displayLessonTitle, formatGroupWithLevel } from '../../services/planningManage';
+import { displayLessonTitle, formatGroupWithLevel, isSameStudent } from '../../services/planningManage';
 import { ModalShell } from '../layout/ModalShell';
 import { DarkSelect, type DarkSelectOption } from '../layout/DarkSelect';
 
@@ -22,6 +22,7 @@ interface RowState {
   manualStatus?: 'planned_today' | 'planned_other';
   /** No eligible session chosen: leave the request untouched (non traitée). */
   skipped?: boolean;
+  batchNote?: string;
   error?: string;
   result?: { ok: boolean; message?: string };
 }
@@ -54,6 +55,21 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     return serverMessage || fallback || t.treatment.loadFailed;
   };
 
+  const parseHm = (raw?: string): number | null => {
+    const m = /^(\d{1,2})[:h](\d{2})/i.exec((raw || '').trim());
+    if (!m) return null;
+    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  };
+
+  const timesOverlap = (aStart?: string, aEnd?: string, bStart?: string, bEnd?: string): boolean => {
+    const as = parseHm(aStart);
+    const bs = parseHm(bStart);
+    if (as === null || bs === null) return true;
+    const ae = parseHm(aEnd) ?? as + 120;
+    const be = parseHm(bEnd) ?? bs + 120;
+    return as < be && bs < ae;
+  };
+
   const analyzeIds = async (targetIds: string[]) => {
     if (targetIds.length === 0) return;
     const idSet = new Set(targetIds);
@@ -61,8 +77,66 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       const items = await TreatmentClient.recommendBulk(targetIds);
       if (!mountedRef.current) return;
       const byId = new Map(items.map((it) => [it.requestId, it]));
-      setRows((prev) =>
-        prev.map((row) => {
+      setRows((prev) => {
+        // Track virtual remaining capacity and per-student assignments across the batch
+        // so two requests in the same bulk batch never double-book a student or exceed limits.
+        const slotRemaining = new Map<string, number>();
+        const lessonRemaining = new Map<string, number>();
+        const assignedByStudent: Array<{
+          request: MakeUpRequest;
+          kind: 'slot' | 'lesson';
+          id: string;
+          date: string;
+          startTime: string;
+          endTime: string;
+        }> = [];
+
+        const registerExisting = (row: RowState) => {
+          if (row.phase !== 'ready' || !row.selected || row.reject || !row.data) return;
+          if (row.selected.kind === 'slot') {
+            const c = row.data.candidates.find((x) => x.slotId === row.selected!.id);
+            if (c) {
+              if (typeof c.remainingCapacity === 'number' && !slotRemaining.has(c.slotId)) {
+                slotRemaining.set(c.slotId, c.remainingCapacity);
+              }
+              if (slotRemaining.has(c.slotId)) {
+                slotRemaining.set(c.slotId, slotRemaining.get(c.slotId)! - 1);
+              }
+              assignedByStudent.push({
+                request: row.request,
+                kind: 'slot',
+                id: c.slotId,
+                date: (c.date || '').slice(0, 10),
+                startTime: c.startTime || '',
+                endTime: c.endTime || '',
+              });
+            }
+          } else {
+            const c = (row.data.planningCandidates || []).find((x) => x.lessonId === row.selected!.id);
+            if (c) {
+              if (c.capacityVerified && typeof c.remainingCapacity === 'number' && !lessonRemaining.has(c.lessonId)) {
+                lessonRemaining.set(c.lessonId, c.remainingCapacity);
+              }
+              if (lessonRemaining.has(c.lessonId)) {
+                lessonRemaining.set(c.lessonId, lessonRemaining.get(c.lessonId)! - 1);
+              }
+              assignedByStudent.push({
+                request: row.request,
+                kind: 'lesson',
+                id: c.lessonId,
+                date: (c.date || '').slice(0, 10),
+                startTime: c.startTime || '',
+                endTime: c.endTime || '',
+              });
+            }
+          }
+        };
+
+        for (const r of prev) {
+          if (!idSet.has(r.request.id)) registerExisting(r);
+        }
+
+        return prev.map((row) => {
           if (!idSet.has(row.request.id)) return row;
           const item = byId.get(row.request.id);
           if (!item) {
@@ -72,6 +146,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               selected: null,
               reject: false,
               manualStatus: undefined,
+              batchNote: undefined,
               error: t.treatment.loadFailed,
             };
           }
@@ -82,6 +157,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               selected: null,
               reject: false,
               manualStatus: undefined,
+              batchNote: undefined,
               error: friendlyError(item.error, item.message, t.treatment.loadFailed),
             };
           }
@@ -89,21 +165,79 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           const missedIso = (data.missedLesson?.date || data.request.missedDate || '').slice(0, 10);
           const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
             Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
-          const eligibleSlots = data.candidates.filter((c) => c.eligible);
-          const eligibleLessons = (data.planningCandidates || []).filter((c) => c.eligible);
-          const firstNonSameSlot = eligibleSlots.find((c) => !isSameDayCand(c));
-          const firstNonSameLesson = eligibleLessons.find((c) => !isSameDayCand(c));
-          const fallbackSlot = eligibleSlots[0];
-          const fallbackLesson = eligibleLessons[0];
-          const selected = firstNonSameSlot
-            ? { kind: 'slot' as const, id: firstNonSameSlot.slotId }
-            : firstNonSameLesson
-              ? { kind: 'lesson' as const, id: firstNonSameLesson.lessonId }
-              : fallbackSlot
-                ? { kind: 'slot' as const, id: fallbackSlot.slotId }
-                : fallbackLesson
-                  ? { kind: 'lesson' as const, id: fallbackLesson.lessonId }
-                  : null;
+          const eligibleSlots = data.candidates.filter((c) => c.eligible && !isSameDayCand(c));
+          const eligibleLessons = (data.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
+
+          for (const c of eligibleSlots) {
+            if (typeof c.remainingCapacity === 'number' && !slotRemaining.has(c.slotId)) {
+              slotRemaining.set(c.slotId, c.remainingCapacity);
+            }
+          }
+          for (const c of eligibleLessons) {
+            if (c.capacityVerified && typeof c.remainingCapacity === 'number' && !lessonRemaining.has(c.lessonId)) {
+              lessonRemaining.set(c.lessonId, c.remainingCapacity);
+            }
+          }
+
+          let selected: RowState['selected'] = null;
+          let batchNote: string | undefined;
+          let sawStudentConflict = false;
+          let sawCapacityExhausted = false;
+
+          const pool: Array<{ kind: 'slot' | 'lesson'; id: string; date: string; startTime: string; endTime: string }> = [
+            ...eligibleSlots.map((c) => ({
+              kind: 'slot' as const,
+              id: c.slotId,
+              date: (c.date || '').slice(0, 10),
+              startTime: c.startTime || '',
+              endTime: c.endTime || '',
+            })),
+            ...eligibleLessons.map((c) => ({
+              kind: 'lesson' as const,
+              id: c.lessonId,
+              date: (c.date || '').slice(0, 10),
+              startTime: c.startTime || '',
+              endTime: c.endTime || '',
+            })),
+          ];
+
+          for (const cand of pool) {
+            const rem = cand.kind === 'slot' ? slotRemaining.get(cand.id) : lessonRemaining.get(cand.id);
+            if (typeof rem === 'number' && rem <= 0) {
+              sawCapacityExhausted = true;
+              continue;
+            }
+            const hasStudentConflict = assignedByStudent.some((a) => {
+              if (!isSameStudent(a.request, data.request)) return false;
+              if (a.kind === cand.kind && a.id === cand.id) return true;
+              return Boolean(cand.date && a.date === cand.date && timesOverlap(a.startTime, a.endTime, cand.startTime, cand.endTime));
+            });
+            if (hasStudentConflict) {
+              sawStudentConflict = true;
+              continue;
+            }
+            selected = { kind: cand.kind, id: cand.id };
+            if (cand.kind === 'slot' && slotRemaining.has(cand.id)) {
+              slotRemaining.set(cand.id, slotRemaining.get(cand.id)! - 1);
+            } else if (cand.kind === 'lesson' && lessonRemaining.has(cand.id)) {
+              lessonRemaining.set(cand.id, lessonRemaining.get(cand.id)! - 1);
+            }
+            assignedByStudent.push({
+              request: data.request,
+              kind: cand.kind,
+              id: cand.id,
+              date: cand.date,
+              startTime: cand.startTime,
+              endTime: cand.endTime,
+            });
+            break;
+          }
+
+          if (!selected && pool.length > 0) {
+            if (sawStudentConflict) batchNote = t.bulk.reasonBatchStudentConflict;
+            else if (sawCapacityExhausted) batchNote = t.bulk.reasonBatchCapacity;
+          }
+
           return {
             request: data.request,
             phase: 'ready' as const,
@@ -113,10 +247,11 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             // simply stays untreated (the administrator may still reject).
             reject: false,
             manualStatus: undefined,
+            batchNote,
             error: undefined,
           };
-        })
-      );
+        });
+      });
     } catch (err: any) {
       if (!mountedRef.current) return;
       const msg = friendlyError(err?.code, err?.serverMessage, t.treatment.loadFailed);
@@ -124,7 +259,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       setRows((prev) =>
         prev.map((row) =>
           idSet.has(row.request.id)
-            ? { ...row, phase: 'failed', selected: null, reject: false, manualStatus: undefined, error: msg }
+            ? { ...row, phase: 'failed', selected: null, reject: false, manualStatus: undefined, batchNote: undefined, error: msg }
             : row
         )
       );
@@ -312,6 +447,21 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     return null;
   };
 
+  const noSessionReason = (row: RowState): string | null => {
+    if (row.phase !== 'ready' || row.selected || row.reject || row.manualStatus) return null;
+    if (row.batchNote) return row.batchNote;
+    const raw = row.data?.noSessionExplanation || [];
+    if (raw.length === 0) return null;
+    const translated = raw
+      .map((code) => {
+        if (code === 'NO_PLANNING_DATA_FOR_SESSION') return t.bulk.reasonNoPlanning;
+        if (code === 'NO_ELIGIBLE_SESSION_FOUND') return t.bulk.reasonNoSession;
+        return code;
+      })
+      .filter(Boolean);
+    return translated.slice(0, 2).join(' · ') || null;
+  };
+
   const proposedSelect = (row: RowState) => {
     if (row.phase === 'failed') return <span className="text-amber-300 text-[11px]">⚠ {row.error}</span>;
     if (!row.data) return null;
@@ -321,23 +471,21 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
 
     const options: DarkSelectOption[] = [];
-    [...row.data.candidates.filter((c) => c.eligible)]
-      .sort((a, b) => (isSameDayCand(a) === isSameDayCand(b) ? 0 : isSameDayCand(a) ? 1 : -1))
+    row.data.candidates
+      .filter((c) => c.eligible && !isSameDayCand(c))
       .forEach((c) => {
-        const sameDay = isSameDayCand(c);
         options.push({
           value: `slot:${c.slotId}`,
-          label: `${c.date} ${c.startTime} · ${c.teacherName}${sameDay ? ' (Même jour)' : (c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}`,
+          label: `${c.date} ${c.startTime} · ${c.teacherName}${c.matchesPreference || c.satisfiesAfter ? ' ★' : ''}`,
         });
       });
-    [...(row.data.planningCandidates || []).filter((c) => c.eligible)]
-      .sort((a, b) => (isSameDayCand(a) === isSameDayCand(b) ? 0 : isSameDayCand(a) ? 1 : -1))
+    (row.data.planningCandidates || [])
+      .filter((c) => c.eligible && !isSameDayCand(c))
       .forEach((c) => {
-        const sameDay = isSameDayCand(c);
         const dispGroup = formatGroupWithLevel(c.groupName, c.level || row.request.level);
         options.push({
           value: `lesson:${c.lessonId}`,
-          label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName}${sameDay ? ' (Même jour)' : (c.matchesPreference || c.satisfiesAfter) ? ' ★' : ''}`,
+          label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName}${c.matchesPreference || c.satisfiesAfter ? ' ★' : ''}`,
         });
       });
     options.push(
@@ -357,27 +505,35 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             ? rowKey(row.selected)
             : '__none';
 
+    const emptyReason = noSessionReason(row);
+
     return (
-      <DarkSelect
-        value={currentValue}
-        options={options}
-        disabled={confirming}
-        ariaLabel={`${t.bulk.colProposed} — ${row.request.studentName}`}
-        onChange={(value) => {
-          if (value === '__reject') setRow(row.request.id, { reject: true, selected: null, manualStatus: undefined });
-          else if (value === '__none') setRow(row.request.id, { reject: false, selected: null, manualStatus: undefined });
-          else if (value === '__planned_other') setRow(row.request.id, { reject: false, selected: null, manualStatus: 'planned_other' });
-          else if (value === '__planned_today') setRow(row.request.id, { reject: false, selected: null, manualStatus: 'planned_today' });
-          else {
-            const [kind, ...rest] = value.split(':');
-            setRow(row.request.id, {
-              reject: false,
-              manualStatus: undefined,
-              selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
-            });
-          }
-        }}
-      />
+      <div className="space-y-1">
+        <DarkSelect
+          value={currentValue}
+          options={options}
+          disabled={confirming}
+          ariaLabel={`${t.bulk.colProposed} — ${row.request.studentName}`}
+          onChange={(value) => {
+            if (value === '__reject') setRow(row.request.id, { reject: true, selected: null, manualStatus: undefined, batchNote: undefined });
+            else if (value === '__none') setRow(row.request.id, { reject: false, selected: null, manualStatus: undefined, batchNote: undefined });
+            else if (value === '__planned_other') setRow(row.request.id, { reject: false, selected: null, manualStatus: 'planned_other', batchNote: undefined });
+            else if (value === '__planned_today') setRow(row.request.id, { reject: false, selected: null, manualStatus: 'planned_today', batchNote: undefined });
+            else {
+              const [kind, ...rest] = value.split(':');
+              setRow(row.request.id, {
+                reject: false,
+                manualStatus: undefined,
+                batchNote: undefined,
+                selected: { kind: kind as 'slot' | 'lesson', id: rest.join(':') },
+              });
+            }
+          }}
+        />
+        {emptyReason && (
+          <p className="text-[11px] text-amber-300/90 leading-snug">{emptyReason}</p>
+        )}
+      </div>
     );
   };
 

@@ -28,12 +28,15 @@ import {
   levelsCompatible,
   normalizeGroupName,
   parseGroupCode,
+  parseLessonQuery,
   resolveGroupAgainstPlanning,
   stripSessionLabel,
+  textMatchesLessonSpecifier,
 } from '../services/planningManage.ts';
 import { computeIntelligenceCounts } from '../services/aiAnalysisUtils.ts';
 import {
   baseLevel,
+  lessonIdentitiesMatch,
   lessonIdentity,
   rangesOverlap,
   validatePlanningConfirm,
@@ -249,7 +252,11 @@ export const ORM_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         dateFrom: { type: Type.STRING, description: 'Start date ISO YYYY-MM-DD.' },
         dateTo: { type: Type.STRING, description: 'End date ISO YYYY-MM-DD.' },
         weekday: { type: Type.STRING, description: 'French or English weekday name (e.g. Lundi, Monday).' },
-        query: { type: Type.STRING, description: 'Keywords (lesson number/title, teacher, group, time).' },
+        query: { type: Type.STRING, description: 'Keywords or exact lesson identifier (e.g., "Lektion 6", "Kapitel 2", teacher, group, time).' },
+        searchMode: {
+          type: Type.STRING,
+          description: 'Optional: "exact" (default when searching for a specific lesson like "Lektion 6" — returns strictly exact matches and never substitutes nearby lessons) or "similar" (ONLY when user explicitly asks for similar/related/nearby lessons).',
+        },
         limit: { type: Type.NUMBER, description: 'Max lessons to return (default 25, max 80).' },
       },
     },
@@ -592,47 +599,96 @@ export async function executeAgentTool(
       const sessTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
       const defaultDateOpts = inferSessionDateOptions(sessTimetable, session, ctx.referenceDate);
 
-      let lessons = filterPlanningLessons(data.timetable, {
-        schoolSessionId: sessionId || undefined,
-        level: typeof rawArgs.level === 'string' && rawArgs.level.trim() ? rawArgs.level.trim() : undefined,
-        dateFrom: typeof rawArgs.dateFrom === 'string' && rawArgs.dateFrom.trim() ? rawArgs.dateFrom.trim() : undefined,
-        dateTo: typeof rawArgs.dateTo === 'string' && rawArgs.dateTo.trim() ? rawArgs.dateTo.trim() : undefined,
-        query: typeof rawArgs.query === 'string' ? rawArgs.query.trim() : undefined,
-      });
+      const rawQuery = typeof rawArgs.query === 'string' ? rawArgs.query.trim() : '';
+      const parsedLesson = parseLessonQuery(rawQuery);
+      const requestedMode: 'exact' | 'similar' =
+        rawArgs.searchMode === 'similar' || (rawArgs.searchMode !== 'exact' && parsedLesson.isExploratorySimilar)
+          ? 'similar'
+          : 'exact';
 
-      if (Array.isArray(rawArgs.dates) && rawArgs.dates.length > 0) {
-        const rawDates = rawArgs.dates.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()));
-        const batchDateOpts = inferBatchDateOptions(rawDates, defaultDateOpts);
-        const wantedDates = new Set<string>();
-        for (const item of rawDates) {
-          for (const d of extractMentionedDates(item, batchDateOpts)) {
-            wantedDates.add(d);
+      const applyNonQueryFilters = (sourceSlots: TimetableSlot[]) => {
+        let filtered = filterPlanningLessons(sourceSlots, {
+          schoolSessionId: sessionId || undefined,
+          level: typeof rawArgs.level === 'string' && rawArgs.level.trim() ? rawArgs.level.trim() : undefined,
+          dateFrom: typeof rawArgs.dateFrom === 'string' && rawArgs.dateFrom.trim() ? rawArgs.dateFrom.trim() : undefined,
+          dateTo: typeof rawArgs.dateTo === 'string' && rawArgs.dateTo.trim() ? rawArgs.dateTo.trim() : undefined,
+        });
+
+        if (Array.isArray(rawArgs.dates) && rawArgs.dates.length > 0) {
+          const rawDates = rawArgs.dates.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()));
+          const batchDateOpts = inferBatchDateOptions(rawDates, defaultDateOpts);
+          const wantedDates = new Set<string>();
+          for (const item of rawDates) {
+            for (const d of extractMentionedDates(item, batchDateOpts)) {
+              wantedDates.add(d);
+            }
+          }
+          if (wantedDates.size > 0) {
+            filtered = filtered.filter((l) => l.date && wantedDates.has(l.date));
           }
         }
-        if (wantedDates.size > 0) {
-          lessons = lessons.filter((l) => l.date && wantedDates.has(l.date));
-        }
-      }
 
-      if (typeof rawArgs.group === 'string' && rawArgs.group.trim()) {
-        const gq = rawArgs.group.trim().toLowerCase();
-        const gCore = stripSessionLabel(normalizeGroupName(rawArgs.group)).toLowerCase();
-        lessons = lessons.filter((l) => {
-          const ln = (l.groupName || '').toLowerCase();
-          const lCore = stripSessionLabel(normalizeGroupName(l.groupName || '')).toLowerCase();
-          return ln.includes(gq) || (Boolean(gCore) && lCore === gCore);
+        if (typeof rawArgs.group === 'string' && rawArgs.group.trim()) {
+          const gq = rawArgs.group.trim().toLowerCase();
+          const gCore = stripSessionLabel(normalizeGroupName(rawArgs.group)).toLowerCase();
+          filtered = filtered.filter((l) => {
+            const ln = (l.groupName || '').toLowerCase();
+            const lCore = stripSessionLabel(normalizeGroupName(l.groupName || '')).toLowerCase();
+            return ln.includes(gq) || (Boolean(gCore) && lCore === gCore);
+          });
+        }
+        if (typeof rawArgs.teacher === 'string' && rawArgs.teacher.trim()) {
+          const tq = rawArgs.teacher.trim().toLowerCase();
+          filtered = filtered.filter((l) => (l.teacherName || '').toLowerCase().includes(tq));
+        }
+        if (typeof rawArgs.weekday === 'string' && rawArgs.weekday.trim()) {
+          const wq = rawArgs.weekday.trim().toLowerCase();
+          filtered = filtered.filter((l) => (l.dayName || '').toLowerCase().includes(wq));
+        }
+        return filtered;
+      };
+
+      const baseScoped = applyNonQueryFilters(data.timetable);
+      let lessons = rawQuery ? filterPlanningLessons(baseScoped, { query: rawQuery }) : baseScoped;
+
+      let approximateMatches = false;
+      let exactMatchesCount = lessons.length;
+      if (requestedMode === 'similar' && parsedLesson.isLessonQuery) {
+        approximateMatches = true;
+        const exactIds = new Set(lessons.map((l) => l.id));
+        const spec = parsedLesson.specifiers[0];
+        const neighborNums = [spec.number - 1, spec.number + 1].filter((n) => n > 0);
+        const similarOnes = baseScoped.filter((l) => {
+          if (exactIds.has(l.id)) return false;
+          const title = l.lessonTitle || '';
+          return neighborNums.some((num) =>
+            textMatchesLessonSpecifier(title, { ...spec, number: num, rangeEnd: undefined })
+          );
         });
-      }
-      if (typeof rawArgs.teacher === 'string' && rawArgs.teacher.trim()) {
-        const tq = rawArgs.teacher.trim().toLowerCase();
-        lessons = lessons.filter((l) => (l.teacherName || '').toLowerCase().includes(tq));
-      }
-      if (typeof rawArgs.weekday === 'string' && rawArgs.weekday.trim()) {
-        const wq = rawArgs.weekday.trim().toLowerCase();
-        lessons = lessons.filter((l) => (l.dayName || '').toLowerCase().includes(wq));
+        lessons = [...lessons, ...similarOnes];
       }
 
       lessons.sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.startTime.localeCompare(b.startTime));
+
+      if (parsedLesson.isLessonQuery && requestedMode === 'exact' && lessons.length === 0) {
+        const emptyFr = `Aucune séance correspondant exactement à ${parsedLesson.displayLabel} n'a été trouvée dans le planning.`;
+        const emptyEn = `No session matching exact ${parsedLesson.displayLabel} was found in the planning.`;
+        ctx.artifacts.planningResults = [];
+        return {
+          ok: true,
+          summary: ctx.language === 'en' ? emptyEn : emptyFr,
+          data: {
+            totalMatches: 0,
+            exactMatch: true,
+            searchMode: 'exact',
+            exactQuery: parsedLesson.displayLabel,
+            lessons: [],
+            noExactMatchMessageFr: emptyFr,
+            noExactMatchMessageEn: emptyEn,
+          },
+        };
+      }
+
       const slice = lessons.slice(0, limit).map((l) => ({
         id: l.id,
         date: l.date || '',
@@ -650,10 +706,23 @@ export async function executeAgentTool(
             : 'N/A',
       }));
       ctx.artifacts.planningResults = slice;
+      const groupsStudied = [...new Set(lessons.map((l) => l.groupName).filter(Boolean))];
       return {
         ok: true,
-        summary: `${lessons.length} séance(s) Planning trouvée(s) (${slice.length} affichée(s)).`,
-        data: { totalMatches: lessons.length, lessons: slice },
+        summary:
+          parsedLesson.isLessonQuery && requestedMode === 'exact'
+            ? `${lessons.length} séance(s) exacte(s) pour ${parsedLesson.displayLabel} trouvée(s) (${groupsStudied.length} groupe(s)).`
+            : `${lessons.length} séance(s) Planning trouvée(s) (${slice.length} affichée(s)).`,
+        data: {
+          totalMatches: lessons.length,
+          exactMatch: parsedLesson.isLessonQuery && requestedMode === 'exact',
+          searchMode: requestedMode,
+          approximateMatches,
+          exactMatchesCount: approximateMatches ? exactMatchesCount : lessons.length,
+          exactQuery: parsedLesson.isLessonQuery ? parsedLesson.displayLabel : undefined,
+          groupsStudied,
+          lessons: slice,
+        },
       };
     }
 
@@ -787,9 +856,9 @@ export async function executeAgentTool(
           if (l.date < todayISO) continue;
           if (session?.startDate && l.date < session.startDate) continue;
           if (session?.endDate && l.date > session.endDate) continue;
-          if (missedDate && l.date === missedDate && ownGroupSet.has((l.groupName || '').toLowerCase())) continue;
-          if (identity && lessonIdentity(l.lessonNumber, l.lessonTitle || '') !== identity) continue;
-          if (typeof l.maxCapacity === 'number' && typeof l.currentCapacity === 'number' && l.currentCapacity >= l.maxCapacity) {
+          if (missedDate && l.date === missedDate) continue;
+          if (identity && !lessonIdentitiesMatch(lessonIdentity(l.lessonNumber, l.lessonTitle || ''), identity)) continue;
+          if (typeof l.maxCapacity === 'number' && l.maxCapacity > 0 && typeof l.currentCapacity === 'number' && l.currentCapacity >= l.maxCapacity) {
             continue;
           }
           if (hasOwnGroupConflict(l.date, l.startTime, l.endTime, l.id)) continue;
@@ -813,8 +882,8 @@ export async function executeAgentTool(
             teacherName: l.teacherName,
             lessonTitle: l.lessonTitle || '',
             capacity:
-              typeof l.currentCapacity === 'number' && typeof l.maxCapacity === 'number'
-                ? `${l.currentCapacity}/${l.maxCapacity}`
+              typeof l.maxCapacity === 'number' && l.maxCapacity > 0
+                ? `${l.currentCapacity ?? 0}/${l.maxCapacity}`
                 : 'À confirmer',
             _score: score,
             _lessonRef: l,
@@ -824,8 +893,9 @@ export async function executeAgentTool(
         for (const s of scopedSlots) {
           if (targetBase && baseLevel(s.level) !== targetBase) continue;
           if (!s.date || s.date < todayISO) continue;
+          if (missedDate && s.date === missedDate) continue;
           if (s.bookedCount >= s.maxCapacity) continue;
-          if (identity && lessonIdentity(undefined, s.lessonTitle || '') !== identity) continue;
+          if (identity && !lessonIdentitiesMatch(lessonIdentity(undefined, s.lessonTitle || ''), identity)) continue;
           if (hasOwnGroupConflict(s.date, s.startTime, s.endTime)) continue;
           if (hasTeacherConflict(s.date, s.startTime, s.endTime, s.teacherName)) continue;
 

@@ -27,7 +27,7 @@ import {
   evaluateCandidateSlots,
 } from '../services/schedulingEngine.ts';
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, formatGroupWithLevel, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
+import { distinctGroups, formatGroupWithLevel, isSameStudent, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
@@ -44,7 +44,7 @@ if (typeof window !== 'undefined') {
 // Student-preference extraction (pure, testable)
 // ---------------------------------------------------------------------------
 
-import { extractMentionedDates, hasInvalidCalendarDateMention } from '../services/dateText.ts';
+import { analyzeMissedDateSegments, extractMentionedDates, hasInvalidCalendarDateMention, hasUncertainDateLanguage } from '../services/dateText.ts';
 export { extractMentionedDates };
 
 /** An explicit date the student asked for, as YYYY-MM-DD, or null. */
@@ -111,8 +111,19 @@ export function resolveMissedLesson(
   // numbers ("29", "5") and "le 29" using dynamic Africa/Algiers month/year;
   // lesson titles only accept explicit or date-cued forms (so "Leçon 5" never
   // turns into day 5).
-  const dedicatedRaw = [req.missedDateRaw || '', req.missedDate || '', (req.missedDates || []).join(' ')].join(' ');
-  const fromDedicated = extractMentionedDates(dedicatedRaw, { allowBareDay: true, referenceDate });
+  const dedicatedRaw = [req.missedDateRaw || '', req.missedDate || ''].filter(Boolean).join(' ').trim();
+  const segs = analyzeMissedDateSegments(dedicatedRaw, { allowBareDay: true, referenceDate });
+  const fromDedicated: string[] = [];
+  for (const seg of segs) {
+    for (const d of seg.validatedDates) {
+      if (!fromDedicated.includes(d)) fromDedicated.push(d);
+    }
+  }
+  for (const d of req.missedDates || []) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && !fromDedicated.includes(d)) {
+      fromDedicated.push(d);
+    }
+  }
   const fromTitle = extractMentionedDates(req.missedLessonTitle || '', { allowBareDay: false, referenceDate });
   let dates: string[] = [];
   for (const d of [...fromDedicated, ...fromTitle]) {
@@ -150,17 +161,18 @@ export function resolveMissedLesson(
       asciiDed
     );
 
-  if (dates.length === 0 && session && !hasExplicitMonthOrYear) {
+  if (dates.length === 0 && session && !hasExplicitMonthOrYear && !hasUncertainDateLanguage(dedicatedRaw)) {
     const bestYm = resolveSessionBestYm();
     if (bestYm) {
-      const altDates = extractMentionedDates(dedicatedRaw, {
+      const altSegs = analyzeMissedDateSegments(dedicatedRaw, {
         allowBareDay: true,
         defaultYear: parseInt(bestYm.slice(0, 4), 10),
         defaultMonth: parseInt(bestYm.slice(5, 7), 10),
         referenceDate,
       });
+      const altDates = altSegs.flatMap((s) => s.validatedDates);
       if (altDates.length > 0) {
-        dates = altDates;
+        dates = [...new Set(altDates)];
       }
     }
   }
@@ -265,7 +277,7 @@ function resolveLessonOccurrenceByName(
     ? levelScoped.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
     : levelScoped;
   const pool = groupScoped.length > 0 ? groupScoped : levelScoped;
-  const matches = pool.filter((l) => lessonIdentity(l.lessonNumber, l.lessonTitle || '') === identity);
+  const matches = pool.filter((l) => lessonIdentitiesMatch(lessonIdentity(l.lessonNumber, l.lessonTitle || ''), identity));
   if (matches.length === 0) return null;
   const distinctDates = Array.from(new Set(matches.map((m) => m.date).filter((d): d is string => Boolean(d))));
   if (distinctDates.length > 1) {
@@ -372,6 +384,7 @@ export interface RankedCandidate {
   matchesPreference: boolean;
   /** Eligible slot on/after the student's "after date" lower bound. */
   satisfiesAfter: boolean;
+  remainingCapacity?: number;
   explanation: string;
   rejectionReasons: string[];
 }
@@ -386,7 +399,7 @@ export interface RankedCandidate {
  */
 export function rankCandidatesWithPreference(
   recs: Array<{
-    slot: { id: string; date: string; dayOfWeek: string; startTime: string; endTime: string; teacherName: string; lessonTitle: string; level: string };
+    slot: { id: string; date: string; dayOfWeek: string; startTime: string; endTime: string; teacherName: string; lessonTitle: string; level: string; maxCapacity?: number; bookedCount?: number };
     score: number;
     isEligible: boolean;
     explanation: string;
@@ -398,6 +411,10 @@ export function rankCandidatesWithPreference(
 ): RankedCandidate[] {
   const mapped: RankedCandidate[] = recs.map((r) => {
     const isSameDay = Boolean(r.isEligible && isSameCalendarDay(r.slot.date, missedDate));
+    const remainingCapacity =
+      typeof r.slot.maxCapacity === 'number' && typeof r.slot.bookedCount === 'number'
+        ? Math.max(0, r.slot.maxCapacity - r.slot.bookedCount)
+        : undefined;
     return {
       slotId: r.slot.id,
       date: r.slot.date,
@@ -412,6 +429,7 @@ export function rankCandidatesWithPreference(
       isSameDay,
       matchesPreference: Boolean(!isSameDay && preferredDate && r.isEligible && r.slot.date === preferredDate),
       satisfiesAfter: Boolean(r.isEligible && preferredAfter && r.slot.date >= preferredAfter),
+      remainingCapacity,
       explanation: r.explanation,
       rejectionReasons: r.rejectionReasons,
     };
@@ -525,7 +543,7 @@ export function applyLessonIdentityFilter<T extends LessonFilterItem>(
   }
   return items.map((it) => {
     if (!it.eligible) return it;
-    if (lessonIdentity(it.lessonNumber, it.lessonTitle) === missedIdentity) return it;
+    if (lessonIdentitiesMatch(lessonIdentity(it.lessonNumber, it.lessonTitle), missedIdentity)) return it;
     const reason = `Autre leçon (${it.lessonTitle?.trim() || 'sans titre'}) — rattrapage requis : ${missedLabel}.`;
     return { ...it, eligible: false, explanation: reason, rejectionReasons: [...it.rejectionReasons, reason] };
   });
@@ -612,7 +630,18 @@ export function isGenericLessonTitle(lessonTitle: string): boolean {
   const rest = (m[2] || '').trim();
   if (!rest) return true;
   // A real lesson named after the prefix keeps its identity.
-  return !/(lektion|lecon|lesson|revision|kapitel|chapter|examen|exam|test)\b[^\d]*(\d+)|\b([lrkt])\s?(\d+)\b/i.test(rest);
+  return !/(lektion|lecon|lesson|revision|kapitel|chapter|chapitre|examen|exam|test|modul|module)\b[^\d]*(\d+)|\b([lrktm])\s?(\d+)\b/i.test(rest);
+}
+
+function extractModuleSpec(normTitle: string): string | null {
+  const m =
+    /(?:^|[\s\-–:/(,])(?:moduls?|modules?)\s*(\d+(?:\s*(?:[-–/&+,]|\bet\b)\s*\d+)*)\b|(?:^|[\s\-–:/(,])m\s*(\d+(?:\s*(?:[-–/&+,])\s*\d+)*)\b/i.exec(
+      normTitle
+    );
+  if (!m) return null;
+  const rawSpec = (m[1] || m[2] || '').trim();
+  if (!rawSpec) return null;
+  return rawSpec.replace(/\s*(?:[-–/&+,]|\bet\b)\s*/g, '-').replace(/\s+/g, '');
 }
 
 export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: string): string | null {
@@ -653,16 +682,49 @@ export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: st
       parsedNum = parseInt(kindMatch[3], 10);
     }
   }
+  const modSpec = extractModuleSpec(norm);
+  if (!kindMatch && modSpec) {
+    return `modul:${modSpec}`;
+  }
   const finalNum = num ?? parsedNum;
   if (finalNum !== null && finalNum > 0) {
-    return `${kind || 'lesson'}:${finalNum}`;
+    const base = `${kind || 'lesson'}:${finalNum}`;
+    return modSpec ? `${base}:modul:${modSpec}` : base;
   }
   if (norm) return `title:${norm}`;
   return null;
 }
 
+/**
+ * Compares two canonical lesson identities cleanly, supporting both exact
+ * matches (`chapter:2:modul:3-4` === `chapter:2:modul:3-4`) and module-only
+ * titles when a group omits the chapter prefix (`modul:3-4` vs
+ * `chapter:2:modul:3-4`), while never confusing distinct modules (`Modul 1-2`
+ * vs `Modul 3-4`) or distinct chapters (`Kapitel 1` vs `Kapitel 2`).
+ */
+export function lessonIdentitiesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const splitMod = (id: string): { prefix: string; mod: string | null } => {
+    if (id.startsWith('modul:')) return { prefix: '', mod: id.slice('modul:'.length) };
+    const idx = id.indexOf(':modul:');
+    if (idx >= 0) return { prefix: id.slice(0, idx), mod: id.slice(idx + ':modul:'.length) };
+    return { prefix: id, mod: null };
+  };
+  const pa = splitMod(a);
+  const pb = splitMod(b);
+  if (!pa.mod || !pb.mod) return false;
+  if (pa.mod !== pb.mod) return false;
+  if (!pa.prefix || !pb.prefix) return true;
+  const numOf = (p: string) => {
+    const m = /:(\d+)$/.exec(p);
+    return m ? m[1] : p;
+  };
+  return numOf(pa.prefix) === numOf(pb.prefix);
+}
+
 function toMinutes(t: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})/.exec((t || '').trim());
+  const m = /^(\d{1,2})[:hH](\d{2})/.exec((t || '').trim());
   if (!m) return null;
   return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
 }
@@ -694,6 +756,9 @@ export interface PlanningCandidate {
   satisfiesAfter: boolean;
   /** False when the lesson carries no capacity figures to verify. */
   capacityVerified: boolean;
+  currentCapacity?: number;
+  maxCapacity?: number;
+  remainingCapacity?: number;
   /** True when a same-day own-group overlap could not be verified (missing times). */
   conflictUnverified: boolean;
   explanation: string;
@@ -711,10 +776,24 @@ export interface PlanningSearchInput {
   preferredAfter: string | null;
   missedGroup?: string;
   missedDate?: string;
+  excludedMissedDates?: string[];
   /** Missed-lesson teacher (same-teacher tiebreak) and identity filter. */
   missedTeacher?: string;
   missedIdentity?: string | null;
   missedLabel?: string;
+  /** Real confirmed makeup counts keyed by Planning lessonId (for lessons with maxCapacity > 0). */
+  confirmedLessonCounts?: Map<string, number>;
+  /** Confirmed commitments already held by the same student (to prevent double-booking). */
+  otherConfirmedRequests?: MakeUpRequest[];
+}
+
+function normalizeIsoBound(raw?: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const dmy = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(s);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  return '';
 }
 
 /**
@@ -722,20 +801,27 @@ export interface PlanningSearchInput {
  * lessons (root-cause fix for "No makeup slots configured": dedicated
  * MakeUpSlot records are optional, Planning lessons are the primary pool).
  * Same base level, session isolation + range, future dates, own-group
- * overlap conflicts, capacity where figures exist. Never invents: every
- * candidate is a real stored lesson. Pure.
+ * overlap conflicts, capacity where configured (maxCapacity > 0). Never invents:
+ * every candidate is a real stored lesson. Pure.
  */
 export function buildPlanningCandidates(
-  timetableScoped: Array<{ id: string; date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; currentCapacity?: number; maxCapacity?: number }>,
+  timetableScoped: Array<{ id: string; date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number; currentCapacity?: number; maxCapacity?: number }>,
   input: PlanningSearchInput
 ): PlanningCandidate[] {
   const base = baseLevel(input.level);
   const ownLower = new Set(input.resolvedGroups.map((g) => g.toLowerCase()));
+  const sessionStartIso = normalizeIsoBound(input.sessionStart);
+  const sessionEndIso = normalizeIsoBound(input.sessionEnd);
+  const excludedDates = new Set(
+    [input.missedDate || '', ...(input.excludedMissedDates || [])]
+      .map((d) => normalizeIsoBound(d))
+      .filter(Boolean)
+  );
   const out: PlanningCandidate[] = [];
 
   for (const l of timetableScoped) {
     const rejectionReasons: string[] = [];
-    const date = l.date || '';
+    const date = normalizeIsoBound(l.date) || (l.date || '');
     const hasValidDate = /^\d{4}-\d{2}-\d{2}$/.test(date);
     let dateInRange = hasValidDate;
     if (!hasValidDate) {
@@ -745,11 +831,11 @@ export function buildPlanningCandidates(
         rejectionReasons.push(`Séance passée (${date}).`);
         dateInRange = false;
       }
-      if (input.sessionStart && date < input.sessionStart) {
+      if (sessionStartIso && date < sessionStartIso) {
         rejectionReasons.push('Avant le début de la session.');
         dateInRange = false;
       }
-      if (input.sessionEnd && date > input.sessionEnd) {
+      if (sessionEndIso && date > sessionEndIso) {
         rejectionReasons.push('Après la fin de la session.');
         dateInRange = false;
       }
@@ -758,25 +844,22 @@ export function buildPlanningCandidates(
     if (!levelOk) {
       rejectionReasons.push(`Niveau incompatible (leçon ${l.level || 'inconnu'}, élève ${input.level}).`);
     }
-    // Never propose the missed lesson itself as its own makeup.
+    // Never propose the missed lesson itself OR its original missed date as its replacement.
     const isMissedSelf = Boolean(
       input.missedGroup &&
         input.missedDate &&
         (l.groupName || '').toLowerCase() === input.missedGroup.toLowerCase() &&
-        date === input.missedDate
+        isSameCalendarDay(date, input.missedDate)
     );
     if (isMissedSelf) {
       rejectionReasons.push('Il s’agit du cours manqué lui-même, pas d’une séance de rattrapage.');
+    } else if (hasValidDate && excludedDates.has(date)) {
+      rejectionReasons.push('Même date que le cours manqué — une autre date est requise.');
     }
-    // Own-group overlap: only check on potentially relevant candidates
-    // (compatible level, valid future session date, not missed-self, and matching
-    // lesson identity when known) so unrelated cross-level / wrong-lesson rows
-    // never inflate "Conflit ×N" counts.
-    const lLessonNum = typeof (l as { lessonNumber?: number }).lessonNumber === 'number'
-      ? (l as { lessonNumber?: number }).lessonNumber
-      : undefined;
+
+    const lLessonNum = typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined;
     const identityMatches =
-      !input.missedIdentity || lessonIdentity(lLessonNum, l.lessonTitle || '') === input.missedIdentity;
+      !input.missedIdentity || lessonIdentitiesMatch(lessonIdentity(lLessonNum, l.lessonTitle || ''), input.missedIdentity);
 
     let conflictUnverified = false;
     if (levelOk && dateInRange && !isMissedSelf && identityMatches && ownLower.size > 0 && hasValidDate) {
@@ -784,7 +867,7 @@ export function buildPlanningCandidates(
         (o) =>
           o.id !== l.id &&
           ownLower.has((o.groupName || '').toLowerCase()) &&
-          o.date === date
+          (normalizeIsoBound(o.date) || o.date) === date
       );
       if (timed.length > 0) {
         const overlap = timed.some((o) => rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime));
@@ -796,22 +879,53 @@ export function buildPlanningCandidates(
         }
       }
     }
-    // Capacity where figures exist.
+
+    // Confirmed commitment conflict for the same student (never double-book).
+    if (levelOk && dateInRange && !isMissedSelf && identityMatches && hasValidDate && input.otherConfirmedRequests?.length) {
+      const confHit = input.otherConfirmedRequests.find((conf) => {
+        const items: Array<{ lessonId?: string; date?: string; startTime?: string; endTime?: string }> = [];
+        if (Array.isArray(conf.confirmedLessons) && conf.confirmedLessons.length > 0) {
+          for (const cl of conf.confirmedLessons) items.push(cl);
+        } else if (conf.confirmedLesson) {
+          items.push(conf.confirmedLesson);
+        } else if (conf.scheduledDate) {
+          items.push({ date: conf.scheduledDate });
+        }
+        return items.some((cl) => {
+          if (cl.lessonId && cl.lessonId === l.id) return true;
+          const confDate = normalizeIsoBound(cl.date);
+          if (!confDate || confDate !== date) return false;
+          const confStart = cl.startTime || '';
+          const confEnd = cl.endTime || '';
+          if (!confStart) return true;
+          return rangesOverlap(l.startTime, l.endTime, confStart, confEnd);
+        });
+      });
+      if (confHit) {
+        rejectionReasons.push(`Conflit : l’élève a déjà un autre rattrapage confirmé le ${date}.`);
+      }
+    }
+
+    // Capacity only when explicitly configured (maxCapacity > 0).
     let capacityVerified = false;
-    if (typeof l.maxCapacity === 'number' && typeof l.currentCapacity === 'number') {
+    let effectiveCurrent: number | undefined;
+    let effectiveMax: number | undefined;
+    let remainingCapacity: number | undefined;
+    if (typeof l.maxCapacity === 'number' && l.maxCapacity > 0) {
       capacityVerified = true;
-      if (l.currentCapacity >= l.maxCapacity) {
-        rejectionReasons.push(`Groupe complet (${l.currentCapacity}/${l.maxCapacity}).`);
+      const baseCurrent = typeof l.currentCapacity === 'number' && l.currentCapacity >= 0 ? l.currentCapacity : 0;
+      const confirmedCount = input.confirmedLessonCounts?.get(l.id) || 0;
+      effectiveCurrent = baseCurrent + confirmedCount;
+      effectiveMax = l.maxCapacity;
+      remainingCapacity = Math.max(0, effectiveMax - effectiveCurrent);
+      if (effectiveCurrent >= effectiveMax) {
+        rejectionReasons.push(`Groupe complet (${effectiveCurrent}/${effectiveMax}).`);
       }
     }
 
     const eligible = rejectionReasons.length === 0;
-    const isSameDay = Boolean(eligible && isSameCalendarDay(date, input.missedDate));
+    const isSameDay = false;
     const displayGroup = formatGroupWithLevel(l.groupName, l.level) || l.groupName;
-    // Same-day alternatives remain eligible as last resort but sort strictly
-    // after different-day eligible options (never first). Overlap with the
-    // student's own group at the same time is checked at confirm time
-    // against the resolved group (see scopeTimetableForConflict).
     out.push({
       lessonId: l.id,
       date,
@@ -821,19 +935,21 @@ export function buildPlanningCandidates(
       groupName: l.groupName,
       teacherName: l.teacherName,
       lessonTitle: l.lessonTitle || '',
-      lessonNumber: typeof (l as unknown as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as unknown as { lessonNumber: number }).lessonNumber : undefined,
+      lessonNumber: typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined,
       level: l.level,
       eligible,
       isSameDay,
-      matchesPreference: Boolean(!isSameDay && eligible && input.preferredDate && date === input.preferredDate),
+      matchesPreference: Boolean(eligible && input.preferredDate && date === input.preferredDate),
       satisfiesAfter: Boolean(eligible && input.preferredAfter && date >= input.preferredAfter),
       capacityVerified,
+      currentCapacity: effectiveCurrent,
+      maxCapacity: effectiveMax,
+      remainingCapacity,
       conflictUnverified,
       explanation: eligible
         ? [
             `Séance réelle du Planning (${displayGroup})`,
-            isSameDay ? 'Même jour que la séance manquée (dernier recours)' : null,
-            capacityVerified ? 'places vérifiées' : 'places à confirmer avec l’enseignant',
+            capacityVerified ? `places vérifiées (${remainingCapacity} dispo)` : 'places à confirmer avec l’enseignant',
             ownLower.size === 0 ? 'conflit de groupe non vérifiable (groupe non résolu)' : null,
             conflictUnverified ? 'chevauchement horaire non vérifiable — à confirmer' : null,
           ]
@@ -846,7 +962,6 @@ export function buildPlanningCandidates(
 
   const filtered = applyLessonIdentityFilter(out, input.missedIdentity ?? null, input.missedLabel || 'leçon manquée', true);
   const ordered = orderByProximityToMissed(filtered, input.missedDate || null, input.missedTeacher || null);
-  // Preserve start-time order within identical dates while keeping !isSameDay strictly ahead of isSameDay.
   return ordered.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
     if (a.eligible && Boolean(a.isSameDay) !== Boolean(b.isSameDay)) return a.isSameDay ? 1 : -1;
@@ -894,10 +1009,14 @@ export interface PlanningConfirmCheck {
  */
 export function validatePlanningConfirm(
   req: MakeUpRequest,
-  timetable: Array<{ id: string; schoolSessionId: string; level: string; date?: string; groupName: string }>,
+  timetable: Array<{ id: string; schoolSessionId: string; level: string; date?: string; groupName: string; startTime?: string; endTime?: string; currentCapacity?: number; maxCapacity?: number }>,
   lessonId: string | undefined,
   session: { id: string; startDate: string; endDate: string },
-  todayISO: string
+  todayISO: string,
+  context?: {
+    allRequests?: MakeUpRequest[];
+    resolvedGroups?: string[];
+  }
 ): PlanningConfirmCheck {
   if (!lessonId || typeof lessonId !== 'string') {
     return { ok: false, error: 'MISSING_LESSON', message: 'A validated Planning lesson is required.' };
@@ -915,15 +1034,83 @@ export function validatePlanningConfirm(
   if (baseLevel(lesson.level) !== baseLevel(req.level) || !baseLevel(req.level)) {
     return { ok: false, error: 'LEVEL_MISMATCH', message: 'Lesson level does not match the student level.' };
   }
-  const date = lesson.date || '';
+  const date = normalizeIsoBound(lesson.date) || lesson.date || '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return { ok: false, error: 'INVALID_DATE', message: 'Lesson has no usable date.' };
   }
   if (date < todayISO) {
     return { ok: false, error: 'DATE_PASSED', message: 'Selected session date has passed.' };
   }
-  if ((session.startDate && date < session.startDate) || (session.endDate && date > session.endDate)) {
+  const sessStart = normalizeIsoBound(session.startDate);
+  const sessEnd = normalizeIsoBound(session.endDate);
+  if ((sessStart && date < sessStart) || (sessEnd && date > sessEnd)) {
     return { ok: false, error: 'OUT_OF_SESSION', message: 'Lesson is outside the school session range.' };
+  }
+  const reqMissedDates = Array.isArray(req.missedDates) && req.missedDates.length > 0
+    ? req.missedDates.map((d) => normalizeIsoBound(d)).filter(Boolean)
+    : req.missedDate && /^\d{4}-\d{2}-\d{2}$/.test(req.missedDate.slice(0, 10))
+      ? [req.missedDate.slice(0, 10)]
+      : [];
+  if (reqMissedDates.length === 1 && reqMissedDates[0] === date) {
+    return { ok: false, error: 'SAME_DATE_AS_MISSED', message: 'Replacement session cannot be on the missed lesson date.' };
+  }
+  if (context?.allRequests) {
+    if (typeof lesson.maxCapacity === 'number' && lesson.maxCapacity > 0) {
+      const baseOcc = typeof lesson.currentCapacity === 'number' && lesson.currentCapacity >= 0 ? lesson.currentCapacity : 0;
+      let confirmedCount = 0;
+      for (const r of context.allRequests) {
+        if (r.id === req.id) continue;
+        if (Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0) {
+          for (const cl of r.confirmedLessons) {
+            if (cl.sourceType === 'lesson' && cl.lessonId === lesson.id) confirmedCount += 1;
+          }
+        } else if ((r.status === 'APPROVED' || r.status === 'CONFIRMED') && r.confirmedLesson?.lessonId === lesson.id) {
+          confirmedCount += 1;
+        }
+      }
+      if (baseOcc + confirmedCount >= lesson.maxCapacity) {
+        return { ok: false, error: 'LESSON_FULL', message: 'Selected planning lesson is full.' };
+      }
+    }
+    const studentConflict = context.allRequests.find((r) => {
+      if (r.id === req.id) return false;
+      const hasLegacy = r.status === 'APPROVED' || r.status === 'CONFIRMED';
+      const hasMulti = Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0;
+      if (!hasLegacy && !hasMulti) return false;
+      if (!isSameStudent(r, req)) return false;
+      const items: Array<{ lessonId?: string; date?: string; startTime?: string; endTime?: string }> = hasMulti
+        ? r.confirmedLessons!
+        : r.confirmedLesson
+          ? [r.confirmedLesson]
+          : r.scheduledDate
+            ? [{ date: r.scheduledDate }]
+            : [];
+      return items.some((cl) => {
+        if (cl.lessonId && cl.lessonId === lesson.id) return true;
+        const rDate = normalizeIsoBound(cl.date);
+        if (!rDate || rDate !== date) return false;
+        if (!cl.startTime || !lesson.startTime) return true;
+        return rangesOverlap(lesson.startTime, lesson.endTime || '', cl.startTime, cl.endTime || '');
+      });
+    });
+    if (studentConflict) {
+      return { ok: false, error: 'STUDENT_CONFLICT', message: 'Student already has a confirmed makeup commitment at this date/time.' };
+    }
+  }
+  if (context?.resolvedGroups && context.resolvedGroups.length > 0 && lesson.startTime && toMinutes(lesson.startTime) !== null) {
+    const ownSet = new Set(context.resolvedGroups.map((g) => g.toLowerCase()));
+    const ttConflict = timetable.some(
+      (o) =>
+        o.id !== lesson.id &&
+        o.schoolSessionId === session.id &&
+        ownSet.has((o.groupName || '').toLowerCase()) &&
+        (normalizeIsoBound(o.date) || o.date) === date &&
+        toMinutes(o.startTime || '') !== null &&
+        rangesOverlap(lesson.startTime || '', lesson.endTime || '', o.startTime || '', o.endTime || '')
+    );
+    if (ttConflict) {
+      return { ok: false, error: 'TIMETABLE_CONFLICT', message: 'Selected lesson conflicts with the student regular group schedule.' };
+    }
   }
   return { ok: true, lessonId, scheduledDate: date };
 }
@@ -943,11 +1130,14 @@ export interface CommitValidation {
  */
 export function validateTreatmentConfirm(
   req: MakeUpRequest,
-  slots: Array<{ id: string; schoolSessionId: string; level: string; date: string; isActive: boolean; maxCapacity: number; bookedCount: number }>,
+  slots: Array<{ id: string; schoolSessionId: string; level: string; date: string; startTime?: string; endTime?: string; isActive: boolean; maxCapacity: number; bookedCount: number }>,
   decision: ConfirmDecision,
   slotId?: string,
   scheduledDate?: string,
-  todayISO = ''
+  todayISO = '',
+  context?: {
+    allRequests?: MakeUpRequest[];
+  }
 ): CommitValidation & { duplicate?: boolean } {
   if (decision === 'rejected') {
     if (req.status === 'CANCELLED' && req.sourceStatus === 'rejected' && !req.confirmedSlotId) {
@@ -973,7 +1163,7 @@ export function validateTreatmentConfirm(
   if (!slot.isActive) {
     return { ok: false, error: 'SLOT_INACTIVE', message: 'Selected slot is disabled.' };
   }
-  if (slot.level.toLowerCase().trim() !== req.level.toLowerCase().trim()) {
+  if (!levelsCompatible(slot.level, req.level) && baseLevel(slot.level) !== baseLevel(req.level)) {
     return { ok: false, error: 'LEVEL_MISMATCH', message: 'Slot level does not match the student level.' };
   }
   // Capacity revalidated at commit time. A request re-confirming the slot it
@@ -984,6 +1174,24 @@ export function validateTreatmentConfirm(
   const date = scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) ? scheduledDate : slot.date;
   if (todayISO && date < todayISO) {
     return { ok: false, error: 'DATE_PASSED', message: 'Selected session date has passed.' };
+  }
+  const reqMissedIso = req.missedDate && /^\d{4}-\d{2}-\d{2}$/.test(req.missedDate.slice(0, 10)) ? req.missedDate.slice(0, 10) : '';
+  if (reqMissedIso && date === reqMissedIso && (!Array.isArray(req.missedDates) || req.missedDates.length <= 1)) {
+    return { ok: false, error: 'SAME_DATE_AS_MISSED', message: 'Replacement session cannot be on the missed lesson date.' };
+  }
+  if (context?.allRequests) {
+    const studentConflict = context.allRequests.find((r) => {
+      if (r.id === req.id || (r.status !== 'APPROVED' && r.status !== 'CONFIRMED')) return false;
+      if (!isSameStudent(r, req)) return false;
+      if (r.confirmedSlotId === slot.id) return true;
+      const rDate = normalizeIsoBound(r.confirmedLesson?.date || r.scheduledDate);
+      if (!rDate || rDate !== date) return false;
+      if (!r.confirmedLesson?.startTime || !slot.startTime) return true;
+      return rangesOverlap(slot.startTime, slot.endTime || '', r.confirmedLesson.startTime, r.confirmedLesson.endTime || '');
+    });
+    if (studentConflict) {
+      return { ok: false, error: 'STUDENT_CONFLICT', message: 'Student already has a confirmed makeup commitment on this slot/date.' };
+    }
   }
   return { ok: true, slotId, scheduledDate: date };
 }
@@ -1182,23 +1390,33 @@ export function computeRecommendationForRequest(
     (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || 'leçon manquée'
   ).trim();
   const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
+  const anchorDates = analyzeMissedDateSegments(target.missedDateRaw || target.missedDate || '', {
+    allowBareDay: true,
+    referenceDate: opts?.referenceDate,
+  }).flatMap((s) => s.validatedDates);
   const missedAnchor =
     (missedLesson.found && missedLesson.date) ||
-    extractMentionedDates(target.missedDateRaw || target.missedDate || '', {
-      allowBareDay: true,
-      referenceDate: opts?.referenceDate,
-    })[0] ||
+    anchorDates[0] ||
     (target.missedDates && target.missedDates[0]) ||
     null;
 
   // Authoritative engine evaluation + preference-priority ranking from the same snapshot.
+  const todayIso = getTodayInAlgiers(opts?.referenceDate);
+  const otherConfirmedRequests = data.requests.filter(
+    (r) =>
+      r.id !== target.id &&
+      (r.status === 'CONFIRMED' ||
+        r.status === 'APPROVED' ||
+        (Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0))
+  );
   const conflictTimetable = scopeTimetableForConflict(data.timetable, target.schoolSessionId, resolvedGroups);
   const recs = evaluateCandidateSlots(
     target,
     data.slots,
     conflictTimetable,
-    data.requests.filter((r) => r.id !== target.id && (r.status === 'CONFIRMED' || r.status === 'APPROVED')),
-    data.schedulingConfig || DEFAULT_SCHEDULING_CONFIG
+    otherConfirmedRequests,
+    data.schedulingConfig || DEFAULT_SCHEDULING_CONFIG,
+    todayIso
   );
   const preferredDate = parseStudentPreferredDate(target, opts?.referenceDate);
   const lessonFiltered = applyLessonIdentityFilter(
@@ -1226,9 +1444,28 @@ export function computeRecommendationForRequest(
   // Planning-derived makeup pool: real same-level lessons from the
   // authoritative timetable. Present whenever dedicated slots yield
   // nothing — and alongside them otherwise.
-  const todayIso = getTodayInAlgiers(opts?.referenceDate);
   const planningAvailable = scopedTimetable.length > 0;
   const effectiveMissedDateForSort = (missedLesson.found && missedLesson.date) || missedAnchor || undefined;
+  const confirmedLessonCounts = new Map<string, number>();
+  for (const r of otherConfirmedRequests) {
+    if (Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0) {
+      for (const cl of r.confirmedLessons) {
+        if (cl.sourceType === 'lesson' && cl.lessonId) {
+          confirmedLessonCounts.set(cl.lessonId, (confirmedLessonCounts.get(cl.lessonId) || 0) + 1);
+        }
+      }
+    } else {
+      const lid = r.confirmedLesson?.lessonId;
+      if (lid) confirmedLessonCounts.set(lid, (confirmedLessonCounts.get(lid) || 0) + 1);
+    }
+  }
+  const sameStudentConfirmed = otherConfirmedRequests.filter((r) => isSameStudent(r, target));
+  const excludedMissedDates = missedLesson.found && missedLesson.lessons && missedLesson.lessons.length > 0
+    ? missedLesson.lessons.map((x) => x.date || '').filter(Boolean)
+    : effectiveMissedDateForSort
+      ? [effectiveMissedDateForSort]
+      : [];
+
   const allPlanningCandidates = buildPlanningCandidates(scopedTimetable, {
     sessionId: session.id,
     level: target.level,
@@ -1240,9 +1477,12 @@ export function computeRecommendationForRequest(
     preferredAfter,
     missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
     missedDate: effectiveMissedDateForSort,
+    excludedMissedDates,
     missedTeacher: missedTeacher || undefined,
     missedIdentity,
     missedLabel,
+    confirmedLessonCounts,
+    otherConfirmedRequests: sameStudentConfirmed,
   });
 
   // Honest zero-result explanation: pre-filter to compatible level & valid
@@ -1253,6 +1493,8 @@ export function computeRecommendationForRequest(
   const anyPlanningEligible = allPlanningCandidates.some((c) => c.eligible);
   if (!anySlotEligible && !anyPlanningEligible) {
     const targetBase = baseLevel(target.level);
+    const sessionStartIso = normalizeIsoBound(session.startDate);
+    const sessionEndIso = normalizeIsoBound(session.endDate);
     const sessionSlotIds = new Set(
       data.slots.filter((s) => s.schoolSessionId === session.id).map((s) => s.id)
     );
@@ -1271,19 +1513,25 @@ export function computeRecommendationForRequest(
       (c) =>
         /^\d{4}-\d{2}-\d{2}$/.test(c.date) &&
         c.date >= todayIso &&
-        (!session.startDate || c.date >= session.startDate) &&
-        (!session.endDate || c.date <= session.endDate)
+        (!sessionStartIso || c.date >= sessionStartIso) &&
+        (!sessionEndIso || c.date <= sessionEndIso)
     );
     const identityFuturePlanning = missedIdentity
       ? futureSameLevelPlanning.filter(
-          (c) => lessonIdentity(c.lessonNumber, c.lessonTitle || '') === missedIdentity
+          (c) => lessonIdentitiesMatch(lessonIdentity(c.lessonNumber, c.lessonTitle || ''), missedIdentity)
         )
       : futureSameLevelPlanning;
 
     const counts = new Map<string, number>();
     const normalizeReasonLabel = (reason: string): string => {
-      if (reason.startsWith('Conflit')) {
+      if (reason.startsWith('Conflit : le groupe')) {
         return 'Conflit horaire avec le groupe de l’élève';
+      }
+      if (reason.startsWith('Conflit : l’élève a déjà un autre rattrapage')) {
+        return 'Conflit avec un autre rattrapage déjà confirmé';
+      }
+      if (reason.startsWith('Même date que le cours manqué')) {
+        return 'Même date que le cours manqué (exclue)';
       }
       if (reason.startsWith('Groupe complet')) {
         return 'Groupe complet';
@@ -1327,10 +1575,10 @@ export function computeRecommendationForRequest(
           .sort((a, b) => b[1] - a[1])
           .slice(0, 3)
           .map(([reason, n]) => (n > 1 ? `${reason} ×${n}` : reason));
-    } else if (relevantSlots.length === 0 && sameLevelPlanning.length === 0) {
-      noSessionExplanation = planningAvailable
-        ? [`Aucune séance de niveau ${target.level} trouvée dans le Planning ${session.shortCode}.`]
-        : ['NO_PLANNING_DATA_FOR_SESSION'];
+      } else if (relevantSlots.length === 0 && sameLevelPlanning.length === 0) {
+        noSessionExplanation = planningAvailable
+          ? [`Aucune séance de niveau ${target.level} trouvée dans le Planning ${session.shortCode}.`]
+          : ['NO_PLANNING_DATA_FOR_SESSION'];
       } else {
         noSessionExplanation = ['NO_ELIGIBLE_SESSION_FOUND'];
       }
@@ -1345,18 +1593,26 @@ export function computeRecommendationForRequest(
     }
   }
   const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(target.level) && baseLevel(target.level));
+  const sessStartIso = normalizeIsoBound(session.startDate);
+  const sessEndIso = normalizeIsoBound(session.endDate);
   const dateOk = levelOk.filter(
-    (l) =>
-      /^\d{4}-\d{2}-\d{2}$/.test(l.date || '') &&
-      (l.date || '') >= todayIso &&
-      (!session.startDate || (l.date || '') >= session.startDate) &&
-      (!session.endDate || (l.date || '') <= session.endDate)
+    (l) => {
+      const ld = normalizeIsoBound(l.date) || l.date || '';
+      return (
+        /^\d{4}-\d{2}-\d{2}$/.test(ld) &&
+        ld >= todayIso &&
+        (!sessStartIso || ld >= sessStartIso) &&
+        (!sessEndIso || ld <= sessEndIso)
+      );
+    }
   );
   const identityOk = missedIdentity
-    ? dateOk.filter((l) => lessonIdentity(
-        typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined,
-        l.lessonTitle || ''
-      ) === missedIdentity).length
+    ? dateOk.filter((l) =>
+        lessonIdentitiesMatch(
+          lessonIdentity(typeof l.lessonNumber === 'number' ? l.lessonNumber : undefined, l.lessonTitle || ''),
+          missedIdentity
+        )
+      ).length
     : 0;
   const diagnostics = {
     groupCandidates: allSessionGroups.length,
@@ -1496,7 +1752,12 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         if (!session) {
           return res.status(422).json({ error: 'SESSION_MISMATCH', message: 'School session of the request not found.' });
         }
-        const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers());
+        const scopedTt = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
+        const detGroup = resolveGroupAgainstPlanning(target, scopedTt, session);
+        const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers(), {
+          allRequests: data.requests,
+          resolvedGroups: detGroup.candidates,
+        });
         if (!check.ok) {
           return res.status(422).json({ error: check.error, message: check.message });
         }
@@ -1548,7 +1809,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       }
 
       // scheduled — dedicated-slot path -------------------------------------
-      const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+      const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate, getTodayInAlgiers(), {
+        allRequests: data.requests,
+      });
       if (!check.ok) {
         return res.status(422).json({ error: check.error, message: check.message });
       }
@@ -1859,7 +2122,12 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
               results.push({ requestId, ok: false, error: 'SESSION_MISMATCH', message: 'School session of the request not found.' });
               continue;
             }
-            const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers());
+            const scopedTt = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
+            const detGroup = resolveGroupAgainstPlanning(target, scopedTt, session);
+            const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers(), {
+              allRequests: data.requests,
+              resolvedGroups: detGroup.candidates,
+            });
             if (!check.ok) {
               results.push({ requestId, ok: false, error: check.error, message: check.message });
               continue;
@@ -1903,7 +2171,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             results.push({ requestId, ok: true });
             continue;
           }
-          const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
+          const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate, getTodayInAlgiers(), {
+            allRequests: data.requests,
+          });
           if (!check.ok) {
             results.push({ requestId, ok: false, error: check.error, message: check.message });
             continue;

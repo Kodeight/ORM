@@ -136,6 +136,9 @@ export interface PlanningCandidateDTO {
   matchesPreference: boolean;
   satisfiesAfter: boolean;
   capacityVerified: boolean;
+  currentCapacity?: number;
+  maxCapacity?: number;
+  remainingCapacity?: number;
   conflictUnverified: boolean;
   explanation: string;
   rejectionReasons: string[];

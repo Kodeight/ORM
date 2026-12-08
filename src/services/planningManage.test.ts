@@ -19,6 +19,8 @@ import {
   filterPlanningLessons,
   formatGroupWithLevel,
   isAwaitingTreatment,
+  lessonMatchesQuery,
+  requestMatchesSearchQuery,
   isChangedLesson,
   isFabricatedImportRecord,
   lessonIdentityKey,
@@ -1277,6 +1279,70 @@ export function runPlanningManageTests(): PlanningManageSummary {
     if (prevWin === undefined) delete (globalThis as any).window;
     else (globalThis as any).window = prevWin;
   }
+
+  // --- Exact deterministic search across Timetable & Requests (Courmonkey) ---
+  const searchPool: TimetableSlot[] = [
+    slot({ id: 'l5', lessonTitle: 'Lektion 5 : Alltag', lessonNumber: 5 }),
+    slot({ id: 'l6', lessonTitle: 'Lektion 6 : Freizeit', lessonNumber: 6 }),
+    slot({ id: 'l7', lessonTitle: 'Lektion 7 : Arbeit', lessonNumber: 7 }),
+    slot({ id: 'l16', lessonTitle: 'Lektion 16 : Zukunft', lessonNumber: 16 }),
+    slot({ id: 'l60', lessonTitle: 'Lektion 60 : Examen', lessonNumber: 60 }),
+  ];
+  for (const q of ['lektion6', 'lektion 6', 'LEKTION 6']) {
+    const matchedIds = filterPlanningLessons(searchPool, { schoolSessionId: 'sess-sept-2026', query: q }).map((s) => s.id);
+    check(
+      `Timetable exact search "${q}" matches strictly Lektion 6 and rejects 5/7/16/60`,
+      matchedIds.length === 1 && matchedIds[0] === 'l6' && lessonMatchesQuery(searchPool[1], q) && !lessonMatchesQuery(searchPool[3], q) && !lessonMatchesQuery(searchPool[4], q)
+    );
+  }
+  const reqSearchPool = [
+    req({ id: 'R-L5', missedLessonTitle: 'Lektion 5' }),
+    req({ id: 'R-L6', missedLessonTitle: 'Lektion 6 : Freizeit' }),
+    req({ id: 'R-L16', missedLessonTitle: 'Lektion 16' }),
+    req({ id: 'R-L60', missedLessonTitle: 'Lektion 60' }),
+  ];
+  check(
+    'Requests exact search matches strictly Lektion 6 and rejects 5/16/60',
+    reqSearchPool.filter((r) => requestMatchesSearchQuery(r, 'lektion6')).map((r) => r.id).join(',') === 'R-L6' &&
+      reqSearchPool.filter((r) => requestMatchesSearchQuery(r, 'LEKTION 6')).map((r) => r.id).join(',') === 'R-L6'
+  );
+
+  // --- PARTIALLY_TREATED & FAILED requests categorize as NEEDS_REVIEW ---
+  check(
+    'categorizeRequest keeps PARTIALLY_TREATED & FAILED under NEEDS_REVIEW even with stale dates/flags',
+    categorizeRequest(
+      req({
+        status: 'APPROVED',
+        scheduledDate: '2026-10-20',
+        aiTreatmentState: {
+          status: 'PARTIALLY_TREATED',
+          totalMissedCount: 6,
+          assignedCount: 4,
+          unresolvedCount: 2,
+          retryable: true,
+          summary: 'Partial test',
+        },
+      }),
+      [],
+      '2026-10-12'
+    ) === 'NEEDS_REVIEW' &&
+      categorizeRequest(
+        req({
+          status: 'NEW',
+          scheduledDate: '2026-10-20',
+          aiTreatmentState: {
+            status: 'FAILED',
+            totalMissedCount: 2,
+            assignedCount: 0,
+            unresolvedCount: 2,
+            retryable: true,
+            summary: 'Failed test',
+          },
+        }),
+        [],
+        '2026-10-12'
+      ) === 'NEEDS_REVIEW'
+  );
 
   return { passed, failed, logs };
 }

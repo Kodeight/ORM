@@ -16,6 +16,7 @@ import {
   computeStatusTransition,
   extractMentionedDates,
   isGenericLessonTitle,
+  lessonIdentitiesMatch,
   lessonIdentity,
   missedIdentityForRequest,
   orderByProximityToMissed,
@@ -28,6 +29,7 @@ import {
   validatePlanningConfirm,
   validateTreatmentConfirm,
 } from './treatmentRoutes.ts';
+import { isSameStudent, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
 import { hasInvalidCalendarDateMention, resolveMissedDateFields } from '../services/dateText.ts';
 import type { AppDataPayload } from './dataStore.ts';
 import { DEFAULT_SCHEDULING_CONFIG, evaluateCandidateSlots } from '../services/schedulingEngine.ts';
@@ -1026,12 +1028,13 @@ export function runTreatmentTests(): TreatmentTestSummary {
       missedLabel: 'L2',
     }
   );
+  const sameEntry = planSameDay.find((c) => c.lessonId === 'tt-same');
+  const diffEntry = planSameDay.find((c) => c.lessonId === 'tt-diff');
   check(
-    'buildPlanningCandidates places same-day lesson last among eligible and formats {Level}{Group} in explanation',
-    planSameDay[0].lessonId === 'tt-diff' &&
-      planSameDay[1].lessonId === 'tt-same' &&
-      planSameDay[1].isSameDay === true &&
-      planSameDay[1].explanation.includes('B2G')
+    'buildPlanningCandidates strictly excludes same-date lesson and formats {Level}{Group} on eligible',
+    Boolean(diffEntry?.eligible && diffEntry.explanation.includes('B2A')) &&
+      sameEntry?.eligible === false &&
+      sameEntry?.rejectionReasons.some((r) => r.includes('Même date que le cours manqué'))
   );
 
   const engineSlots = [
@@ -1043,11 +1046,16 @@ export function runTreatmentTests(): TreatmentTestSummary {
     engineSlots as any,
     [],
     [],
-    DEFAULT_SCHEDULING_CONFIG
+    DEFAULT_SCHEDULING_CONFIG,
+    '2026-10-01'
   );
+  const engSame = engineRes.find((c) => c.slot.id === 'eng-same');
+  const engDiff = engineRes.find((c) => c.slot.id === 'eng-diff');
   check(
-    'evaluateCandidateSlots ranks different-day eligible slots before same-day eligible slots',
-    engineRes[0].slot.id === 'eng-diff' && engineRes[1].slot.id === 'eng-same'
+    'evaluateCandidateSlots excludes missed original date as replacement and keeps future different-day slot eligible',
+    engDiff?.isEligible === true &&
+      engSame?.isEligible === false &&
+      Boolean(engSame?.rejectionReasons.some((r) => r.includes('Même date que le cours manqué')))
   );
 
   // -- Bulk treat PLANNED_OTHER without date & PLANNED_TODAY --
@@ -1084,6 +1092,360 @@ export function runTreatmentTests(): TreatmentTestSummary {
       bulkTodayTransition.updated?.status === 'APPROVED' &&
       bulkTodayTransition.updated?.sourceStatus === 'planned_today' &&
       bulkTodayTransition.updated?.scheduledDate === '2026-10-08'
+  );
+
+  // -- Module / Kapitel canonical identity & matching --
+  check(
+    'lessonIdentity preserves Kapitel + Modul distinction and matches across short/full labels',
+    lessonIdentity(2, 'Kapitel 2 - Modul 3-4') === 'chapter:2:modul:3-4' &&
+      lessonIdentity(2, 'Kapitel 2 - Modul 1-2') === 'chapter:2:modul:1-2' &&
+      lessonIdentitiesMatch('chapter:2:modul:3-4', 'modul:3-4') === true &&
+      lessonIdentitiesMatch('chapter:2:modul:3-4', lessonIdentity(0, 'K2 M3-4')) === true &&
+      lessonIdentitiesMatch('chapter:2:modul:3-4', 'chapter:2:modul:1-2') === false
+  );
+
+  // -- Exact Bulk Treatment screenshot scenario: B2C & B2C/DEC2026, Kapitel 2 - Modul 3-4 (#2), maxCapacity: 0 --
+  const dec26Session = {
+    id: 'sess-dec26',
+    name: 'Session Décembre 2026',
+    shortCode: 'DEC26',
+    startDate: '2026-11-28',
+    endDate: '2026-12-30',
+    status: 'ACTIVE' as const,
+    totalStudents: 20,
+    totalRequests: 3,
+  };
+  const dec26Timetable = [
+    // Missed lesson in B2C on 2026-12-08 (with maxCapacity: 0 default!)
+    {
+      id: 'tt-b2c-missed',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2C',
+      groupName: 'B2C',
+      level: 'B2',
+      teacherId: 't-k',
+      teacherName: 'Kamel',
+      dayOfWeek: 2,
+      dayName: 'Mardi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-08',
+      lessonTitle: 'Kapitel 2 - Modul 3-4',
+      lessonNumber: 2,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // B2C's own future lesson on 2026-12-11 18:00-20:00 (creates own-group conflict for B2E on Dec 11)
+    {
+      id: 'tt-b2c-own-dec11',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2C',
+      groupName: 'B2C',
+      level: 'B2',
+      teacherId: 't-k',
+      teacherName: 'Kamel',
+      dayOfWeek: 5,
+      dayName: 'Vendredi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-11',
+      lessonTitle: 'Kapitel 2 - Modul 5-6',
+      lessonNumber: 2,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // Same-day other group (2026-12-08) -> MUST be excluded!
+    {
+      id: 'tt-b2a-sameday',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2A',
+      groupName: 'B2A',
+      level: 'B2',
+      teacherId: 't-s',
+      teacherName: 'Sonia',
+      dayOfWeek: 2,
+      dayName: 'Mardi',
+      startTime: '16:00',
+      endTime: '18:00',
+      date: '2026-12-08',
+      lessonTitle: 'Kapitel 2 - Modul 3-4',
+      lessonNumber: 2,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // Past session (2026-12-07) -> MUST be excluded!
+    {
+      id: 'tt-b2d-past',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2D',
+      groupName: 'B2D',
+      level: 'B2',
+      teacherId: 't-n',
+      teacherName: 'Nadia',
+      dayOfWeek: 1,
+      dayName: 'Lundi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-07',
+      lessonTitle: 'Kapitel 2 - Modul 3-4',
+      lessonNumber: 2,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // Wrong module same chapter (Kapitel 2 - Modul 1-2) -> MUST be excluded!
+    {
+      id: 'tt-b2b-wrong-mod',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2B',
+      groupName: 'B2B',
+      level: 'B2',
+      teacherId: 't-r',
+      teacherName: 'Rym',
+      dayOfWeek: 3,
+      dayName: 'Mercredi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-09',
+      lessonTitle: 'Kapitel 2 - Modul 1-2',
+      lessonNumber: 2,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // Own-group conflict on 2026-12-11 -> MUST be excluded!
+    {
+      id: 'tt-b2e-conflict',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2E',
+      groupName: 'B2E',
+      level: 'B2',
+      teacherId: 't-l',
+      teacherName: 'Lina',
+      dayOfWeek: 5,
+      dayName: 'Vendredi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-11',
+      lessonTitle: 'Modul 3-4',
+      lessonNumber: 0,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // Eligible closest future replacement on 2026-12-09 (Modul 3-4, maxCapacity: 0)
+    {
+      id: 'tt-b2a-dec09',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2A',
+      groupName: 'B2A',
+      level: 'B2',
+      teacherId: 't-s',
+      teacherName: 'Sonia',
+      dayOfWeek: 3,
+      dayName: 'Mercredi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-09',
+      lessonTitle: 'Modul 3-4',
+      lessonNumber: 0,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+    // Eligible second future replacement on 2026-12-10 (K2 M3-4)
+    {
+      id: 'tt-b2d-dec10',
+      schoolSessionId: 'sess-dec26',
+      groupId: 'B2D',
+      groupName: 'B2D',
+      level: 'B2',
+      teacherId: 't-n',
+      teacherName: 'Nadia',
+      dayOfWeek: 4,
+      dayName: 'Jeudi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-10',
+      lessonTitle: 'K2 M3-4',
+      lessonNumber: 2,
+      category: 'Lesson',
+      currentCapacity: 0,
+      maxCapacity: 0,
+    },
+  ];
+  const reqB2C_1 = baseRequest({
+    id: 'REQ-BULK-1',
+    schoolSessionId: 'sess-dec26',
+    studentId: 'stu-imp-10',
+    studentName: 'Meriem Khelifi',
+    studentPhone: '0551001122',
+    studentEmail: 'meriem@odak.dz',
+    level: 'B2',
+    regularGroupId: 'B2C',
+    submittedGroup: 'B2C',
+    missedLessonNumber: 2,
+    missedLessonTitle: 'Kapitel 2 - Modul 3-4',
+    missedDate: '2026-12-08',
+    missedDateRaw: '08/12/2026',
+    status: 'NEW',
+  });
+  const reqB2C_2 = baseRequest({
+    id: 'REQ-BULK-2',
+    schoolSessionId: 'sess-dec26',
+    studentId: 'stu-imp-11',
+    studentName: 'Meriem Khelifi',
+    studentPhone: '0551001122',
+    studentEmail: 'meriem@odak.dz',
+    level: 'B2',
+    regularGroupId: 'B2C',
+    submittedGroup: 'B2C',
+    missedLessonNumber: 2,
+    missedLessonTitle: 'Kapitel 2 - Modul 3-4',
+    missedDate: '2026-12-08',
+    missedDateRaw: '08/12/2026',
+    status: 'NEW',
+  });
+  const reqB2C_DEC2026 = baseRequest({
+    id: 'REQ-BULK-3',
+    schoolSessionId: 'sess-dec26',
+    studentId: 'stu-imp-12',
+    studentName: 'Yacine Mansouri',
+    studentPhone: '0552998877',
+    studentEmail: 'yacine@odak.dz',
+    level: 'B2',
+    regularGroupId: 'B2C/DEC2026',
+    submittedGroup: 'B2C/DEC2026',
+    missedLessonNumber: 2,
+    missedLessonTitle: 'Kapitel 2 - Modul 3-4',
+    missedDate: '2026-12-08',
+    missedDateRaw: '08/12/2026',
+    status: 'NEW',
+  });
+  const dec26AppData: AppDataPayload = {
+    activeSessionId: 'sess-dec26',
+    schoolSessions: [dec26Session],
+    teachers: [],
+    students: [],
+    timetable: dec26Timetable as any,
+    slots: [],
+    requests: [reqB2C_1, reqB2C_2, reqB2C_DEC2026],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: '2026-12-08T08:00:00Z',
+  };
+  const groupRes1 = resolveGroupAgainstPlanning(reqB2C_1, dec26Timetable as any, dec26Session as any);
+  const groupRes3 = resolveGroupAgainstPlanning(reqB2C_DEC2026, dec26Timetable as any, dec26Session as any);
+  const missed1 = resolveMissedLesson(reqB2C_1, dec26Timetable as any, groupRes1.candidates, new Date('2026-12-08T09:00:00Z'), dec26Session);
+  const missedId1 = missedIdentityForRequest(missed1, reqB2C_1);
+  const cands1 = buildPlanningCandidates(dec26Timetable as any, {
+    sessionId: 'sess-dec26',
+    level: 'B2',
+    today: '2026-12-08',
+    sessionStart: dec26Session.startDate,
+    sessionEnd: dec26Session.endDate,
+    resolvedGroups: groupRes1.candidates,
+    preferredDate: null,
+    preferredAfter: null,
+    missedDate: missed1.date || reqB2C_1.missedDate,
+    missedIdentity: missedId1,
+    missedLabel: reqB2C_1.missedLessonTitle,
+  });
+  const elig1 = cands1.filter((c) => c.eligible);
+  check(
+    'DEC26 synchronous pipeline resolves B2C & B2C/DEC2026, ignores maxCapacity:0, excludes same-day/past/wrong-mod/conflict, returns Dec 9 & Dec 10',
+    groupRes1.state === 'exact' &&
+      groupRes3.state === 'normalized' &&
+      groupRes3.candidates[0] === 'B2C' &&
+      elig1.length === 2 &&
+      elig1[0].lessonId === 'tt-b2a-dec09' &&
+      elig1[1].lessonId === 'tt-b2d-dec10' &&
+      cands1.some((c) => c.lessonId === 'tt-b2a-sameday' && !c.eligible) &&
+      cands1.some((c) => c.lessonId === 'tt-b2e-conflict' && !c.eligible) &&
+      cands1.some((c) => c.lessonId === 'tt-b2b-wrong-mod' && !c.eligible)
+  );
+
+  // -- Same-student detection across synthetic stu-imp-* IDs & Planning capacity/conflict enforcement --
+  check(
+    'isSameStudent matches imported stu-imp-* rows by normalized phone/email/name',
+    isSameStudent(reqB2C_1, reqB2C_2) === true && isSameStudent(reqB2C_1, reqB2C_DEC2026) === false
+  );
+  const confirmedDec09Req = {
+    ...reqB2C_1,
+    id: 'REQ-BULK-1-CONFIRMED',
+    status: 'APPROVED' as const,
+    scheduledDate: '2026-12-09',
+    confirmedLesson: {
+      lessonId: 'tt-b2a-dec09',
+      date: '2026-12-09',
+      dayName: 'Mercredi',
+      startTime: '18:00',
+      endTime: '20:00',
+      groupName: 'B2A',
+      teacherName: 'Sonia',
+      lessonTitle: 'Modul 3-4',
+    },
+  };
+  const sameStudentConflictErr = validatePlanningConfirm(
+    reqB2C_2,
+    dec26Timetable as any,
+    'tt-b2a-dec09',
+    dec26Session as any,
+    '2026-12-08',
+    { allRequests: [confirmedDec09Req], resolvedGroups: ['B2C'] }
+  );
+  const cappedTimetable = dec26Timetable.map((l) =>
+    l.id === 'tt-b2a-dec09' ? { ...l, maxCapacity: 1, currentCapacity: 0 } : l
+  );
+  const fullCapacityErr = validatePlanningConfirm(
+    reqB2C_DEC2026,
+    cappedTimetable as any,
+    'tt-b2a-dec09',
+    dec26Session as any,
+    '2026-12-08',
+    { allRequests: [confirmedDec09Req], resolvedGroups: ['B2C'] }
+  );
+  const sameDateConfirmErr = validatePlanningConfirm(
+    reqB2C_DEC2026,
+    dec26Timetable as any,
+    'tt-b2a-sameday',
+    dec26Session as any,
+    '2026-12-08',
+    { allRequests: [], resolvedGroups: ['B2C'] }
+  );
+  check(
+    'validatePlanningConfirm enforces same-student stu-imp-* conflict, maxCapacity occupancy, and same-date rejection',
+    sameStudentConflictErr.error === 'STUDENT_CONFLICT' &&
+      fullCapacityErr.error === 'LESSON_FULL' &&
+      sameDateConfirmErr.error === 'SAME_DATE_AS_MISSED'
+  );
+
+  // -- Full end-to-end synchronous computeRecommendationForRequest check on DEC26 bulk scenario --
+  const recRef = new Date('2026-12-08T09:00:00Z');
+  const out1 = computeRecommendationForRequest(dec26AppData, 'REQ-BULK-1', { referenceDate: recRef });
+  const out2 = computeRecommendationForRequest(dec26AppData, 'REQ-BULK-2', { referenceDate: recRef });
+  const out3 = computeRecommendationForRequest(dec26AppData, 'REQ-BULK-3', { referenceDate: recRef });
+  const e1 = out1.ok ? (out1.payload.planningCandidates || []).filter((c: any) => c.eligible) : [];
+  const e2 = out2.ok ? (out2.payload.planningCandidates || []).filter((c: any) => c.eligible) : [];
+  const e3 = out3.ok ? (out3.payload.planningCandidates || []).filter((c: any) => c.eligible) : [];
+  check(
+    'computeRecommendationForRequest bulk DEC26 proposes Dec 9 & Dec 10 for all 3 requests (B2C + B2C/DEC2026) and rejects Dec 8/Dec 11',
+    out1.ok &&
+      out2.ok &&
+      out3.ok &&
+      out1.payload.groupMatch?.state === 'exact' &&
+      out3.payload.groupMatch?.state === 'normalized' &&
+      out3.payload.groupMatch?.candidates?.[0] === 'B2C' &&
+      e1.length === 2 &&
+      e1[0].lessonId === 'tt-b2a-dec09' &&
+      e2.length === 2 &&
+      e3.length === 2 &&
+      e3[0].lessonId === 'tt-b2a-dec09' &&
+      (out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-b2a-sameday' && !c.eligible) &&
+      (out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-b2e-conflict' && !c.eligible)
   );
 
   return { passed, failed, logs };

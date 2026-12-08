@@ -16,6 +16,7 @@ import { runAgentSystemTests } from './src/server/agentSystem.test.ts';
 import { runApiClientTests } from './src/services/apiClient.test.ts';
 import { runMobileLayoutTests } from './src/services/mobileLayout.test.ts';
 import { runThemeAuditTests } from './src/services/themeAudit.test.ts';
+import { runAiTreatmentEngineTests } from './src/server/aiTreatmentEngine.test.ts';
 
 async function main() {
   console.log('--- Running Complete ORM Test Suite ---');
@@ -116,6 +117,11 @@ async function main() {
   console.log(`themeAudit: ${themeRes.passed} passed, ${themeRes.failed} failed`);
   totalPassed += themeRes.passed;
   totalFailed += themeRes.failed;
+
+  const aiEngRes = await runAiTreatmentEngineTests();
+  console.log(`aiTreatmentEngine: ${aiEngRes.passed} passed, ${aiEngRes.failed} failed`);
+  totalPassed += aiEngRes.passed;
+  totalFailed += aiEngRes.failed;
 
   console.log(`\n========================================`);
   console.log(`TOTAL SUITE RESULTS: ${totalPassed} passed, ${totalFailed} failed`);

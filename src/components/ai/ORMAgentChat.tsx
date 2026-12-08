@@ -365,6 +365,72 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const [pressingUserMsgId, setPressingUserMsgId] = useState<string | null>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
 
+  // Automatic focus on chat open (desktop / pointer: fine only)
+  useEffect(() => {
+    if (!isOpen) return;
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      (!window.matchMedia('(pointer: fine)').matches || window.innerWidth < 768);
+    if (!isTouchDevice) {
+      const timer = setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 40);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen]);
+
+  // Global keyboard typing routing when chat is active and user is not in another input/editable element
+  useEffect(() => {
+    if (!isOpen) return;
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      (!window.matchMedia('(pointer: fine)').matches || window.innerWidth < 768);
+    if (isTouchDevice) return;
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
+          activeEl.hasAttribute('contenteditable'))
+      ) {
+        return;
+      }
+
+      if (
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.key === 'Tab' ||
+        e.key === 'Escape' ||
+        e.key === 'F5' ||
+        e.key === 'F11' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        return;
+      }
+
+      if (e.key.length === 1 || e.key === 'Backspace') {
+        const textarea = textareaRef.current;
+        if (textarea && activeEl !== textarea) {
+          textarea.focus();
+          if (e.key.length === 1 && !e.repeat) {
+            setInput((prev) => prev + e.key);
+            e.preventDefault();
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [isOpen]);
+
   // Voice dictation state (cursor-anchored, multilingual FR / EN / AR)
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
@@ -429,6 +495,53 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const hasRestoredBottomRef = useRef(false);
+  const latestAssistantScrolledIdRef = useRef<string | null>(null);
+  const messageElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  // Controller A: Conversation Restoration (Trigger: Initial load, reopening, or switching conversation)
+  useEffect(() => {
+    if (!isOpen) {
+      hasRestoredBottomRef.current = false;
+      return;
+    }
+    if (messages.length > 0 && !hasRestoredBottomRef.current) {
+      const raf = requestAnimationFrame(() => {
+        setTimeout(() => {
+          scrollEndRef.current?.scrollIntoView({ behavior: 'auto' });
+          hasRestoredBottomRef.current = true;
+        }, 35);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [isOpen, activeConvId, messages.length]);
+
+  // Controller B: New AI Response (Trigger: A newly generated assistant response appears)
+  useEffect(() => {
+    if (!isOpen || messages.length === 0) return;
+    const lastMsg = messages[messages.length - 1];
+    if (
+      lastMsg &&
+      lastMsg.role === 'assistant' &&
+      latestAssistantScrolledIdRef.current !== lastMsg.id
+    ) {
+      if (hasRestoredBottomRef.current) {
+        latestAssistantScrolledIdRef.current = lastMsg.id;
+        const raf = requestAnimationFrame(() => {
+          setTimeout(() => {
+            const el = messageElementsRef.current.get(lastMsg.id);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }, 35);
+        });
+        return () => cancelAnimationFrame(raf);
+      } else {
+        latestAssistantScrolledIdRef.current = lastMsg.id;
+      }
+    }
+  }, [messages, isOpen]);
 
   // Keep dictation default aligned when UI language flips while idle
   useEffect(() => {
@@ -662,16 +775,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     onClose();
   }, [callState, onClose, teardownCallResources]);
 
-  // Smart bottom-aware auto-scroll (only scrolls when user was near bottom or forced)
-  useEffect(() => {
-    if (!isOpen) return;
-    if (forceScrollNextRef.current || isNearBottomRef.current) {
-      forceScrollNextRef.current = false;
-      setTimeout(() => {
-        scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 45);
-    }
-  }, [isOpen, messages.length, liveSteps.length, progressLabel]);
+
 
   // Auto-resize composer textarea cleanly
   useEffect(() => {
@@ -2491,7 +2595,14 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
                   if (isUser) {
                     return (
-                      <div key={msg.id} className="flex flex-col items-end relative">
+                      <div
+                        key={msg.id}
+                        ref={(el) => {
+                          if (el) messageElementsRef.current.set(msg.id, el);
+                          else messageElementsRef.current.delete(msg.id);
+                        }}
+                        className="flex flex-col items-end relative"
+                      >
                         <div className="group flex items-center justify-end gap-1.5 max-w-[88%]">
                           {/* Desktop hover Copy & Edit icons */}
                           <div className="hidden [@media(hover:hover)]:flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity items-center gap-0.5 shrink-0">
@@ -2627,7 +2738,14 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                   }
 
                   return (
-                    <div key={msg.id} className="flex flex-col items-start">
+                    <div
+                      key={msg.id}
+                      ref={(el) => {
+                        if (el) messageElementsRef.current.set(msg.id, el);
+                        else messageElementsRef.current.delete(msg.id);
+                      }}
+                      className="flex flex-col items-start"
+                    >
                       <div
                         className={
                           msg.error

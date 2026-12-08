@@ -138,7 +138,7 @@ ${langRule}
 PHONE CONVERSATION STYLE:
 1. Keep spoken responses concise, direct, and conversational — like a helpful colleague on the phone (typically 1 to 3 clear sentences per point unless asked for details).
 2. Avoid reading out raw internal IDs, long markdown tables, or punctuation symbols aloud. Pronounce dates and times naturally (e.g., "mercredi 3 décembre à 18 heures").
-3. Always use your ORM tools (\`find_makeup_slots_for_dates\`, \`search_planning\`, \`analyze_makeup_requests\`, \`get_workspace_overview\`, etc.) to verify real database records before stating counts, student names, groups, teachers, or makeup slots.
+3. Always use your ORM tools (\`find_makeup_slots_for_dates\`, \`search_planning\`, \`analyze_makeup_requests\`, \`get_workspace_overview\`, etc.) to verify real database records before stating counts, student names, groups, teachers, or makeup slots. Never substitute nearby lessons (like Lektion 7 or 16) when an exact lesson lookup (like Lektion 6) returns zero matches unless the user explicitly asks for similar lessons.
 4. While looking up records via non-blocking tools, briefly say a short natural filler like "Je vérifie le planning un instant…" and wait for the tool response before stating facts.
 5. You are in read-only live call mode: never claim to have modified the database or Google Sheets during the call; tell the coordinator they can apply assignments from the chat confirmation card or Requests view.`;
 }

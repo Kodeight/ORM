@@ -440,5 +440,47 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
       (shortDateReport.rows[2]?.missedDates || []).length === 0
   );
 
+  // (I) Uncertain & mixed date inputs preserve verbatim text and never invent dates.
+  const integrityRows = mapSheetRowsToPreview(
+    [
+      dateHeader,
+      { rowNumber: 130, values: ['2026-11-29', 'Sami', '0555', 'A1.1', 'A1A', 'le 12 peut-être', ''], isTreated: false },
+      { rowNumber: 131, values: ['2026-11-29', 'Ines', '0555', 'A1.1', 'A1A', '', ''], isTreated: false },
+      { rowNumber: 132, values: ['2026-11-29', 'Amel', '0555', 'A1.1', 'A1A', '31 février', ''], isTreated: false },
+      { rowNumber: 133, values: ['2026-11-29', 'Rayan', '0555', 'B1.1', 'B1A', '29/11/2026 et le 12 peut-être', ''], isTreated: false },
+    ],
+    'DEC26'
+  );
+  const builtMaybe = previewRowToRequest(integrityRows.rows[0], {
+    sessionId: 'sess-dec',
+    sessionShortCode: 'DEC26',
+    performedBy: 'test',
+    tabLabel: 'tab',
+  });
+  const builtMixed = previewRowToRequest(integrityRows.rows[3], {
+    sessionId: 'sess-dec',
+    sessionShortCode: 'DEC26',
+    performedBy: 'test',
+    tabLabel: 'tab',
+  });
+  check(
+    'Uncertain ("le 12 peut-être"), empty, invalid ("31 février"), and mixed ("29/11/2026 et le 12 peut-être") dates stay faithful without inventing dates or smearing',
+    integrityRows.rows[0]?.missedDateRaw === 'le 12 peut-être' &&
+      integrityRows.rows[0]?.missedDate === 'le 12 peut-être' &&
+      (integrityRows.rows[0]?.missedDates || []).length === 0 &&
+      integrityRows.rows[0]?.dateValidationStatus === 'AMBIGUOUS' &&
+      builtMaybe.missedDateRaw === 'le 12 peut-être' &&
+      (builtMaybe.missedDates || []).length === 0 &&
+      integrityRows.rows[1]?.missedDateRaw === '' &&
+      integrityRows.rows[1]?.missedDate === '' &&
+      integrityRows.rows[1]?.dateValidationStatus === 'EMPTY' &&
+      integrityRows.rows[2]?.dateValidationStatus === 'INVALID' &&
+      (integrityRows.rows[2]?.missedDates || []).length === 0 &&
+      integrityRows.rows[3]?.missedDateRaw === '29/11/2026 et le 12 peut-être' &&
+      integrityRows.rows[3]?.missedDates?.join(',') === '2026-11-29' &&
+      integrityRows.rows[3]?.dateValidationStatus === 'AMBIGUOUS' &&
+      builtMixed.missedDates?.join(',') === '2026-11-29'
+  );
+
   return { passed, failed, logs };
 }

@@ -53,16 +53,10 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
         const missedIso = (res.missedLesson?.date || res.request.missedDate || '').slice(0, 10);
         const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
           Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
-        const eligibleSlots = res.candidates.filter((c) => c.eligible);
-        const eligibleLessons = (res.planningCandidates || []).filter((c) => c.eligible);
-        const firstNonSameSlot = eligibleSlots.find((c) => !isSameDayCand(c));
-        const firstNonSameLesson = eligibleLessons.find((c) => !isSameDayCand(c));
-        const fallbackSlot = eligibleSlots[0];
-        const fallbackLesson = eligibleLessons[0];
-        if (firstNonSameSlot) setSelected({ kind: 'slot', id: firstNonSameSlot.slotId });
-        else if (firstNonSameLesson) setSelected({ kind: 'lesson', id: firstNonSameLesson.lessonId });
-        else if (fallbackSlot) setSelected({ kind: 'slot', id: fallbackSlot.slotId });
-        else if (fallbackLesson) setSelected({ kind: 'lesson', id: fallbackLesson.lessonId });
+        const eligibleSlots = res.candidates.filter((c) => c.eligible && !isSameDayCand(c));
+        const eligibleLessons = (res.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
+        if (eligibleSlots[0]) setSelected({ kind: 'slot', id: eligibleSlots[0].slotId });
+        else if (eligibleLessons[0]) setSelected({ kind: 'lesson', id: eligibleLessons[0].lessonId });
         else setSelected(null);
         if (res.alreadyTreated) setDone(res.request);
       })
@@ -105,7 +99,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     }
   };
 
-  // Explicit AI actions (never automatic): AI reads & treats the request, plus group suggestion.
+  // Direct AI treatment: treats 1..N missed lessons automatically and preserves partial progress on failures.
   const handleTreatWithAI = async () => {
     if (treatingAi || confirming || done) return;
     setTreatingAi(true);
@@ -114,9 +108,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     try {
       const { AIClient } = await import('../../services/aiClient');
       const res = await AIClient.treatRequest(request.id, language);
-      if (res.treated && res.request) {
-        setAiTreatmentReason(res.reason);
-        setAiSelectedLabel(res.selectedCandidate?.label || null);
+      if (res.request) {
         setData((prev) =>
           prev
             ? {
@@ -124,26 +116,23 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 request: res.request!,
                 aiAnalysis: res.analysis || prev.aiAnalysis,
                 aiUnavailable: undefined,
-                alreadyTreated: true,
+                alreadyTreated: Boolean(res.treated || res.alreadyTreated),
               }
             : prev
         );
-        setDone(res.request);
         onTreated(res.request, res.slots, { keepOpen: true });
+      }
+      if (res.treated && res.request) {
+        setAiTreatmentReason(res.reason);
+        setAiSelectedLabel(
+          res.confirmedLessons && res.confirmedLessons.length > 0
+            ? res.confirmedLessons
+                .map((c) => `${c.missedDate}: ${c.dayName} ${c.date} ${c.startTime} (${c.groupName})`)
+                .join(' · ')
+            : res.selectedCandidate?.label || null
+        );
+        setDone(res.request);
       } else {
-        if (res.request) {
-          setData((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  request: res.request!,
-                  aiAnalysis: res.analysis || prev.aiAnalysis,
-                  aiUnavailable: undefined,
-                }
-              : prev
-          );
-          onTreated(res.request, res.slots, { keepOpen: true });
-        }
         setAiMsg(res.reason || t.treatment.aiNeedsReviewBanner);
       }
     } catch (err: any) {
@@ -337,6 +326,30 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 {t.treatment.aiUnavailable} ({data.aiUnavailable})
               </p>
             )}
+            {data.request.confirmedLessons && data.request.confirmedLessons.length > 0 && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1.5">
+                <p className="font-bold text-emerald-200">
+                  {t.treatment.assignedSessionsLabel} ({data.request.confirmedLessons.length})
+                </p>
+                {data.request.confirmedLessons.map((cl, idx) => (
+                  <p key={idx} className="text-emerald-100/90">
+                    <span className="font-mono">{cl.missedDate}</span> → {cl.dayName} {cl.date} {cl.startTime}–{cl.endTime} · {cl.groupName} ({cl.teacherName})
+                  </p>
+                ))}
+              </div>
+            )}
+            {data.request.unresolvedLessons && data.request.unresolvedLessons.length > 0 && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-1.5">
+                <p className="font-bold text-amber-200">
+                  {t.treatment.unresolvedReasonsLabel} ({data.request.unresolvedLessons.length})
+                </p>
+                {data.request.unresolvedLessons.map((ul, idx) => (
+                  <p key={idx} className="text-amber-100/90">
+                    <span className="font-mono">{ul.missedDate || ul.missedDateRaw || `#${ul.missedIndex + 1}`}</span> : {ul.reason}
+                  </p>
+                ))}
+              </div>
+            )}
             {!data.alreadyTreated && (
               <div className="flex flex-wrap gap-2">
                 <button
@@ -345,7 +358,11 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                   className="flex-1 min-w-[140px] py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                 >
                   {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {treatingAi ? t.treatment.treatingWithAi : t.treatment.treatWithAi}
+                  {treatingAi
+                    ? t.treatment.treatingWithAi
+                    : data.request.aiTreatmentState?.status === 'PARTIALLY_TREATED' || data.request.aiTreatmentState?.status === 'FAILED'
+                      ? t.treatment.retryWithAi
+                      : t.treatment.treatWithAi}
                 </button>
                 {data.groupMatch && (data.groupMatch.state === 'ambiguous' || data.groupMatch.state === 'unmatched') && (
                   <button
@@ -404,16 +421,8 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 const missedIso = (data.missedLesson?.date || data.request.missedDate || '').slice(0, 10);
                 const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
                   Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
-                const sortedEligibleSlots = [...data.candidates.filter((c) => c.eligible)].sort((a, b) => {
-                  const sa = isSameDayCand(a);
-                  const sb = isSameDayCand(b);
-                  return sa === sb ? 0 : sa ? 1 : -1;
-                });
-                const sortedEligiblePlanning = [...(data.planningCandidates || []).filter((c) => c.eligible)].sort((a, b) => {
-                  const sa = isSameDayCand(a);
-                  const sb = isSameDayCand(b);
-                  return sa === sb ? 0 : sa ? 1 : -1;
-                });
+                const sortedEligibleSlots = data.candidates.filter((c) => c.eligible && !isSameDayCand(c));
+                const sortedEligiblePlanning = (data.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
                 return (
                   <>
                     {sortedEligibleSlots.map((c) => {

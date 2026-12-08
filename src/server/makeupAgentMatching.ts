@@ -30,6 +30,7 @@ import {
 import {
   baseLevel,
   isSameCalendarDay,
+  lessonIdentitiesMatch,
   lessonIdentity,
   missedIdentityForRequest,
   parseStudentPreferredAfter,
@@ -181,8 +182,17 @@ function stripAccentsLower(s: string): string {
     .trim();
 }
 
+function normalizeIsoBound(s?: string): string {
+  const v = (s || '').trim();
+  if (!v) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  const dm = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/.exec(v);
+  if (dm) return `${dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}`;
+  return '';
+}
+
 function parseStartHour(time: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})/.exec((time || '').trim());
+  const m = /^(\d{1,2})[:h](\d{2})/i.exec((time || '').trim());
   if (!m) return null;
   return parseInt(m[1], 10);
 }
@@ -450,20 +460,24 @@ export function evaluateMakeupRequestForAgent(
   const effectiveMissedDate = missedLesson.date || constraints.interpretedMissedDates[0] || ( /^\d{4}-\d{2}-\d{2}$/.test(req.missedDate || '') ? req.missedDate : '' );
   const effectiveMissedTeacher = (missedLesson.found ? missedLesson.teacherName : req.regularTeacherName) || '';
 
+  const sessionStartIso = normalizeIsoBound(session?.startDate);
+  const sessionEndIso = normalizeIsoBound(session?.endDate);
+
   // Pre-index own-group and teacher lessons by date in O(N) over the session timetable
   const ownByDate = new Map<string, TimetableSlot[]>();
   const teacherByDate = new Map<string, TimetableSlot[]>();
   for (const l of scopedTimetable) {
-    if (!l.date) continue;
+    const lDate = normalizeIsoBound(l.date) || l.date || '';
+    if (!lDate) continue;
     if (ownGroupChecked && ownLower.has((l.groupName || '').toLowerCase())) {
-      const arr = ownByDate.get(l.date) || [];
+      const arr = ownByDate.get(lDate) || [];
       arr.push(l);
-      ownByDate.set(l.date, arr);
+      ownByDate.set(lDate, arr);
     }
     if (l.teacherName && l.teacherName !== 'Non assigné') {
-      const arr = teacherByDate.get(l.date) || [];
+      const arr = teacherByDate.get(lDate) || [];
       arr.push(l);
-      teacherByDate.set(l.date, arr);
+      teacherByDate.set(lDate, arr);
     }
   }
 
@@ -473,12 +487,12 @@ export function evaluateMakeupRequestForAgent(
   const pool: RawPoolCandidate[] = [];
   for (const l of scopedTimetable) {
     if (!reqBase || !levelsCompatible(l.level, req.level)) continue;
-    const capVerified = typeof l.maxCapacity === 'number' && typeof l.currentCapacity === 'number';
+    const capVerified = typeof l.maxCapacity === 'number' && l.maxCapacity > 0 && typeof l.currentCapacity === 'number';
     const capFull = capVerified ? (l.currentCapacity as number) >= (l.maxCapacity as number) : false;
     pool.push({
       sourceType: 'planning',
       lessonId: l.id,
-      date: l.date || '',
+      date: normalizeIsoBound(l.date) || l.date || '',
       dayName: l.dayName,
       startTime: l.startTime,
       endTime: l.endTime,
@@ -495,11 +509,12 @@ export function evaluateMakeupRequestForAgent(
   for (const s of scopedSlots) {
     if (!s.isActive) continue;
     if (!reqBase || !levelsCompatible(s.level, req.level)) continue;
-    const capFull = s.bookedCount >= s.maxCapacity;
+    const hasPositiveMax = typeof s.maxCapacity === 'number' && s.maxCapacity > 0;
+    const capFull = hasPositiveMax && s.bookedCount >= s.maxCapacity;
     pool.push({
       sourceType: 'slot',
       slotId: s.id,
-      date: s.date || '',
+      date: normalizeIsoBound(s.date) || s.date || '',
       dayName: s.dayOfWeek,
       startTime: s.startTime,
       endTime: s.endTime,
@@ -507,9 +522,9 @@ export function evaluateMakeupRequestForAgent(
       teacherName: s.teacherName,
       lessonTitle: s.lessonTitle || '',
       level: s.level,
-      capacityVerified: true,
+      capacityVerified: hasPositiveMax,
       capacityFull: capFull,
-      capacityLabel: `${s.bookedCount}/${s.maxCapacity}`,
+      capacityLabel: hasPositiveMax ? `${s.bookedCount}/${s.maxCapacity}` : 'À confirmer',
     });
   }
 
@@ -525,8 +540,8 @@ export function evaluateMakeupRequestForAgent(
       reasons.push('Sans date exploitable');
     } else {
       if (cand.date < todayISO) reasons.push(`Date passée (${cand.date})`);
-      if (session?.startDate && cand.date < session.startDate) reasons.push('Avant le début de session');
-      if (session?.endDate && cand.date > session.endDate) reasons.push('Après la fin de session');
+      if (sessionStartIso && cand.date < sessionStartIso) reasons.push('Avant le début de session');
+      if (sessionEndIso && cand.date > sessionEndIso) reasons.push('Après la fin de session');
     }
 
     // 4b. Level compatibility (already pre-filtered; guard against unexpected direct calls)
@@ -535,33 +550,25 @@ export function evaluateMakeupRequestForAgent(
     }
 
     // 4c. Lesson identity match
-    if (missedIdentity) {
-      const candId = lessonIdentity(cand.lessonNumber, cand.lessonTitle);
-      if (candId !== missedIdentity) {
-        reasons.push(`Autre leçon (${cand.lessonTitle || 'sans titre'}) au lieu de ${missedLabel || missedIdentity}`);
-      }
+    const candIdentity = lessonIdentity(cand.lessonNumber, cand.lessonTitle);
+    const candIdentityOk = !missedIdentity || lessonIdentitiesMatch(candIdentity, missedIdentity);
+    if (missedIdentity && !candIdentityOk) {
+      reasons.push(`Autre leçon (${cand.lessonTitle || 'sans titre'}) au lieu de ${missedLabel || missedIdentity}`);
     }
 
-    // 4d. Rule 1: Never propose the missed lesson occurrence / same missed date occurrence
-    if (
-      effectiveMissedDate &&
-      cand.date === effectiveMissedDate &&
-      ((missedLesson.groupName && cand.groupName.toLowerCase() === missedLesson.groupName.toLowerCase()) ||
-        (ownLower.size > 0 && ownLower.has(cand.groupName.toLowerCase())) ||
-        (cand.sourceType === 'planning' && missedLesson.found && cand.lessonTitle === missedLesson.lessonTitle && cand.startTime === missedLesson.startTime))
-    ) {
-      reasons.push(`Cours manqué d'origine (${cand.date}) exclu`);
+    // 4d. Rule 1: Never propose the missed lesson occurrence OR the missed lesson's original date
+    if (effectiveMissedDate && isSameCalendarDay(cand.date, effectiveMissedDate)) {
+      reasons.push(`Même date que le cours manqué (${cand.date}) — une autre date est requise`);
     }
 
     // 4e. Rule 2 (MANDATORY Part 4.4): Check student's original group's actual planning on candidate date.
     // Only check for valid future/in-session candidates matching the lesson identity (if known)
     // so unrelated wrong-lesson/past rows do not inflate conflict noise.
-    const candIdentityOk = !missedIdentity || lessonIdentity(cand.lessonNumber, cand.lessonTitle) === missedIdentity;
     const candDateValid =
       /^\d{4}-\d{2}-\d{2}$/.test(cand.date) &&
       cand.date >= todayISO &&
-      (!session?.startDate || cand.date >= session.startDate) &&
-      (!session?.endDate || cand.date <= session.endDate);
+      (!sessionStartIso || cand.date >= sessionStartIso) &&
+      (!sessionEndIso || cand.date <= sessionEndIso);
 
     let ownConflict = false;
     if (ownGroupChecked && candDateValid && candIdentityOk) {
@@ -637,7 +644,7 @@ export function evaluateMakeupRequestForAgent(
         teacherConflict ||
         cand.capacityFull ||
         !missedIdentity ||
-        lessonIdentity(cand.lessonNumber, cand.lessonTitle) === missedIdentity;
+        lessonIdentitiesMatch(candIdentity, missedIdentity);
       if (isInteresting) {
         const entry = `${cand.date} (${cand.groupName}): ${reasons[0]}`;
         if (!seenRejections.has(entry)) {
@@ -933,6 +940,7 @@ export function analyzeMakeupRequestsBatch(
   }
   if (opts.group && opts.group.trim()) {
     const gq = opts.group.trim().toLowerCase();
+    const gNorm = normalizeGroupName(opts.group).toLowerCase();
     const gCore = stripSessionLabel(normalizeGroupName(opts.group)).toLowerCase();
     pool = pool.filter((r) => {
       const candidates = [
@@ -941,9 +949,11 @@ export function analyzeMakeupRequestsBatch(
         r.regularGroupId || '',
       ];
       return candidates.some((c) => {
-        const cl = c.toLowerCase();
+        const cl = c.trim().toLowerCase();
+        if (!cl) return false;
+        const cn = normalizeGroupName(c).toLowerCase();
         const cc = stripSessionLabel(normalizeGroupName(c)).toLowerCase();
-        return (cl && cl.includes(gq)) || (Boolean(gCore) && cc === gCore);
+        return cl === gq || (Boolean(gNorm) && cn === gNorm) || (Boolean(gCore) && cc === gCore);
       });
     });
   }
