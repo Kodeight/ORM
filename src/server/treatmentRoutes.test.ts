@@ -166,8 +166,8 @@ export function runTreatmentTests(): TreatmentTestSummary {
 
   const full = validateTreatmentConfirm(req, [slot('s1', { bookedCount: 3 })], 'scheduled', 's1');
   check(
-    'Full slot is rejected at commit time (no overbooking)',
-    full.ok === false && full.error === 'SLOT_FULL'
+    'Multi-student slot booking succeeds even when bookedCount equals maxCapacity',
+    full.ok === true && full.slotId === 's1'
   );
 
   const wrongSession = validateTreatmentConfirm(req, [slot('s1', { schoolSessionId: 'sess-autre' })], 'scheduled', 's1');
@@ -197,7 +197,7 @@ export function runTreatmentTests(): TreatmentTestSummary {
     { id: 'l1', date: '2026-10-20', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'A1B', level: 'A1.2', teacherName: 'T2', lessonTitle: 'L2' },
     { id: 'l2', date: '2026-10-01', dayName: 'Jeudi', startTime: '18:00', endTime: '20:00', groupName: 'A1B', level: 'A1.1', teacherName: 'T2', lessonTitle: 'Past' },
     { id: 'l3', date: '2026-10-22', dayName: 'Jeudi', startTime: '18:00', endTime: '20:00', groupName: 'B1A', level: 'B1.1', teacherName: 'T3', lessonTitle: 'Other level' },
-    { id: 'l4', date: '2026-10-21', dayName: 'Mercredi', startTime: '18:00', endTime: '20:00', groupName: 'A1A', level: 'A1.1', teacherName: 'T1', lessonTitle: 'Full', currentCapacity: 5, maxCapacity: 5 },
+    { id: 'l4', date: '2026-10-21', dayName: 'Mercredi', startTime: '18:00', endTime: '20:00', groupName: 'A1A', level: 'A1.1', teacherName: 'T1', lessonTitle: 'L2', currentCapacity: 5, maxCapacity: 5 },
     { id: 'l5', date: '2026-10-06', dayName: 'Mardi', startTime: '18:00', endTime: '20:00', groupName: 'A1A', level: 'A1.1', teacherName: 'T1', lessonTitle: 'Missed itself' },
   ];
   const planInput = {
@@ -217,14 +217,15 @@ export function runTreatmentTests(): TreatmentTestSummary {
   const planCands = buildPlanningCandidates(planTt, planInput);
   const eligiblePlan = planCands.filter((c) => c.eligible);
   check(
-    'Planning pool yields the other-group same-level lesson',
-    eligiblePlan.length === 1 && eligiblePlan[0].lessonId === 'l1' && eligiblePlan[0].groupName === 'A1B'
+    'Planning pool yields same-level future lessons without capacity blocking',
+    eligiblePlan.some((c) => c.lessonId === 'l1' && c.groupName === 'A1B') &&
+      eligiblePlan.some((c) => c.lessonId === 'l4')
   );
   check(
-    'Past, foreign-level, full, and missed-itself lessons excluded with reasons',
+    'Past, foreign-level, and missed-itself lessons excluded with reasons (full capacity allowed)',
     planCands.find((c) => c.lessonId === 'l2')?.eligible === false &&
       planCands.find((c) => c.lessonId === 'l3')?.eligible === false &&
-      planCands.find((c) => c.lessonId === 'l4')?.eligible === false &&
+      planCands.find((c) => c.lessonId === 'l4')?.eligible === true &&
       planCands.find((c) => c.lessonId === 'l5')?.eligible === false &&
       (planCands.find((c) => c.lessonId === 'l5')?.rejectionReasons.join(' ') || '').length > 0
   );
@@ -675,11 +676,11 @@ export function runTreatmentTests(): TreatmentTestSummary {
 
   const singleOutcome = computeRecommendationForRequest(snap, 'REQ-COMP-1');
   check(
-    'computeRecommendationForRequest resolves A1A/DEC26 against Planning',
+    'computeRecommendationForRequest resolves A1A/DEC26 against Planning and keeps full slots eligible for multi-student makeups',
     singleOutcome.ok === true &&
       singleOutcome.payload.groupMatch.state === 'normalized' &&
       singleOutcome.payload.groupMatch.candidates[0] === 'A1A-DEC26' &&
-      singleOutcome.payload.candidates.some((c: any) => !c.eligible)
+      singleOutcome.payload.candidates.filter((c: any) => c.eligible).length === 2
   );
   const bulkOutcome = computeRecommendationForRequest(snap, 'REQ-COMP-1', { eligibleOnly: true });
   check(
@@ -1417,9 +1418,9 @@ export function runTreatmentTests(): TreatmentTestSummary {
     { allRequests: [], resolvedGroups: ['B2C'] }
   );
   check(
-    'validatePlanningConfirm enforces same-student stu-imp-* conflict, maxCapacity occupancy, and same-date rejection',
+    'validatePlanningConfirm enforces same-student stu-imp-* conflict and same-date rejection while allowing multi-student booking at maxCapacity',
     sameStudentConflictErr.error === 'STUDENT_CONFLICT' &&
-      fullCapacityErr.error === 'LESSON_FULL' &&
+      fullCapacityErr.ok === true &&
       sameDateConfirmErr.error === 'SAME_DATE_AS_MISSED'
   );
 
@@ -1446,6 +1447,69 @@ export function runTreatmentTests(): TreatmentTestSummary {
       e3[0].lessonId === 'tt-b2a-dec09' &&
       (out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-b2a-sameday' && !c.eligible) &&
       (out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-b2e-conflict' && !c.eligible)
+  );
+
+  // -- Slot-level own-group overlap rule (19:00 blocked, 21:00 same day stays eligible) & multi-student A1E --
+  const a1Session = { id: 'sess-a1-slot', name: 'Session Décembre 2026', shortCode: 'DEC26', startDate: '2026-12-01', endDate: '2026-12-31', status: 'ACTIVE' as any, totalStudents: 0, totalRequests: 0 };
+  const a1Timetable = [
+    { id: 'tt-a1a-missed', schoolSessionId: 'sess-a1-slot', groupId: 'g-a1a', groupName: 'A1A', level: 'A1.1', teacherId: 't1', teacherName: 'Prof 1', date: '2026-12-10', dayOfWeek: 4, dayName: 'Jeudi', startTime: '19:00', endTime: '21:00', category: 'Lesson' as const, lessonNumber: 3, lessonTitle: 'Kapitel 1 - Modul 3' },
+    { id: 'tt-a1b-missed', schoolSessionId: 'sess-a1-slot', groupId: 'g-a1b', groupName: 'A1B', level: 'A1.1', teacherId: 't2', teacherName: 'Prof 2', date: '2026-12-11', dayOfWeek: 5, dayName: 'Vendredi', startTime: '19:00', endTime: '21:00', category: 'Lesson' as const, lessonNumber: 3, lessonTitle: 'Kapitel 1 - Modul 3' },
+    // On 2026-12-15 student A1A has a regular class at 19:00-21:00
+    { id: 'tt-a1a-regular-19', schoolSessionId: 'sess-a1-slot', groupId: 'g-a1a', groupName: 'A1A', level: 'A1.1', teacherId: 't1', teacherName: 'Prof 1', date: '2026-12-15', dayOfWeek: 2, dayName: 'Mardi', startTime: '19:00', endTime: '21:00', category: 'Lesson' as const, lessonNumber: 4, lessonTitle: 'Kapitel 1 - Modul 4' },
+    // Same day (2026-12-15) 19:00-21:00 candidate in A1C overlaps A1A's 19:00 class -> must be excluded
+    { id: 'tt-a1c-1900', schoolSessionId: 'sess-a1-slot', groupId: 'g-a1c', groupName: 'A1C', level: 'A1.1', teacherId: 't3', teacherName: 'Prof 3', date: '2026-12-15', dayOfWeek: 2, dayName: 'Mardi', startTime: '19:00', endTime: '21:00', category: 'Lesson' as const, lessonNumber: 3, lessonTitle: 'Kapitel 1 - Modul 3' },
+    // Same day (2026-12-15) 21:00-23:00 candidate in A1E does NOT overlap A1A's 19:00 class -> must remain eligible
+    { id: 'tt-a1e-2100', schoolSessionId: 'sess-a1-slot', groupId: 'g-a1e', groupName: 'A1E', level: 'A1.1', teacherId: 't4', teacherName: 'Prof 4', date: '2026-12-15', dayOfWeek: 2, dayName: 'Mardi', startTime: '21:00', endTime: '23:00', category: 'Lesson' as const, lessonNumber: 3, lessonTitle: 'Kapitel 1 - Modul 3', currentCapacity: 1, maxCapacity: 1 },
+  ];
+  const a1Req1 = baseRequest({
+    id: 'REQ-A1-1',
+    schoolSessionId: 'sess-a1-slot',
+    studentId: 'stu-a1-1',
+    studentName: 'Student A1A One',
+    studentPhone: '0555111001',
+    level: 'A1.1',
+    regularGroupId: 'A1A',
+    submittedGroup: 'A1A',
+    missedDate: '2026-12-10',
+    missedLessonTitle: 'Kapitel 1 - Modul 3',
+  });
+  const a1Req2 = baseRequest({
+    id: 'REQ-A1-2',
+    schoolSessionId: 'sess-a1-slot',
+    studentId: 'stu-a1-2',
+    studentName: 'Student A1B Two',
+    studentPhone: '0555111002',
+    level: 'A1.1',
+    regularGroupId: 'A1B',
+    submittedGroup: 'A1B',
+    missedDate: '2026-12-11',
+    missedLessonTitle: 'Kapitel 1 - Modul 3',
+  });
+  const a1Data = {
+    schoolSessions: [a1Session],
+    teachers: [],
+    students: [],
+    timetable: a1Timetable as any,
+    slots: [
+      { id: 'slot-a1-1900', schoolSessionId: 'sess-a1-slot', lessonId: 'tt-a1c-1900', lessonTitle: 'Kapitel 1 - Modul 3', level: 'A1.1', teacherId: 't3', teacherName: 'Prof 3', date: '2026-12-15', dayOfWeek: 'Mardi', startTime: '19:00', endTime: '21:00', maxCapacity: 1, bookedCount: 1, isActive: true },
+      { id: 'slot-a1-2100', schoolSessionId: 'sess-a1-slot', lessonId: 'tt-a1e-2100', lessonTitle: 'Kapitel 1 - Modul 3', level: 'A1.1', teacherId: 't4', teacherName: 'Prof 4', date: '2026-12-15', dayOfWeek: 'Mardi', startTime: '21:00', endTime: '23:00', maxCapacity: 1, bookedCount: 1, isActive: true },
+    ],
+    requests: [a1Req1, a1Req2],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: '2026-12-08T00:00:00Z',
+  };
+  const a1Out1 = computeRecommendationForRequest(a1Data as any, 'REQ-A1-1', { referenceDate: new Date('2026-12-12T09:00:00Z') });
+  const a1Out2 = computeRecommendationForRequest(a1Data as any, 'REQ-A1-2', { referenceDate: new Date('2026-12-12T09:00:00Z') });
+  check(
+    'Slot-level overlap excludes 19:00 regular-class overlap while keeping 21:00 same-day A1E slot eligible for both A1A and A1B students',
+    a1Out1.ok &&
+      a1Out2.ok &&
+      (a1Out1.payload.candidates || []).some((c: any) => c.slotId === 'slot-a1-1900' && !c.eligible) &&
+      (a1Out1.payload.candidates || []).some((c: any) => c.slotId === 'slot-a1-2100' && c.eligible) &&
+      (a1Out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-a1c-1900' && !c.eligible) &&
+      (a1Out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-a1e-2100' && c.eligible) &&
+      (a1Out2.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-a1e-2100' && c.eligible)
   );
 
   return { passed, failed, logs };

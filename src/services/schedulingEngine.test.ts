@@ -105,7 +105,7 @@ export function runSchedulingInvariantTests(): { passed: number; failed: number;
     'Hard Constraint: Rejects candidate from a different school session'
   );
 
-  // TEST 2: Capacity Limit
+  // TEST 2: Multi-student slot booking (no capacity blocking across students)
   const fullSlot: MakeUpSlot = {
     id: 'slot-full',
     schoolSessionId: 'sess-sept-2026',
@@ -119,18 +119,17 @@ export function runSchedulingInvariantTests(): { passed: number; failed: number;
     startTime: '18:00',
     endTime: '19:30',
     maxCapacity: 3,
-    bookedCount: 3, // FULL
+    bookedCount: 3, // Already has students booked
     isActive: true,
   };
 
   const resultsCapacity = evaluateCandidateSlots(baseRequest, [fullSlot], studentTimetable);
   assert(
-    !resultsCapacity[0].isEligible &&
-      resultsCapacity[0].rejectionReasons.some((r) => r.includes('Capacité maximale atteinte')),
-    'Hard Constraint: Rejects candidate slot when capacity is reached'
+    resultsCapacity[0].isEligible && resultsCapacity[0].reasons.hasCapacity,
+    'Multi-student make-up slot remains eligible without capacity blocking'
   );
 
-  // TEST 3: Timetable Conflict with Student Regular Class
+  // TEST 3: Slot-Level Timetable Conflict with Student Regular Class (18:00 blocked, 21:00 same day eligible)
   const conflictSlot: MakeUpSlot = {
     id: 'slot-conflict',
     schoolSessionId: 'sess-sept-2026',
@@ -140,19 +139,27 @@ export function runSchedulingInvariantTests(): { passed: number; failed: number;
     teacherId: 't-weber',
     teacherName: 'Herr Lukas Weber',
     date: '2026-10-15',
-    dayOfWeek: 'Mardi', // Student has regular class at this time!
+    dayOfWeek: 'Mardi', // Student has regular class 18:00-20:00 on Mardi
     startTime: '18:00',
     endTime: '19:30',
     maxCapacity: 3,
     bookedCount: 0,
     isActive: true,
   };
+  const sameDayLaterSlot: MakeUpSlot = {
+    ...conflictSlot,
+    id: 'slot-same-day-later',
+    startTime: '21:00',
+    endTime: '22:30',
+  };
 
-  const resultsConflict = evaluateCandidateSlots(baseRequest, [conflictSlot], studentTimetable);
+  const resultsConflict = evaluateCandidateSlots(baseRequest, [conflictSlot, sameDayLaterSlot], studentTimetable);
   assert(
-    !resultsConflict[0].isEligible &&
-      resultsConflict[0].rejectionReasons.some((r) => r.includes("Conflit d'emploi du temps")),
-    'Hard Constraint: Rejects candidate slot that conflicts with student regular group class'
+    resultsConflict.some(
+      (r) => r.slot.id === 'slot-conflict' && !r.isEligible && r.rejectionReasons.some((x) => x.includes("Conflit d'emploi du temps"))
+    ) &&
+      resultsConflict.some((r) => r.slot.id === 'slot-same-day-later' && r.isEligible),
+    'Hard Constraint: Excludes overlapping 18:00 slot while keeping 21:00 slot on the same day eligible'
   );
 
   // TEST 4: Level Mismatch

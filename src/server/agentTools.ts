@@ -806,9 +806,11 @@ export async function executeAgentTool(
 
       const hasOwnGroupConflict = (candDate: string, candStart: string, candEnd: string, excludeId?: string): boolean => {
         if (ownGroupSet.size === 0) return false;
+        const hasTime = (t?: string) => /^\d{1,2}[:hH]\d{2}/.test((t || '').trim());
+        if (!hasTime(candStart)) return false;
         const ownDay = ownByDate.get(candDate) || [];
         return ownDay.some(
-          (o) => o.id !== excludeId && rangesOverlap(candStart, candEnd, o.startTime, o.endTime)
+          (o) => o.id !== excludeId && hasTime(o.startTime) && rangesOverlap(candStart, candEnd, o.startTime, o.endTime)
         );
       };
 
@@ -858,9 +860,6 @@ export async function executeAgentTool(
           if (session?.endDate && l.date > session.endDate) continue;
           if (missedDate && l.date === missedDate) continue;
           if (identity && !lessonIdentitiesMatch(lessonIdentity(l.lessonNumber, l.lessonTitle || ''), identity)) continue;
-          if (typeof l.maxCapacity === 'number' && l.maxCapacity > 0 && typeof l.currentCapacity === 'number' && l.currentCapacity >= l.maxCapacity) {
-            continue;
-          }
           if (hasOwnGroupConflict(l.date, l.startTime, l.endTime, l.id)) continue;
           if (hasTeacherConflict(l.date, l.startTime, l.endTime, l.teacherName, l.id)) continue;
 
@@ -894,7 +893,6 @@ export async function executeAgentTool(
           if (targetBase && baseLevel(s.level) !== targetBase) continue;
           if (!s.date || s.date < todayISO) continue;
           if (missedDate && s.date === missedDate) continue;
-          if (s.bookedCount >= s.maxCapacity) continue;
           if (identity && !lessonIdentitiesMatch(lessonIdentity(undefined, s.lessonTitle || ''), identity)) continue;
           if (hasOwnGroupConflict(s.date, s.startTime, s.endTime)) continue;
           if (hasTeacherConflict(s.date, s.startTime, s.endTime, s.teacherName)) continue;

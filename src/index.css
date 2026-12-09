@@ -1402,5 +1402,16 @@ html[data-theme="light"] .odak-agent-panel .orm-context-menu {
   background-color: #ffffff;
   border-color: rgba(15, 23, 42, 0.12);
 }
-
-
+.orm-scroll-bottom-btn {
+  background-color: rgba(18, 18, 22, 0.9);
+}
+html[data-theme="light"] .odak-agent-panel .orm-scroll-bottom-btn {
+  background-color: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 6px 18px -4px rgba(15, 23, 42, 0.16);
+}
+html[data-theme="light"] .odak-agent-panel .orm-scroll-bottom-btn:hover {
+  background-color: #f8fafc;
+  color: #0f172a;
+}

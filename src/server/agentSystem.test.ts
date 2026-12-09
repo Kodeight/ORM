@@ -175,7 +175,7 @@ function baseFixtureData(): AppDataPayload {
       lessonTitle: 'Lektion 6',
       lessonNumber: 6,
     }),
-    // Group B (A1B-DEC26): teaches Lektion 4 on Dec 2 (CONFLICTS with A1A's regular class on Dec 2!),
+    // Group B (A1B-DEC26): teaches Lektion 4 on Dec 2 at 18:00-20:00 (OVERLAPS A1A's regular class at 18:00-20:00!),
     // and teaches Lektion 4 again on Saturday Dec 5 (NO conflict for A1A!) and Monday Dec 14 morning
     makeLesson({
       id: 'tt-a1b-dec02',
@@ -184,8 +184,8 @@ function baseFixtureData(): AppDataPayload {
       date: '2026-12-02',
       dayOfWeek: 3,
       dayName: 'Mercredi',
-      startTime: '14:00',
-      endTime: '16:00',
+      startTime: '18:00',
+      endTime: '20:00',
       teacherId: 't-salma',
       teacherName: 'Salma',
       lessonTitle: 'Lektion 4 : Perfekt',
@@ -439,11 +439,11 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
   );
   check('14. Vague message -> Student message unclear', s14.status === 'Student message unclear', s14.status);
 
-  // 15. Full capacity slot (slot-full, Dec 9) is excluded with capacity reason
-  const fullExcluded = s1.rejectedSummary.some(
-    (msg) => msg.includes('2026-12-09') && msg.toLowerCase().includes('complèt')
-  );
-  check('15. Full capacity slot rejected cleanly', fullExcluded, JSON.stringify(s1.rejectedSummary));
+  // 15. Multi-student slot (slot-full, Dec 9) remains eligible without blocking by bookedCount
+  const fullSlotIncluded = [s1.bestCandidate, ...s1.alternatives]
+    .filter(Boolean)
+    .some((c) => c!.date === '2026-12-09');
+  check('15. Shared capacity slot remains eligible for multi-student makeups', fullSlotIncluded, JSON.stringify(s1.alternatives));
 
   // 16. Incompatible level (B2 request against A1-only candidates) -> No suitable session found
   const s16 = evaluateMakeupRequestForAgent(
@@ -1983,6 +1983,18 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         chatSrc.includes('getLiveVoiceToken') &&
         aiClientSrc.includes('/agent/live-token') &&
         cssSrc.includes('--orm-bg: #08080a;')
+    );
+    check(
+      'ORMAgentChat mounts a single responsive panel, restores bottom via useLayoutEffect, anchors AI replies at start, and shows round ArrowDown button >120px',
+      chatSrc.includes('useLayoutEffect(') &&
+        chatSrc.includes('el.scrollTop = el.scrollHeight') &&
+        chatSrc.includes("block: 'start'") &&
+        chatSrc.includes('scroll-mt-4') &&
+        chatSrc.includes('distFromBottom > 120') &&
+        chatSrc.includes('<ArrowDown className="w-4 h-4"') &&
+        chatSrc.includes('orm-scroll-bottom-btn') &&
+        cssSrc.includes('.orm-scroll-bottom-btn') &&
+        (chatSrc.match(/\{panelInner\}/g) || []).length === 1
     );
   }
 

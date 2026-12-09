@@ -65,7 +65,9 @@ import {
   parseStudentMakeupConstraints,
 } from './makeupAgentMatching.ts';
 import type {
+  AITreatmentDiagnostics,
   AITreatmentState,
+  AITreatmentUnitDiagnostics,
   ConfirmedLessonAssignment,
   MakeUpRequest,
   MakeUpSlot,
@@ -124,6 +126,7 @@ export interface AITreatmentOutcome {
   unresolvedLessons: UnresolvedMissedLesson[];
   reason: string;
   error?: string;
+  diagnostics?: AITreatmentDiagnostics;
   request?: MakeUpRequest;
   slots?: MakeUpSlot[];
 }
@@ -171,8 +174,12 @@ async function withRequestLock<T>(requestId: string, fn: () => Promise<T>): Prom
 
 function normalizeIso(raw?: string | null): string {
   const s = (raw || '').trim();
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+  if (!s) return '';
+  const ymd = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/.exec(s);
+  if (ymd) return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  const dmy = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(s);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  return '';
 }
 
 function normalizeTeacher(name: string): string {
@@ -299,12 +306,26 @@ export function decomposeRequestMissedLessons(
           : [];
 
     if (matchedSlots.length === 0) {
+      const explicitTitle = (hintTitle || (!req.missedLessonFromDate ? req.missedLessonTitle : '') || '').trim();
+      const explicitIdentity = explicitTitle ? lessonIdentity(req.missedLessonNumber, explicitTitle) : null;
+      if (explicitIdentity) {
+        units.push({
+          missedIndex: units.length,
+          kind: 'RESOLVED',
+          missedDate: isoDate,
+          missedDateRaw: rawSeg || isoDate,
+          missedLessonTitle: explicitTitle,
+          missedLessonNumber: req.missedLessonNumber > 0 ? req.missedLessonNumber : undefined,
+          lessonIdentity: explicitIdentity,
+        });
+        return;
+      }
       units.push({
         missedIndex: units.length,
         kind: 'UNRESOLVED',
         missedDate: isoDate,
         missedDateRaw: rawSeg || isoDate,
-        missedLessonTitle: hintTitle || (!req.missedLessonFromDate ? req.missedLessonTitle : '') || '',
+        missedLessonTitle: explicitTitle,
         reasonCode: 'NO_LESSON_IN_PLANNING',
         reason:
           lang === 'en'
@@ -551,6 +572,7 @@ function buildEligibleCandidatesForUnit(args: {
   blockReasons: string[];
   hasCapacityBlock: boolean;
   hasStudentConflictBlock: boolean;
+  unitDiagnostics: AITreatmentUnitDiagnostics;
 } {
   const {
     unit,
@@ -574,7 +596,9 @@ function buildEligibleCandidatesForUnit(args: {
 
   const ownByDate = new Map<string, TimetableSlot[]>();
   const teacherByDate = new Map<string, TimetableSlot[]>();
+  const timetableById = new Map<string, TimetableSlot>();
   for (const l of scopedTimetable) {
+    timetableById.set(l.id, l);
     const lDate = normalizeIso(l.date);
     if (!lDate) continue;
     if (ownGroupChecked && ownSet.has((l.groupName || '').toLowerCase())) {
@@ -593,6 +617,8 @@ function buildEligibleCandidatesForUnit(args: {
     candidateKey: string;
     kind: 'slot' | 'lesson';
     rawId: string;
+    linkedLessonId?: string;
+    sharedGroupLabel?: string;
     date: string;
     dayName: string;
     startTime: string;
@@ -610,22 +636,32 @@ function buildEligibleCandidatesForUnit(args: {
   }> = [];
 
   for (const s of scopedSlots) {
-    if (!s.isActive) continue;
+    if (s.isActive === false) continue;
     if (!reqBase || !levelsCompatible(s.level, req.level)) continue;
+    const linked = s.lessonId ? timetableById.get(s.lessonId) : undefined;
+    const rawSlotTitle = (s.lessonTitle || '').trim();
+    const resolvedTitle =
+      rawSlotTitle && !isGenericLessonTitle(rawSlotTitle)
+        ? rawSlotTitle
+        : (linked?.lessonTitle || rawSlotTitle);
+    const resolvedNumber =
+      typeof linked?.lessonNumber === 'number' ? linked.lessonNumber : undefined;
     const maxCap = typeof s.maxCapacity === 'number' && s.maxCapacity > 0 ? s.maxCapacity : undefined;
     const booked = tracker.slotBooked.get(s.id) ?? (s.bookedCount || 0);
     rawPool.push({
       candidateKey: `slot:${s.id}`,
       kind: 'slot',
       rawId: s.id,
+      linkedLessonId: s.lessonId || undefined,
       date: normalizeIso(s.date),
       dayName: s.dayOfWeek,
       startTime: s.startTime,
       endTime: s.endTime,
-      groupLabel: s.lessonTitle || `Créneau ${s.level}`,
-      rawGroupName: s.lessonTitle || '',
-      teacherName: s.teacherName,
-      lessonTitle: s.lessonTitle || '',
+      groupLabel: resolvedTitle || rawSlotTitle || `Créneau ${s.level}`,
+      rawGroupName: rawSlotTitle || linked?.groupName || '',
+      teacherName: s.teacherName || linked?.teacherName || '',
+      lessonTitle: resolvedTitle,
+      lessonNumber: resolvedNumber,
       level: s.level,
       capacityLabel: maxCap ? `${booked}/${maxCap}` : 'À confirmer',
       capacityVerified: Boolean(maxCap),
@@ -643,6 +679,7 @@ function buildEligibleCandidatesForUnit(args: {
       candidateKey: `lesson:${l.id}`,
       kind: 'lesson',
       rawId: l.id,
+      sharedGroupLabel: l.sharedGroupLabel,
       date: normalizeIso(l.date),
       dayName: l.dayName,
       startTime: l.startTime,
@@ -664,56 +701,83 @@ function buildEligibleCandidatesForUnit(args: {
   const blockReasons: string[] = [];
   let hasCapacityBlock = false;
   let hasStudentConflictBlock = false;
+  const levelMatched = rawPool.length;
+  let dateMatched = 0;
+  let identityMatched = 0;
+  let excludedMissedDay = 0;
+  let excludedOwnGroupConflict = 0;
+  let excludedTeacherConflict = 0;
+  let excludedCapacity = 0;
+  let excludedStudentConflict = 0;
+  let excludedConstraints = 0;
 
   for (const cand of rawPool) {
     if (!cand.date || cand.date < todayISO) continue;
     if (sessStart && cand.date < sessStart) continue;
     if (sessEnd && cand.date > sessEnd) continue;
+    dateMatched += 1;
 
     // Exact lesson identity match — never assign an unrelated lesson
+    const candId = lessonIdentity(cand.lessonNumber, cand.lessonTitle);
     if (unit.lessonIdentity) {
-      const candId = lessonIdentity(cand.lessonNumber, cand.lessonTitle);
       if (!lessonIdentitiesMatch(candId, unit.lessonIdentity)) continue;
     }
+    identityMatched += 1;
 
     // Exclude original missed lesson or original missed date
-    if (unit.missedLessonId && cand.kind === 'lesson' && cand.rawId === unit.missedLessonId) continue;
+    if (unit.missedLessonId && cand.kind === 'lesson' && cand.rawId === unit.missedLessonId) {
+      excludedMissedDay += 1;
+      continue;
+    }
     if (unit.missedDate && isSameCalendarDay(cand.date, unit.missedDate)) {
+      excludedMissedDay += 1;
       blockReasons.push(`Même date que la leçon manquée (${cand.date}).`);
       continue;
     }
 
-    // Own-group regular schedule conflict
+    // Own-group regular schedule conflict (slot-level time overlap only; never exclude full day)
     if (ownGroupChecked) {
-      const ownDay = (ownByDate.get(cand.date) || []).filter((o) => o.id !== cand.rawId);
-      if (ownDay.some((o) => rangesOverlap(cand.startTime, cand.endTime, o.startTime, o.endTime))) {
+      const hasParseableTime = (t?: string) => /^\d{1,2}[:hH]\d{2}/.test((t || '').trim());
+      const ownDay = (ownByDate.get(cand.date) || []).filter((o) => o.id !== cand.rawId && o.id !== cand.linkedLessonId);
+      if (
+        ownDay.some(
+          (o) =>
+            hasParseableTime(cand.startTime) &&
+            hasParseableTime(o.startTime) &&
+            rangesOverlap(cand.startTime, cand.endTime, o.startTime, o.endTime)
+        )
+      ) {
+        excludedOwnGroupConflict += 1;
         blockReasons.push(`Conflit emploi du temps groupe ${cand.date} ${cand.startTime}.`);
         continue;
       }
     }
 
-    // Teacher availability conflict
-    if (cand.teacherName && cand.teacherName !== 'Non assigné') {
+    // Teacher availability conflict (Planning lessons only; ignore shared-group siblings and dedicated MakeUpSlots)
+    if (cand.kind === 'lesson' && cand.teacherName && cand.teacherName !== 'Non assigné') {
       const tDay = teacherByDate.get(cand.date) || [];
-      if (
-        tDay.some(
-          (o) =>
-            o.id !== cand.rawId &&
-            teachersMatch(o.teacherName, cand.teacherName) &&
-            rangesOverlap(cand.startTime, cand.endTime, o.startTime, o.endTime)
-        )
-      ) {
+      const hasRealTeacherConflict = tDay.some((o) => {
+        if (o.id === cand.rawId) return false;
+        if (!teachersMatch(o.teacherName, cand.teacherName)) return false;
+        if (!rangesOverlap(cand.startTime, cand.endTime, o.startTime, o.endTime)) return false;
+        // Sibling rows of a shared/combined class (e.g. "B1-C / D") teach the same session together
+        if (cand.sharedGroupLabel && o.sharedGroupLabel && cand.sharedGroupLabel === o.sharedGroupLabel) {
+          return false;
+        }
+        const otherId = lessonIdentity(o.lessonNumber, o.lessonTitle || '');
+        if (cand.startTime === o.startTime && cand.endTime === o.endTime && candId && otherId && lessonIdentitiesMatch(candId, otherId)) {
+          return false;
+        }
+        return true;
+      });
+      if (hasRealTeacherConflict) {
+        excludedTeacherConflict += 1;
         blockReasons.push(`Conflit enseignant (${cand.teacherName}) le ${cand.date}.`);
         continue;
       }
     }
 
-    // Capacity verification
-    if (typeof cand.maxCapacity === 'number' && cand.currentCapacity >= cand.maxCapacity) {
-      hasCapacityBlock = true;
-      blockReasons.push(`Capacité complète (${cand.currentCapacity}/${cand.maxCapacity}) le ${cand.date}.`);
-      continue;
-    }
+    // Multiple students may make up in the same target group/slot without blocking each other.
 
     // Student existing / already-assigned makeup conflict check
     const stuConflict = tracker.studentCommitments.some((c) => {
@@ -725,33 +789,40 @@ function buildEligibleCandidatesForUnit(args: {
     });
     if (stuConflict) {
       hasStudentConflictBlock = true;
+      excludedStudentConflict += 1;
       blockReasons.push(`Conflit élève déjà programmé le ${cand.date} ${cand.startTime}.`);
       continue;
     }
 
     // Student explicit constraints
     if (constraints.contradictions.length > 0) {
+      excludedConstraints += 1;
       blockReasons.push(constraints.contradictions[0]);
       continue;
     }
     const isoDay = isoWeekdayFromDate(cand.date);
     if (constraints.requiredWeekdays.length > 0 && (!isoDay || !constraints.requiredWeekdays.includes(isoDay))) {
+      excludedConstraints += 1;
       blockReasons.push(`Hors jour exigé (${cand.dayName}).`);
       continue;
     }
     if (isoDay && constraints.forbiddenWeekdays.includes(isoDay)) {
+      excludedConstraints += 1;
       blockReasons.push(`Jour exclu par l'élève (${cand.dayName}).`);
       continue;
     }
     if (constraints.forbiddenDates.includes(cand.date)) {
+      excludedConstraints += 1;
       blockReasons.push(`Date exclue (${cand.date}).`);
       continue;
     }
     if (constraints.requiredAfterDate && cand.date < constraints.requiredAfterDate) {
+      excludedConstraints += 1;
       blockReasons.push(`Antérieur à la date minimale (${constraints.requiredAfterDate}).`);
       continue;
     }
     if (!timeWindowMatches(cand.startTime, constraints.requiredTimeWindow)) {
+      excludedConstraints += 1;
       blockReasons.push(`Hors créneau horaire exigé.`);
       continue;
     }
@@ -759,12 +830,16 @@ function buildEligibleCandidatesForUnit(args: {
       constraints.requiredGroupNames.length > 0 &&
       !constraints.requiredGroupNames.some((g) => cand.rawGroupName.toLowerCase() === g.toLowerCase())
     ) {
+      excludedConstraints += 1;
+      blockReasons.push(`Hors groupe exigé (${constraints.requiredGroupNames.join(', ')}).`);
       continue;
     }
     if (
       constraints.requiredTeacherNames.length > 0 &&
       !constraints.requiredTeacherNames.some((t) => teachersMatch(cand.teacherName, t))
     ) {
+      excludedConstraints += 1;
+      blockReasons.push(`Hors enseignant exigé (${constraints.requiredTeacherNames.join(', ')}).`);
       continue;
     }
 
@@ -827,11 +902,34 @@ function buildEligibleCandidatesForUnit(args: {
     return a.startTime.localeCompare(b.startTime);
   });
 
+  const uniqueReasons = [...new Set(blockReasons)];
+
   return {
     candidates: eligible.map(({ _sortDist: _, ...rest }) => rest),
-    blockReasons: [...new Set(blockReasons)],
+    blockReasons: uniqueReasons,
     hasCapacityBlock,
     hasStudentConflictBlock,
+    unitDiagnostics: {
+      missedIndex: unit.missedIndex,
+      missedDate: unit.missedDate,
+      missedDateRaw: unit.missedDateRaw,
+      missedLessonTitle: unit.missedLessonTitle,
+      lessonIdentity: unit.lessonIdentity,
+      kind: unit.kind,
+      timetableInSession: scopedTimetable.length,
+      slotsInSession: scopedSlots.length,
+      levelMatched,
+      dateMatched,
+      identityMatched,
+      excludedMissedDay,
+      excludedOwnGroupConflict,
+      excludedTeacherConflict,
+      excludedCapacity,
+      excludedStudentConflict,
+      excludedConstraints,
+      eligibleCount: eligible.length,
+      topBlockReasons: uniqueReasons.slice(0, 5),
+    },
   };
 }
 
@@ -1024,6 +1122,7 @@ export async function treatRequestAutomatically(
     >();
     const aiInputItems: MultiLessonAIItemInput[] = [];
     const unresolvedCollector: UnresolvedMissedLesson[] = [];
+    const unitDiagCollector: AITreatmentUnitDiagnostics[] = [];
 
     for (const unit of pendingUnits) {
       if (unit.kind === 'UNRESOLVED') {
@@ -1035,6 +1134,28 @@ export async function treatRequestAutomatically(
           missedLessonNumber: unit.missedLessonNumber,
           reasonCode: unit.reasonCode || 'NO_LESSON_IN_PLANNING',
           reason: unit.reason || 'Cours manqué non résolu.',
+        });
+        unitDiagCollector.push({
+          missedIndex: unit.missedIndex,
+          missedDate: unit.missedDate,
+          missedDateRaw: unit.missedDateRaw,
+          missedLessonTitle: unit.missedLessonTitle,
+          lessonIdentity: unit.lessonIdentity,
+          kind: 'UNRESOLVED',
+          reasonCode: unit.reasonCode || 'NO_LESSON_IN_PLANNING',
+          timetableInSession: scopedTimetable.length,
+          slotsInSession: scopedSlots.length,
+          levelMatched: 0,
+          dateMatched: 0,
+          identityMatched: 0,
+          excludedMissedDay: 0,
+          excludedOwnGroupConflict: 0,
+          excludedTeacherConflict: 0,
+          excludedCapacity: 0,
+          excludedStudentConflict: 0,
+          excludedConstraints: 0,
+          eligibleCount: 0,
+          topBlockReasons: unit.reason ? [unit.reason] : [],
         });
         continue;
       }
@@ -1054,6 +1175,7 @@ export async function treatRequestAutomatically(
         preferredAfter,
       });
       unitEvaluations.set(unit.missedIndex, ev);
+      unitDiagCollector.push(ev.unitDiagnostics);
 
       if (ev.candidates.length === 0) {
         const reasonCode: UnresolvedMissedLesson['reasonCode'] = ev.hasCapacityBlock
@@ -1086,6 +1208,19 @@ export async function treatRequestAutomatically(
         });
       }
     }
+
+    const diagnostics: AITreatmentDiagnostics = {
+      sessionId: session.id,
+      sessionShortCode: session.shortCode,
+      todayISO,
+      sessionStart: normalizeIso(session.startDate) || session.startDate,
+      sessionEnd: normalizeIso(session.endDate) || session.endDate,
+      groupResolutionState: groupMatch.state,
+      resolvedGroups,
+      timetableInSession: scopedTimetable.length,
+      slotsInSession: scopedSlots.length,
+      units: unitDiagCollector,
+    };
 
     // Step 3b & Step 4: Execute AI selection in chunks of 15 missed lessons.
     // On API failure mid-run: preserve any earlier chunk/partial assignments safely!
@@ -1157,18 +1292,6 @@ export async function treatRequestAutomatically(
           let committedCand: AITreatmentCandidateInput | null = null;
           for (const cand of orderedCandidates) {
             const rawId = cand.candidateKey.replace(/^(slot|lesson):/, '');
-            if (cand.kind === 'slot') {
-              const slotObj = scopedSlots.find((s) => s.id === rawId);
-              const cap = slotObj?.maxCapacity;
-              const cur = tracker.slotBooked.get(rawId) ?? (slotObj?.bookedCount || 0);
-              if (typeof cap === 'number' && cap > 0 && cur >= cap) continue;
-            } else {
-              const lessonObj = scopedTimetable.find((l) => l.id === rawId);
-              const cap = lessonObj?.maxCapacity;
-              const baseOcc = typeof lessonObj?.currentCapacity === 'number' ? lessonObj.currentCapacity : 0;
-              const cur = baseOcc + (tracker.lessonBooked.get(rawId) || 0);
-              if (typeof cap === 'number' && cap > 0 && cur >= cap) continue;
-            }
 
             const hasOverlap = tracker.studentCommitments.some((c) => {
               if (!isSameStudent(c.reqRef, target)) return false;
@@ -1250,21 +1373,20 @@ export async function treatRequestAutomatically(
       : [...previouslyPersisted];
     const baseIndices = new Set(basePersisted.map((c) => c.missedIndex));
 
-    // Revalidate capacity against fresh store one final time for each newlyPersisted item
+    // Revalidate against fresh store one final time for each newlyPersisted item
     const freshSlotDelta = new Map<string, number>();
     const validatedAdditions: ConfirmedLessonAssignment[] = [];
     for (const item of newlyPersisted) {
       if (baseIndices.has(item.missedIndex)) continue;
       if (item.sourceType === 'slot' && item.slotId) {
         const s = freshData.slots.find((sl) => sl.id === item.slotId);
-        const held = (s?.bookedCount || 0) + (freshSlotDelta.get(item.slotId) || 0);
-        if (!s || (typeof s.maxCapacity === 'number' && s.maxCapacity > 0 && held >= s.maxCapacity)) {
+        if (!s || !s.isActive) {
           unresolvedCollector.push({
             missedIndex: item.missedIndex,
             missedDate: item.missedDate,
             missedLessonTitle: item.missedLessonTitle,
-            reasonCode: 'CAPACITY_FULL',
-            reason: lang === 'en' ? 'Slot reached full capacity at commit.' : 'Capacité atteinte lors de l’enregistrement.',
+            reasonCode: 'NO_ELIGIBLE_SLOT',
+            reason: lang === 'en' ? 'Make-up slot unavailable at commit.' : 'Créneau indisponible lors de l’enregistrement.',
           });
           continue;
         }
@@ -1384,6 +1506,7 @@ export async function treatRequestAutomatically(
         retryable: false,
         completedAt,
         summary: summaryText,
+        diagnostics,
       };
     } else if (assignedCount > 0) {
       // SOME persisted, SOME unresolved or interrupted by API error → PARTIALLY_TREATED (or FAILED if API failed with retry)
@@ -1411,6 +1534,7 @@ export async function treatRequestAutomatically(
         ...(apiErrCode ? { errorCode: apiErrCode } : {}),
         ...(apiErrMsg ? { errorMessage: apiErrMsg } : {}),
         summary: summaryText,
+        diagnostics,
       };
     } else {
       // ZERO persisted → FAILED (never treated!)
@@ -1440,6 +1564,7 @@ export async function treatRequestAutomatically(
         ...(apiErrCode ? { errorCode: apiErrCode } : {}),
         ...(apiErrMsg ? { errorMessage: apiErrMsg } : {}),
         summary: summaryText,
+        diagnostics,
       };
     }
 
@@ -1498,6 +1623,7 @@ export async function treatRequestAutomatically(
           unresolvedLessons: finalUnresolved,
           reason: summaryText,
           error: apiErrCode || 'AI_API_ERROR',
+          diagnostics,
           request: persistedReq,
           slots: saved.slots,
         };
@@ -1516,6 +1642,7 @@ export async function treatRequestAutomatically(
         confirmedLessons: finalConfirmed,
         unresolvedLessons: finalUnresolved,
         reason: summaryText,
+        diagnostics,
         request: persistedReq,
         slots: saved.slots,
       };

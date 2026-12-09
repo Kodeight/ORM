@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
   AudioWaveform,
   Calendar,
@@ -496,31 +497,77 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
   const hasRestoredBottomRef = useRef(false);
+  const restoredConvIdRef = useRef<string | null>(null);
   const latestAssistantScrolledIdRef = useRef<string | null>(null);
   const messageElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Controller A: Conversation Restoration (Trigger: Initial load, reopening, or switching conversation)
-  useEffect(() => {
-    if (!isOpen) {
-      hasRestoredBottomRef.current = false;
+  const syncScrollState = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el || el.clientHeight <= 0) {
+      isNearBottomRef.current = true;
+      setShowScrollToBottom(false);
       return;
     }
-    if (messages.length > 0 && !hasRestoredBottomRef.current) {
-      const raf = requestAnimationFrame(() => {
-        setTimeout(() => {
-          scrollEndRef.current?.scrollIntoView({ behavior: 'auto' });
-          hasRestoredBottomRef.current = true;
-        }, 35);
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [isOpen, activeConvId, messages.length]);
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distFromBottom < 90;
+    const canScroll = el.scrollHeight > el.clientHeight + 8;
+    setShowScrollToBottom(canScroll && distFromBottom > 120);
+  }, []);
 
-  // Controller B: New AI Response (Trigger: A newly generated assistant response appears)
+  // Controller A: Conversation Restoration (Trigger: Initial load, async hydration, reopening, or switching conversation)
+  // Executes synchronously via useLayoutEffect before paint so the user lands directly at the end with zero visible jump.
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      hasRestoredBottomRef.current = false;
+      restoredConvIdRef.current = null;
+      setShowScrollToBottom(false);
+      return;
+    }
+    if (callState !== 'idle') return;
+
+    if (restoredConvIdRef.current !== activeConvId) {
+      hasRestoredBottomRef.current = false;
+    }
+
+    if (messages.length === 0) {
+      latestAssistantScrolledIdRef.current = null;
+      setShowScrollToBottom(false);
+      return;
+    }
+
+    if (!hasRestoredBottomRef.current) {
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+        hasRestoredBottomRef.current = true;
+        restoredConvIdRef.current = activeConvId;
+        forceScrollNextRef.current = false;
+        latestAssistantScrolledIdRef.current = messages[messages.length - 1]?.id ?? null;
+        syncScrollState();
+      }
+    }
+  }, [isOpen, activeConvId, callState, messages, syncScrollState]);
+
+  // Controller B: New Messages (User submit scrolls once; newly generated assistant reply anchors cleanly to its start)
   useEffect(() => {
     if (!isOpen || messages.length === 0) return;
     const lastMsg = messages[messages.length - 1];
+    if (
+      lastMsg &&
+      lastMsg.role === 'user' &&
+      forceScrollNextRef.current
+    ) {
+      forceScrollNextRef.current = false;
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        syncScrollState();
+      }
+      return;
+    }
     if (
       lastMsg &&
       lastMsg.role === 'assistant' &&
@@ -529,19 +576,20 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       if (hasRestoredBottomRef.current) {
         latestAssistantScrolledIdRef.current = lastMsg.id;
         const raf = requestAnimationFrame(() => {
-          setTimeout(() => {
-            const el = messageElementsRef.current.get(lastMsg.id);
-            if (el) {
-              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          }, 35);
+          const el = messageElementsRef.current.get(lastMsg.id);
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          syncScrollState();
         });
         return () => cancelAnimationFrame(raf);
       } else {
         latestAssistantScrolledIdRef.current = lastMsg.id;
       }
     }
-  }, [messages, isOpen]);
+    const rafSync = requestAnimationFrame(syncScrollState);
+    return () => cancelAnimationFrame(rafSync);
+  }, [messages, isOpen, isSending, syncScrollState]);
 
   // Keep dictation default aligned when UI language flips while idle
   useEffect(() => {
@@ -602,6 +650,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }
     const vv = window.visualViewport;
     const syncViewport = () => {
+      if (window.innerWidth >= 1024) {
+        setKeyboardOffset(0);
+        return;
+      }
       const diff = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
       setKeyboardOffset(diff > 40 ? diff : 0);
     };
@@ -2541,18 +2593,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             </div>
           </header>
 
-          {/* Main Scrollable Viewport: Centered Minimal Welcome OR Clean Reading Conversation */}
+          {/* Main Scrollable Viewport Wrapper + Floating Jump-to-Bottom Button */}
+          <div className="relative z-10 flex-1 min-h-0 flex flex-col">
           <div
             ref={scrollContainerRef}
-            onScroll={() => {
-              const el = scrollContainerRef.current;
-              if (!el) return;
-              isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
-            }}
+            onScroll={syncScrollState}
             onClick={() => {
               if (contextMenuMsgId) setContextMenuMsgId(null);
             }}
-            className="relative z-10 flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 overscroll-contain"
+            className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 overscroll-contain"
           >
             {messages.length === 0 ? (
               <div className="min-h-full flex flex-col justify-between pt-4 pb-1 max-w-2xl w-full mx-auto">
@@ -2744,7 +2793,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                         if (el) messageElementsRef.current.set(msg.id, el);
                         else messageElementsRef.current.delete(msg.id);
                       }}
-                      className="flex flex-col items-start"
+                      className="flex flex-col items-start scroll-mt-4"
                     >
                       <div
                         className={
@@ -2908,6 +2957,27 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                 <div ref={scrollEndRef} className="h-2" />
               </div>
             )}
+          </div>
+
+          {/* Floating Round Jump-to-Bottom Button (appears smoothly ONLY when scrolled up > 120px) */}
+          <button
+            type="button"
+            onClick={() => {
+              const el = scrollContainerRef.current;
+              if (!el) return;
+              el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+            }}
+            aria-label="Scroll to bottom"
+            aria-hidden={!showScrollToBottom}
+            tabIndex={showScrollToBottom ? 0 : -1}
+            className={`orm-scroll-bottom-btn absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-9 h-9 rounded-full border border-white/15 bg-[#121216]/90 backdrop-blur-xl text-slate-100 hover:text-white hover:bg-[#1a1a20] shadow-lg flex items-center justify-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/70 ${
+              showScrollToBottom
+                ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto cursor-pointer'
+                : 'opacity-0 scale-90 translate-y-1 pointer-events-none'
+            }`}
+          >
+            <ArrowDown className="w-4 h-4" />
+          </button>
           </div>
 
           {/* Compact Composer Bar */}
@@ -3134,27 +3204,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         </button>
       )}
 
-      {/* Desktop docked assistant panel */}
+      {/* Unified responsive assistant panel (single active mount ensures desktop refs never point to hidden nodes) */}
       {isOpen && (
         <aside
           aria-label={t.agent.title}
-          className="hidden lg:flex fixed bottom-6 right-6 z-50 w-[450px] max-w-[calc(100vw-3rem)] h-[min(700px,calc(100dvh-5rem))] flex-col rounded-3xl border border-white/15 bg-[#08080A] shadow-2xl overflow-hidden odak-agent-panel"
+          style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset}px` } : undefined}
+          className="fixed inset-0 z-50 flex flex-col bg-[#08080A] odak-agent-panel pt-[env(safe-area-inset-top)] lg:pt-0 lg:pb-0 lg:inset-auto lg:bottom-6 lg:right-6 lg:w-[450px] lg:max-w-[calc(100vw-3rem)] lg:h-[min(700px,calc(100dvh-5rem))] lg:rounded-3xl lg:border lg:border-white/15 lg:shadow-2xl lg:overflow-hidden"
         >
           {panelInner}
         </aside>
-      )}
-
-      {/* Mobile full-height keyboard-aware safe-area drawer */}
-      {isOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.agent.title}
-          style={keyboardOffset > 0 ? { paddingBottom: `${keyboardOffset}px` } : undefined}
-          className="lg:hidden fixed inset-0 z-50 flex flex-col bg-[#08080A] odak-agent-panel pt-[env(safe-area-inset-top)]"
-        >
-          {panelInner}
-        </div>
       )}
     </>
   );

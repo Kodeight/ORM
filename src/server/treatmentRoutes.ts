@@ -686,7 +686,7 @@ export function lessonIdentity(lessonNumber: number | undefined, lessonTitle: st
   if (!kindMatch && modSpec) {
     return `modul:${modSpec}`;
   }
-  const finalNum = num ?? parsedNum;
+  const finalNum = kind === 'chapter' && parsedNum !== null ? parsedNum : (num ?? parsedNum);
   if (finalNum !== null && finalNum > 0) {
     const base = `${kind || 'lesson'}:${finalNum}`;
     return modSpec ? `${base}:modul:${modSpec}` : base;
@@ -870,11 +870,18 @@ export function buildPlanningCandidates(
           (normalizeIsoBound(o.date) || o.date) === date
       );
       if (timed.length > 0) {
-        const overlap = timed.some((o) => rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime));
-        const verifiable = timed.every((o) => toMinutes(o.startTime) !== null) && toMinutes(l.startTime) !== null;
-        if (overlap && verifiable) {
+        const verifiedOverlap = timed.some(
+          (o) =>
+            toMinutes(o.startTime) !== null &&
+            toMinutes(l.startTime) !== null &&
+            rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime)
+        );
+        const unverifiableOverlap =
+          !verifiedOverlap &&
+          timed.some((o) => toMinutes(o.startTime) === null || toMinutes(l.startTime) === null);
+        if (verifiedOverlap) {
           rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date}.`);
-        } else if (overlap && !verifiable) {
+        } else if (unverifiableOverlap) {
           conflictUnverified = true;
         }
       }
@@ -906,7 +913,7 @@ export function buildPlanningCandidates(
       }
     }
 
-    // Capacity only when explicitly configured (maxCapacity > 0).
+    // Informational capacity counters only — other students' bookings never block eligibility.
     let capacityVerified = false;
     let effectiveCurrent: number | undefined;
     let effectiveMax: number | undefined;
@@ -918,9 +925,6 @@ export function buildPlanningCandidates(
       effectiveCurrent = baseCurrent + confirmedCount;
       effectiveMax = l.maxCapacity;
       remainingCapacity = Math.max(0, effectiveMax - effectiveCurrent);
-      if (effectiveCurrent >= effectiveMax) {
-        rejectionReasons.push(`Groupe complet (${effectiveCurrent}/${effectiveMax}).`);
-      }
     }
 
     const eligible = rejectionReasons.length === 0;
@@ -1055,23 +1059,6 @@ export function validatePlanningConfirm(
     return { ok: false, error: 'SAME_DATE_AS_MISSED', message: 'Replacement session cannot be on the missed lesson date.' };
   }
   if (context?.allRequests) {
-    if (typeof lesson.maxCapacity === 'number' && lesson.maxCapacity > 0) {
-      const baseOcc = typeof lesson.currentCapacity === 'number' && lesson.currentCapacity >= 0 ? lesson.currentCapacity : 0;
-      let confirmedCount = 0;
-      for (const r of context.allRequests) {
-        if (r.id === req.id) continue;
-        if (Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0) {
-          for (const cl of r.confirmedLessons) {
-            if (cl.sourceType === 'lesson' && cl.lessonId === lesson.id) confirmedCount += 1;
-          }
-        } else if ((r.status === 'APPROVED' || r.status === 'CONFIRMED') && r.confirmedLesson?.lessonId === lesson.id) {
-          confirmedCount += 1;
-        }
-      }
-      if (baseOcc + confirmedCount >= lesson.maxCapacity) {
-        return { ok: false, error: 'LESSON_FULL', message: 'Selected planning lesson is full.' };
-      }
-    }
     const studentConflict = context.allRequests.find((r) => {
       if (r.id === req.id) return false;
       const hasLegacy = r.status === 'APPROVED' || r.status === 'CONFIRMED';
@@ -1165,11 +1152,6 @@ export function validateTreatmentConfirm(
   }
   if (!levelsCompatible(slot.level, req.level) && baseLevel(slot.level) !== baseLevel(req.level)) {
     return { ok: false, error: 'LEVEL_MISMATCH', message: 'Slot level does not match the student level.' };
-  }
-  // Capacity revalidated at commit time. A request re-confirming the slot it
-  // already holds is exempt (handled above); every other booking needs a seat.
-  if (slot.bookedCount >= slot.maxCapacity) {
-    return { ok: false, error: 'SLOT_FULL', message: 'Selected slot is full.' };
   }
   const date = scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) ? scheduledDate : slot.date;
   if (todayISO && date < todayISO) {
@@ -1409,7 +1391,11 @@ export function computeRecommendationForRequest(
         r.status === 'APPROVED' ||
         (Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0))
   );
-  const conflictTimetable = scopeTimetableForConflict(data.timetable, target.schoolSessionId, resolvedGroups);
+  const ownLowerSet = new Set(resolvedGroups.map((g) => g.toLowerCase()));
+  const conflictTimetable =
+    ownLowerSet.size > 0
+      ? scopedTimetable.filter((t) => ownLowerSet.has((t.groupName || '').toLowerCase()))
+      : [];
   const recs = evaluateCandidateSlots(
     target,
     data.slots,

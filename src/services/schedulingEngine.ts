@@ -38,10 +38,7 @@ function timeWindowsOverlap(aStart: string, aEnd: string, bStart: string, bEnd: 
   const s1 = parseMinutes(aStart);
   const s2 = parseMinutes(bStart);
   if (s1 === null || s2 === null) {
-    const h1 = parseHour(aStart);
-    const h2Start = parseHour(bStart);
-    const h2End = parseHour(bEnd);
-    return h1 >= h2Start && h1 < h2End;
+    return false;
   }
   const e1 = parseMinutes(aEnd) ?? s1 + 120;
   const e2 = parseMinutes(bEnd) ?? s2 + 120;
@@ -109,14 +106,10 @@ export function evaluateCandidateSlots(
       rejectionReasons.push('Le créneau est actuellement désactivé ou archivé.');
     }
 
-    // HARD CONSTRAINT 3: Capacity Limit
-    const remainingCapacity = slot.maxCapacity - slot.bookedCount;
-    const hasCapacity = remainingCapacity > 0;
-    if (!hasCapacity) {
-      rejectionReasons.push(
-        `Capacité maximale atteinte (${slot.bookedCount}/${slot.maxCapacity} places réservées).`
-      );
-    }
+    // Multi-student make-up slots do not block or conflict based on how many
+    // students are assigned to the target slot.
+    const remainingCapacity = Math.max(0, slot.maxCapacity - slot.bookedCount);
+    const hasCapacity = true;
 
     // HARD CONSTRAINT 4: Level Match (shared compatible rule: base levels
     // cover sublevels and spelling variants, identically for every level)
@@ -239,7 +232,9 @@ export function evaluateCandidateSlots(
       }
 
       explanationParts.push(
-        `Capacité disponible (${remainingCapacity} place${remainingCapacity > 1 ? 's' : ''})`
+        slot.maxCapacity > 0
+          ? `Capacité (${slot.bookedCount}/${slot.maxCapacity} inscrit${slot.bookedCount > 1 ? 's' : ''})`
+          : `Places disponibles`
       );
       explanationParts.push(`Aucun conflit d'emploi du temps`);
     }

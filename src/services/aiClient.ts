@@ -119,6 +119,7 @@ export interface TreatRequestResponse {
     date: string;
   };
   analysis?: RequestAIAnalysis;
+  diagnostics?: import('../types/index.ts').AITreatmentDiagnostics;
   request?: MakeUpRequest;
   slots?: MakeUpSlot[];
 }

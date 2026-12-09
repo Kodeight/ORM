@@ -269,6 +269,42 @@ export interface UnresolvedMissedLesson {
   reason: string;
 }
 
+export interface AITreatmentUnitDiagnostics {
+  missedIndex: number;
+  missedDate?: string;
+  missedDateRaw?: string;
+  missedLessonTitle: string;
+  lessonIdentity?: string | null;
+  kind: 'RESOLVED' | 'UNRESOLVED';
+  reasonCode?: string;
+  timetableInSession: number;
+  slotsInSession: number;
+  levelMatched: number;
+  dateMatched: number;
+  identityMatched: number;
+  excludedMissedDay: number;
+  excludedOwnGroupConflict: number;
+  excludedTeacherConflict: number;
+  excludedCapacity: number;
+  excludedStudentConflict: number;
+  excludedConstraints: number;
+  eligibleCount: number;
+  topBlockReasons: string[];
+}
+
+export interface AITreatmentDiagnostics {
+  sessionId: string;
+  sessionShortCode?: string;
+  todayISO: string;
+  sessionStart?: string;
+  sessionEnd?: string;
+  groupResolutionState: string;
+  resolvedGroups: string[];
+  timetableInSession: number;
+  slotsInSession: number;
+  units: AITreatmentUnitDiagnostics[];
+}
+
 export interface AITreatmentState {
   status: 'PROCESSING' | 'PARTIALLY_TREATED' | 'TREATED' | 'FAILED';
   totalMissedCount: number;
@@ -280,6 +316,7 @@ export interface AITreatmentState {
   errorCode?: string;
   errorMessage?: string;
   summary: string;
+  diagnostics?: AITreatmentDiagnostics;
 }
 
 export interface MakeUpRequest {

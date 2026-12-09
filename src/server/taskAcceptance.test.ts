@@ -162,7 +162,7 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
     schedUnknown.value === '' && schedUnknown.source === 'unknown'
   );
 
-  // §1.4 — scheduler finds alternatives at the appropriate level (other groups allowed)
+  // §1.4 — scheduler finds alternatives at the appropriate level (other groups allowed, multi-student slots never blocked by capacity)
   const recs = evaluateCandidateSlots(
     req(),
     [slot({ id: 's-other-group', lessonTitle: 'Rattrapage autre groupe' }), slot({ id: 's-full', bookedCount: 3 })],
@@ -171,10 +171,9 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
   );
   const eligible = recs.filter((r) => r.isEligible);
   check(
-    'Scheduler finds valid alternative sessions at the same level',
-    eligible.length === 1 && eligible[0].slot.id === 's-other-group'
+    'Scheduler finds valid alternative sessions at the same level without capacity blocking',
+    eligible.length === 2 && eligible.some((r) => r.slot.id === 's-other-group') && eligible.some((r) => r.slot.id === 's-full')
   );
-  check('Full slots excluded with capacity reason', recs.some((r) => !r.isEligible && r.explanation.includes('Capacité')));
 
   // §1.5 — proposal is never a confirmed treatment
   const proposed = req({ proposedSlotId: 'slot-acc-1' });
@@ -772,6 +771,19 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
       bulkModalSrc.includes('t.bulk.planOtherDay') &&
       bulkModalSrc.includes('t.bulk.planSameDay') &&
       bulkModalSrc.indexOf("value: '__planned_other'") > bulkModalSrc.indexOf("value: '__reject'")
+  );
+
+  // §11 — Requests filter labels above selects (un-truncated) & ODAK brand-yellow AI theme
+  check(
+    'Requests filter labels sit above selects without truncate and AI treatment buttons/modals use brand yellow instead of purple',
+    rvText.includes('htmlFor="req-filter-status"') &&
+      rvText.includes('htmlFor="req-filter-treatment"') &&
+      !rvText.includes('bg-purple-600') &&
+      !rvText.includes('border-violet-500/30') &&
+      !treatModalSrc.includes('bg-purple-600') &&
+      !treatModalSrc.includes('border-violet-500/30') &&
+      rvText.includes('bg-amber-400') &&
+      treatModalSrc.includes('bg-amber-400')
   );
 
   return { passed, failed, logs };

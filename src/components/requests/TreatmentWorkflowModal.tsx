@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'lucide-react';
-import { MakeUpRequest, MakeUpSlot } from '../../types';
+import { AITreatmentDiagnostics, MakeUpRequest, MakeUpSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
 import { displayLessonTitle, formatGroupWithLevel } from '../../services/planningManage';
@@ -36,6 +36,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
   const [treatingAi, setTreatingAi] = useState(false);
   const [aiTreatmentReason, setAiTreatmentReason] = useState<string | null>(null);
   const [aiSelectedLabel, setAiSelectedLabel] = useState<string | null>(null);
+  const [aiTreatDiagnostics, setAiTreatDiagnostics] = useState<AITreatmentDiagnostics | null>(null);
   const [suggesting, setSuggesting] = useState(false);
   const [aiMsg, setAiMsg] = useState<string | null>(null);
 
@@ -108,6 +109,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
     try {
       const { AIClient } = await import('../../services/aiClient');
       const res = await AIClient.treatRequest(request.id, language);
+      setAiTreatDiagnostics(res.diagnostics || res.request?.aiTreatmentState?.diagnostics || null);
       if (res.request) {
         setData((prev) =>
           prev
@@ -314,8 +316,8 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             )}
             {/* AI interpretation — advisory, honest about unavailability */}
             {data.aiAnalysis && (
-              <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3 text-xs text-neutral-300 space-y-1">
-                <p className="font-bold text-violet-200 flex items-center gap-1.5">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-neutral-200 space-y-1">
+                <p className="font-bold text-amber-300 flex items-center gap-1.5">
                   <ClipboardList className="w-3.5 h-3.5" /> {t.treatment.aiInterpretation}
                 </p>
                 <p className="leading-relaxed">{data.aiAnalysis.summary}</p>
@@ -355,7 +357,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 <button
                   onClick={handleTreatWithAI}
                   disabled={treatingAi || confirming}
-                  className="flex-1 min-w-[140px] py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                  className="flex-1 min-w-[140px] py-2 rounded-lg bg-amber-400 hover:bg-amber-300 border border-amber-300/60 disabled:opacity-50 text-neutral-950 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
                 >
                   {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {treatingAi
@@ -377,6 +379,37 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
             )}
             {aiMsg && (
               <p className="text-[11px] text-amber-300 leading-snug">{aiMsg}</p>
+            )}
+            {(aiTreatDiagnostics || data.request.aiTreatmentState?.diagnostics) && (
+              (() => {
+                const diag = aiTreatDiagnostics || data.request.aiTreatmentState?.diagnostics;
+                if (!diag || !diag.units.length) return null;
+                return (
+                  <details className="text-[11px] text-neutral-300 rounded-lg border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5">
+                    <summary className="cursor-pointer font-semibold text-amber-200">{t.treatment.diagnosticTitle} (IA)</summary>
+                    <div className="mt-1.5 space-y-1 font-mono text-[10px]">
+                      <p>
+                        {t.treatment.diagnosticGroups} {diag.resolvedGroups.join(', ') || '—'} ({diag.groupResolutionState}) · {diag.timetableInSession} leçons · {diag.slotsInSession} créneaux
+                      </p>
+                      {diag.units.map((u, idx) => (
+                        <div key={idx} className="border-t border-white/10 pt-1 space-y-0.5">
+                          <p className="text-neutral-200">
+                            #{u.missedIndex + 1} {u.missedDate || u.missedDateRaw || '—'} · {u.lessonIdentity || u.missedLessonTitle || t.treatment.lessonUnresolved}
+                          </p>
+                          <p className="text-neutral-400">
+                            niv:{u.levelMatched} → fut:{u.dateMatched} → leçon:{u.identityMatched} → élig:{u.eligibleCount}
+                            {(u.excludedOwnGroupConflict > 0 || u.excludedTeacherConflict > 0 || u.excludedCapacity > 0 || u.excludedConstraints > 0) &&
+                              ` (grp:-${u.excludedOwnGroupConflict}, prof:-${u.excludedTeacherConflict}, cap:-${u.excludedCapacity}, contr:-${u.excludedConstraints})`}
+                          </p>
+                          {u.topBlockReasons.length > 0 && (
+                            <p className="text-amber-200/80">{u.topBlockReasons.join(' ; ')}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                );
+              })()
             )}
             {data.preferredDate && (
               <p className="text-[11px] text-neutral-300">

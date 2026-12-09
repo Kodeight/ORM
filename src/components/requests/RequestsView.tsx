@@ -9,8 +9,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
+  ChevronDown,
 } from 'lucide-react';
 import {
+  AITreatmentDiagnostics,
   MakeUpRequest,
   MakeUpSlot,
   RequestStatus,
@@ -48,7 +50,7 @@ import {
 import { AppState } from '../../services/storage';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import { ModalShell } from '../layout/ModalShell';
-import { AIClient, type BatchTreatResponse } from '../../services/aiClient';
+import { AIClient } from '../../services/aiClient';
 import { TreatmentClient } from '../../services/treatmentClient';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 
@@ -283,12 +285,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     };
   }, [selectedRequest?.id]);
 
-  // Direct automatic AI treatment state (per request + batch)
+  // Direct automatic AI treatment state (per request, inside Details collapsible panel)
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiDiagnostics, setAiDiagnostics] = useState<AITreatmentDiagnostics | null>(null);
   const [treatingAi, setTreatingAi] = useState(false);
-  const [batchAiBusy, setBatchAiBusy] = useState(false);
-  const [batchAiError, setBatchAiError] = useState<string | null>(null);
-  const [batchAiReport, setBatchAiReport] = useState<BatchTreatResponse | null>(null);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
@@ -323,6 +324,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   useEffect(() => {
     setAiError(null);
+    setAiDiagnostics(null);
+    setAiDrawerOpen(false);
     setMatchMsg(null);
   }, [selectedRequest?.id]);
 
@@ -698,6 +701,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     setAiError(null);
     try {
       const res = await AIClient.treatRequest(req.id, language);
+      const nextDiag = res.diagnostics || res.request?.aiTreatmentState?.diagnostics || null;
+      setAiDiagnostics(nextDiag);
       if (res.request) {
         if (res.slots && onApplyServerTreatment) {
           onApplyServerTreatment(res.request, res.slots);
@@ -715,43 +720,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       setAiError(err.serverMessage || t.treatment.aiUnavailable);
     } finally {
       setTreatingAi(false);
-    }
-  };
-
-  const handleBatchTreatWithAI = async (overrideIds?: string[]) => {
-    if (batchAiBusy) return;
-    const idsToRun = overrideIds && overrideIds.length > 0
-      ? overrideIds
-      : selectedVisibleIds.length > 0
-        ? selectedVisibleIds
-        : undefined;
-    setBatchAiBusy(true);
-    setBatchAiError(null);
-    try {
-      const res = await AIClient.treatBatch({
-        requestIds: idsToRun,
-        sessionId: activeSession?.id,
-        language,
-      });
-      const updatedReqs = res.results
-        .map((r) => r.outcome.request)
-        .filter((r): r is MakeUpRequest => Boolean(r));
-      if (updatedReqs.length > 0) {
-        if (onBulkUpdate) onBulkUpdate(updatedReqs);
-        else updatedReqs.forEach(onUpdateRequest);
-      }
-      setBatchAiReport(res);
-      // Deselect fully treated rows, keep partial/failed rows selectable for instant retry
-      const retryIds = new Set(
-        res.results
-          .filter((r) => r.outcome.status === 'PARTIALLY_TREATED' || r.outcome.status === 'FAILED')
-          .map((r) => r.requestId)
-      );
-      setSelectedIds(retryIds);
-    } catch (err: any) {
-      setBatchAiError(err.serverMessage || t.treatment.aiUnavailable);
-    } finally {
-      setBatchAiBusy(false);
     }
   };
 
@@ -968,7 +936,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         </div>
       )}
       {/* Control Bar: Search, Filters, Add Request */}
-      <PageSection className="bg-[#0B0B0D] p-4 rounded-xl border border-white/10 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
+      <PageSection className="bg-[#0B0B0D] p-4 rounded-xl border border-white/10 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-end justify-between gap-3">
         {/* Search (takes the freed space on desktop) */}
         <div className="relative flex-1 min-w-0 xl:flex-[1.6]">
           <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -981,16 +949,19 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           />
         </div>
 
-        {/* Filters — 2-col grid on phones, balanced row on larger screens */}
-        <div className="grid grid-cols-2 gap-2 max-sm:gap-2.5 min-w-0 sm:flex sm:flex-wrap sm:items-center xl:shrink-0">
+        {/* Filters — 2-col grid on phones, clean top-labeled controls across desktop & tablet */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 min-w-0 xl:flex xl:flex-wrap xl:items-end xl:shrink-0">
           {/* Status Filter */}
-          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium truncate">{t.common.status} :</span>
+          <div className="flex flex-col items-start gap-1.5 min-w-0 text-xs">
+            <label htmlFor="req-filter-status" className="text-neutral-400 text-[11px] font-semibold whitespace-nowrap">
+              {t.common.status}
+            </label>
             <select
+              id="req-filter-status"
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
+              className="odak-select w-full xl:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.allStatuses}</option>
               <option value="NEW">{t.statuses.NEW}</option>
@@ -1003,13 +974,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
 
           {/* Level Filter */}
-          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium truncate">{t.common.level} :</span>
+          <div className="flex flex-col items-start gap-1.5 min-w-0 text-xs">
+            <label htmlFor="req-filter-level" className="text-neutral-400 text-[11px] font-semibold whitespace-nowrap">
+              {t.common.level}
+            </label>
             <select
+              id="req-filter-level"
               aria-label="Filter by level"
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
-              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
+              className="odak-select w-full xl:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.allLevels}</option>
               <option value="A1">A1</option>
@@ -1019,15 +993,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             </select>
           </div>
 
-
           {/* Source Status Filter */}
-          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium truncate">Source :</span>
+          <div className="flex flex-col items-start gap-1.5 min-w-0 text-xs">
+            <label htmlFor="req-filter-source" className="text-neutral-400 text-[11px] font-semibold whitespace-nowrap">
+              Source
+            </label>
             <select
+              id="req-filter-source"
               aria-label="Filter by Google Sheet source status"
               value={sourceStatusFilter}
               onChange={(e) => setSourceStatusFilter(e.target.value)}
-              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
+              className="odak-select w-full xl:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.sourceAll}</option>
               <option value="planned_today">{t.requests.sourceToday}</option>
@@ -1039,13 +1015,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
           </div>
 
           {/* Treatment Category Filter (shared business interpretation) */}
-          <div className="flex flex-col gap-1 min-w-0 sm:flex-row sm:items-center sm:gap-1.5 text-xs">
-            <span className="text-neutral-400 text-[11px] font-medium truncate">{t.requests.treatmentLabel}</span>
+          <div className="flex flex-col items-start gap-1.5 min-w-0 text-xs">
+            <label htmlFor="req-filter-treatment" className="text-neutral-400 text-[11px] font-semibold whitespace-nowrap">
+              {t.requests.treatmentLabel}
+            </label>
             <select
+              id="req-filter-treatment"
               aria-label="Filter by treatment category"
               value={treatmentFilter}
               onChange={(e) => setTreatmentFilter(e.target.value as 'ALL' | TreatmentCategory)}
-              className="odak-select w-full sm:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
+              className="odak-select w-full xl:w-auto max-w-full max-sm:min-h-[48px] max-sm:px-3.5 max-sm:text-[13px]"
             >
               <option value="ALL">{t.requests.treatmentAll}</option>
               {TREATMENT_CATEGORIES.map((cat) => (
@@ -1130,18 +1109,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               {t.bulk.bulkStatusApply}
             </button>
             <button
-              onClick={() => void handleBatchTreatWithAI()}
-              disabled={batchAiBusy}
-              className="flex-1 sm:flex-none px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap inline-flex items-center justify-center gap-1.5 shadow-md"
-            >
-              {batchAiBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {batchAiBusy
-                ? t.bulk.aiBatchRunning
-                : selectedVisibleIds.length > 0
-                  ? `${t.bulk.aiBatchAction} (${selectedVisibleIds.length})`
-                  : t.bulk.aiBatchAction}
-            </button>
-            <button
               onClick={() => setBulkOpen(true)}
               disabled={selectedVisibleIds.length === 0}
               className="flex-1 sm:flex-none px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer min-h-[40px] whitespace-nowrap"
@@ -1149,75 +1116,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               {t.bulk.action} ({selectedVisibleIds.length})
             </button>
           </div>
-
-          {batchAiError && (
-            <p role="alert" className="w-full text-[11px] font-semibold rounded-lg px-2.5 py-1.5 text-red-200 bg-red-500/15 border border-red-500/30">
-              {batchAiError}
-            </p>
-          )}
-
-          {batchAiReport && (
-            <div className="w-full rounded-xl border border-purple-500/30 bg-purple-500/10 p-3 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-bold text-purple-200">{t.bulk.aiReportTitle}</p>
-                <div className="flex items-center gap-2">
-                  {batchAiReport.results.some((r) => r.outcome.status === 'FAILED' || r.outcome.status === 'PARTIALLY_TREATED') && (
-                    <button
-                      type="button"
-                      disabled={batchAiBusy}
-                      onClick={() =>
-                        void handleBatchTreatWithAI(
-                          batchAiReport.results
-                            .filter((r) => r.outcome.status === 'FAILED' || r.outcome.status === 'PARTIALLY_TREATED')
-                            .map((r) => r.requestId)
-                        )
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" /> {t.treatment.retryWithAi}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setBatchAiReport(null)}
-                    className="text-neutral-400 hover:text-white text-[11px] cursor-pointer"
-                  >
-                    {t.bulk.aiReportClose}
-                  </button>
-                </div>
-              </div>
-              <p className="text-neutral-200">
-                {t.bulk.aiReportSummary
-                  .replace('{processed}', String(batchAiReport.requestsProcessed))
-                  .replace('{assigned}', String(batchAiReport.totalLessonsAssigned))
-                  .replace('{partial}', String(batchAiReport.requestsPartiallyTreated))
-                  .replace('{failed}', String(batchAiReport.requestsFailed))}
-              </p>
-              {batchAiReport.results.length > 0 && (
-                <div className="max-h-48 overflow-y-auto space-y-1.5 pt-1">
-                  {batchAiReport.results.map((r) => (
-                    <div key={r.requestId} className="rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-white truncate">{r.studentName}</p>
-                        <p className="text-[11px] text-neutral-300 leading-snug">{r.outcome.reason}</p>
-                      </div>
-                      <span
-                        className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          r.outcome.status === 'TREATED' || r.outcome.alreadyTreated
-                            ? 'bg-emerald-500/20 text-emerald-200'
-                            : r.outcome.status === 'PARTIALLY_TREATED'
-                              ? 'bg-amber-500/20 text-amber-200'
-                              : 'bg-rose-500/20 text-rose-200'
-                        }`}
-                      >
-                        {r.outcome.assignedCount ?? 0}/{r.outcome.totalMissedCount ?? 0}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
           {(bulkStatusMsg || bulkStatusError) && (
             <p
@@ -1724,100 +1622,154 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               )}
             </div>
 
-            {/* Automatic Multi-Lesson AI Treatment Card */}
-            <div className="rounded-xl border border-violet-500/30 bg-violet-500/15 p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold flex items-center gap-1.5 text-violet-200">
-                  <ClipboardList className="w-4 h-4" /> {t.requests.aiTitle}
+            {/* Collapsible Automatic Multi-Lesson AI Treatment Card (collapsed by default) */}
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 overflow-hidden" data-ai-collapsible="true">
+              <button
+                type="button"
+                aria-expanded={aiDrawerOpen}
+                onClick={() => setAiDrawerOpen((open) => !open)}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-amber-500/15 transition cursor-pointer"
+              >
+                <span className="text-xs font-bold flex items-center gap-1.5 text-amber-300">
+                  <ClipboardList className="w-4 h-4 shrink-0" /> {t.treatment.treatWithAi}
                 </span>
-                {selectedRequest.aiTreatmentState?.status === 'TREATED' && (
-                  <span className="text-[10px] font-bold text-emerald-200 bg-emerald-500/20 px-2 py-0.5 rounded">
-                    ✓ {selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount}
-                  </span>
-                )}
-                {selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' && (
-                  <span className="text-[10px] font-bold text-amber-200 bg-amber-500/20 px-2 py-0.5 rounded">
-                    {t.treatment.partialTreated} ({selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount})
-                  </span>
-                )}
-                {selectedRequest.aiTreatmentState?.status === 'FAILED' && (
-                  <span className="text-[10px] font-bold text-rose-200 bg-rose-500/20 px-2 py-0.5 rounded">
-                    {t.treatment.aiFailedRetry}
-                  </span>
-                )}
-              </div>
-
-              {selectedRequest.aiTreatmentState?.summary && (
-                <p className="text-xs text-neutral-200 leading-relaxed">
-                  {selectedRequest.aiTreatmentState.summary}
-                </p>
-              )}
-
-              {selectedRequest.confirmedLessons && selectedRequest.confirmedLessons.length > 0 && (
-                <div className="space-y-1.5">
-                  <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {t.treatment.assignedSessionsLabel} ({selectedRequest.confirmedLessons.length})
-                  </p>
-                  <div className="space-y-1.5">
-                    {selectedRequest.confirmedLessons.map((cl, idx) => (
-                      <div key={idx} className="rounded-lg bg-black/40 border border-emerald-500/25 p-2 text-[11px] space-y-0.5">
-                        <p className="text-neutral-400">
-                          <span className="font-mono text-neutral-300">{cl.missedDate}</span>
-                          {cl.missedLessonTitle ? ` · ${cl.missedLessonTitle}` : ''}
-                        </p>
-                        <p className="font-semibold text-emerald-200">
-                          → {cl.dayName} {cl.date} {cl.startTime}–{cl.endTime} · {cl.groupName} ({cl.teacherName})
-                        </p>
-                      </div>
-                    ))}
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {selectedRequest.aiTreatmentState?.status === 'TREATED' && (
+                    <span className="text-[10px] font-bold text-emerald-200 bg-emerald-500/20 px-2 py-0.5 rounded">
+                      ✓ {selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount}
+                    </span>
+                  )}
+                  {selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' && (
+                    <span className="text-[10px] font-bold text-amber-200 bg-amber-500/20 px-2 py-0.5 rounded">
+                      {t.treatment.partialTreated} ({selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount})
+                    </span>
+                  )}
+                  {selectedRequest.aiTreatmentState?.status === 'FAILED' && (
+                    <span className="text-[10px] font-bold text-rose-200 bg-rose-500/20 px-2 py-0.5 rounded">
+                      {t.treatment.aiFailedRetry}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-4 h-4 text-amber-300 transition-transform duration-150 ${
+                      aiDrawerOpen ? 'rotate-180' : ''
+                    }`}
+                  />
                 </div>
-              )}
+              </button>
 
-              {selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0 && (
-                <div className="space-y-1.5">
-                  <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    {t.treatment.unresolvedReasonsLabel} ({selectedRequest.unresolvedLessons.length})
-                  </p>
-                  <div className="space-y-1.5">
-                    {selectedRequest.unresolvedLessons.map((ul, idx) => (
-                      <div key={idx} className="rounded-lg bg-black/40 border border-amber-500/25 p-2 text-[11px] space-y-0.5">
-                        <p className="font-semibold text-neutral-100">
-                          {ul.missedDate || ul.missedDateRaw || `#${ul.missedIndex + 1}`}
-                          {ul.missedLessonTitle ? ` · ${ul.missedLessonTitle}` : ''}
-                        </p>
-                        <p className="text-amber-200/90 leading-snug">{ul.reason}</p>
+              {aiDrawerOpen && (
+                <div className="px-3.5 pb-3.5 pt-2.5 border-t border-amber-500/20 space-y-3">
+                  {selectedRequest.aiTreatmentState?.summary && (
+                    <p className="text-xs text-neutral-200 leading-relaxed">
+                      {selectedRequest.aiTreatmentState.summary}
+                    </p>
+                  )}
+
+                  {selectedRequest.confirmedLessons && selectedRequest.confirmedLessons.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {t.treatment.assignedSessionsLabel} ({selectedRequest.confirmedLessons.length})
+                      </p>
+                      <div className="space-y-1.5">
+                        {selectedRequest.confirmedLessons.map((cl, idx) => (
+                          <div key={idx} className="rounded-lg bg-black/40 border border-emerald-500/25 p-2 text-[11px] space-y-0.5">
+                            <p className="text-neutral-400">
+                              <span className="font-mono text-neutral-300">{cl.missedDate}</span>
+                              {cl.missedLessonTitle ? ` · ${cl.missedLessonTitle}` : ''}
+                            </p>
+                            <p className="font-semibold text-emerald-200">
+                              → {cl.dayName} {cl.date} {cl.startTime}–{cl.endTime} · {cl.groupName} ({cl.teacherName})
+                            </p>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
+
+                  {selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        {t.treatment.unresolvedReasonsLabel} ({selectedRequest.unresolvedLessons.length})
+                      </p>
+                      <div className="space-y-1.5">
+                        {selectedRequest.unresolvedLessons.map((ul, idx) => (
+                          <div key={idx} className="rounded-lg bg-black/40 border border-amber-500/25 p-2 text-[11px] space-y-0.5">
+                            <p className="font-semibold text-neutral-100">
+                              {ul.missedDate || ul.missedDateRaw || `#${ul.missedIndex + 1}`}
+                              {ul.missedLessonTitle ? ` · ${ul.missedLessonTitle}` : ''}
+                            </p>
+                            <p className="text-amber-200/90 leading-snug">{ul.reason}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const activeDiag = aiDiagnostics || selectedRequest.aiTreatmentState?.diagnostics;
+                    const showDiag =
+                      activeDiag &&
+                      (selectedRequest.aiTreatmentState?.status === 'FAILED' ||
+                        selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' ||
+                        Boolean(selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0));
+                    if (!showDiag || !activeDiag) return null;
+                    return (
+                      <details className="text-[11px] text-neutral-300 rounded-lg border border-amber-500/25 bg-white/5 px-2.5 py-1.5">
+                        <summary className="cursor-pointer font-semibold text-amber-200">{t.treatment.diagnosticTitle}</summary>
+                        <div className="mt-1.5 space-y-1 font-mono text-[10px]">
+                          <p>
+                            {t.treatment.diagnosticGroups} {activeDiag.resolvedGroups.join(', ') || '—'} ({activeDiag.groupResolutionState}) · Session: {activeDiag.sessionShortCode || activeDiag.sessionId || 'ALL'}
+                          </p>
+                          <p>
+                            {t.treatment.diagnosticLessons}: {activeDiag.timetableInSession} · {t.treatment.diagnosticSlots}: {activeDiag.slotsInSession}
+                          </p>
+                          {activeDiag.units.map((u, idx) => (
+                            <div key={idx} className="border-t border-white/10 pt-1 space-y-0.5">
+                              <p className="text-neutral-200">
+                                #{u.missedIndex + 1} {u.missedDate || u.missedDateRaw || '—'} · {u.lessonIdentity || u.missedLessonTitle || t.treatment.lessonUnresolved}
+                              </p>
+                              <p className="text-neutral-400">
+                                niv:{u.levelMatched} → fut:{u.dateMatched} → leçon:{u.identityMatched} → élig:{u.eligibleCount}
+                                {(u.excludedOwnGroupConflict > 0 || u.excludedTeacherConflict > 0 || u.excludedCapacity > 0 || u.excludedConstraints > 0) &&
+                                  ` (grp:-${u.excludedOwnGroupConflict}, prof:-${u.excludedTeacherConflict}, cap:-${u.excludedCapacity}, contr:-${u.excludedConstraints})`}
+                              </p>
+                              {u.topBlockReasons.length > 0 && (
+                                <p className="text-amber-200/80">{u.topBlockReasons.join(' ; ')}</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    );
+                  })()}
+
+                  {selectedRequest.aiTreatmentState?.status !== 'TREATED' && (
+                    <button
+                      onClick={() => void handleTreatWithAI(selectedRequest)}
+                      disabled={treatingAi}
+                      className="w-full py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 border border-amber-300/60 disabled:opacity-50 text-neutral-950 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                    >
+                      {treatingAi ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED' ? (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      ) : null}
+                      {treatingAi
+                        ? t.treatment.treatingWithAi
+                        : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED'
+                          ? t.treatment.retryWithAi
+                          : t.treatment.treatWithAi}
+                    </button>
+                  )}
+
+                  {aiError && (
+                    <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
+                      {aiError}
+                    </p>
+                  )}
                 </div>
-              )}
-
-              {selectedRequest.aiTreatmentState?.status !== 'TREATED' && (
-                <button
-                  onClick={() => void handleTreatWithAI(selectedRequest)}
-                  disabled={treatingAi}
-                  className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
-                >
-                  {treatingAi ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED' ? (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  ) : null}
-                  {treatingAi
-                    ? t.treatment.treatingWithAi
-                    : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED'
-                      ? t.treatment.retryWithAi
-                      : t.treatment.treatWithAi}
-                </button>
-              )}
-
-              {aiError && (
-                <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
-                  {aiError}
-                </p>
               )}
             </div>
             </div>

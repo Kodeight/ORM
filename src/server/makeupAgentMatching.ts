@@ -245,15 +245,17 @@ export function parseStudentMakeupConstraints(
   const clauses = norm.split(/[.;!?\n]+|(?:,\s*|\s+(?:et|and|mais|but)\s+)/i).map((c) => c.trim()).filter(Boolean);
 
   for (const clause of clauses) {
-    const mentionsHardInclude = /\b(seulement|uniquement|only|exclusivement|que le|que les|ne peut que|can only|available only)\b/i.test(clause);
-    const mentionsHardExclude = /\b(pas|jamais|sauf|impossible|indisponible|absent|cannot|can't|not available|unable|except|avoid|eviter)\b/i.test(clause);
+    const mentionsHardInclude = /\b(seulement|uniquement|only|exclusivement|ne\s+peux?\s+que|ne\s+pouvons\s+que|can\s+only|available\s+only)\b/i.test(clause);
+    const mentionsHardExclude = /\b(pas|jamais|sauf|impossible|indisponible|cannot|can't|not\s+available|unable|except|avoid|eviter)\b/i.test(clause);
+    const mentionsAbsent = /\babsent(?:e|s|es)?\b/i.test(clause);
+    const isPastAbsenceStatement = /\b(j['’]?\s*etais|etait|j['’]?\s*ai\s+ete|suis\s+absent|absent(?:e)?\s+(?:le|du|en|a))\b/i.test(clause);
     const mentionsSoftPref = /\b(prefer|prefere|preference|idealement|si possible|would prefer|preferably|arrange|arrangerait|souhaite|aimerai|plutot)\b/i.test(clause);
     const mentionsMakeupIntent = /\b(rattraper|rattrapage|recuperer|makeup|make-up|attend|assister|rejoindre|disponible|libre)\b/i.test(clause);
 
     for (const w of WEEKDAY_TOKENS) {
       if (w.re.test(clause)) {
         w.re.lastIndex = 0;
-        if (mentionsHardExclude && !mentionsHardInclude) {
+        if ((mentionsHardExclude || (mentionsAbsent && !isPastAbsenceStatement)) && !mentionsHardInclude) {
           forbiddenWeekdays.add(w.isoDay);
         } else if (mentionsHardInclude) {
           requiredWeekdays.add(w.isoDay);
@@ -279,7 +281,7 @@ export function parseStudentMakeupConstraints(
   let requiredTimeWindow: 'morning' | 'afternoon' | 'evening' | null = null;
   let preferredTimeWindow: 'morning' | 'afternoon' | 'evening' | null = null;
   for (const clause of clauses) {
-    const isHard = /\b(seulement|uniquement|only|exclusivement|que)\b/i.test(clause);
+    const isHard = /\b(seulement|uniquement|only|exclusivement|ne\s+peux?\s+que|que\s+l[ea']|que\s+les)\b/i.test(clause);
     const isPref = /\b(prefer|prefere|preference|idealement|si possible|plutot|would prefer)\b/i.test(clause);
     let win: 'morning' | 'afternoon' | 'evening' | null = null;
     if (/\b(matin|morning|0[89]h|1[01]h)\b/i.test(clause)) win = 'morning';
@@ -287,7 +289,7 @@ export function parseStudentMakeupConstraints(
     else if (/\b(soir|soiree|evening|1[789]h|20h|apres 17h|apres 18h|after 17|after 18)\b/i.test(clause)) win = 'evening';
     if (win) {
       if (isHard) requiredTimeWindow = win;
-      else if (isPref || !/\b(manque|rate|absent|missed)\b/i.test(clause)) preferredTimeWindow = win;
+      else if (isPref || !/\b(manque|rate|absent|absente|missed)\b/i.test(clause)) preferredTimeWindow = win;
     }
   }
 
@@ -572,12 +574,18 @@ export function evaluateMakeupRequestForAgent(
 
     let ownConflict = false;
     if (ownGroupChecked && candDateValid && candIdentityOk) {
+      const hasTime = (t?: string) => /^\d{1,2}[:hH]\d{2}/.test((t || '').trim());
       const ownSameDay = (ownByDate.get(cand.date) || []).filter((o) => o.id !== cand.lessonId);
-      if (ownSameDay.length > 0) {
+      const firstConflict = ownSameDay.find(
+        (o) =>
+          hasTime(cand.startTime) &&
+          hasTime(o.startTime) &&
+          rangesOverlap(cand.startTime, cand.endTime, o.startTime, o.endTime)
+      );
+      if (firstConflict) {
         ownConflict = true;
-        const firstConflict = ownSameDay[0];
         reasons.push(
-          `Conflit groupe d'origine : ${firstConflict.groupName} a déjà cours le ${cand.date} (${firstConflict.startTime || 'horaire N/D'})`
+          `Conflit groupe d'origine : ${firstConflict.groupName} a déjà cours le ${cand.date} (${firstConflict.startTime}-${firstConflict.endTime})`
         );
       }
     }
@@ -600,10 +608,7 @@ export function evaluateMakeupRequestForAgent(
       }
     }
 
-    // 4g. Rule 4: Capacity
-    if (cand.capacityFull) {
-      reasons.push(`Capacité complète (${cand.capacityLabel})`);
-    }
+    // 4g. Multiple students can make up in the same target group/slot without capacity blocking.
 
     // 4h. Rule 5: Hard constraints extracted from student message
     const candIsoDay = isoWeekdayFromDate(cand.date);
@@ -642,7 +647,6 @@ export function evaluateMakeupRequestForAgent(
       const isInteresting =
         ownConflict ||
         teacherConflict ||
-        cand.capacityFull ||
         !missedIdentity ||
         lessonIdentitiesMatch(candIdentity, missedIdentity);
       if (isInteresting) {

@@ -366,6 +366,8 @@ export async function runAiTreatmentEngineTests(): Promise<AITreatmentEngineTest
           id: 'batch-stu-1',
           studentId: 'stu-b1',
           studentName: 'Student One',
+          studentPhone: '0555990001',
+          studentEmail: 'stu1@example.com',
           regularGroupId: 'B1A-DEC26',
           submittedGroup: 'B1A',
           missedDate: '2026-11-28',
@@ -376,6 +378,8 @@ export async function runAiTreatmentEngineTests(): Promise<AITreatmentEngineTest
           id: 'batch-stu-2',
           studentId: 'stu-b2',
           studentName: 'Student Two',
+          studentPhone: '0555990002',
+          studentEmail: 'stu2@example.com',
           regularGroupId: 'B1B-DEC26',
           submittedGroup: 'B1B',
           missedDate: '2026-11-29',
@@ -397,16 +401,15 @@ export async function runAiTreatmentEngineTests(): Promise<AITreatmentEngineTest
     const slotAfter = after.slots.find((s) => s.id === 'slot-tight-1')!;
 
     check(
-      'Batch sequential treatment updates slot capacity (bookedCount=1) and blocks 2nd student from full slot without corrupting 1st',
+      'Batch sequential treatment assigns multiple students (B1A + B1B) to the same target slot without capacity blocking',
       batchOut.requestsProcessed === 2 &&
-        batchOut.requestsFullyTreated === 1 &&
-        batchOut.requestsFailed === 1 &&
+        batchOut.requestsFullyTreated === 2 &&
+        batchOut.requestsFailed === 0 &&
         s1.status === 'APPROVED' &&
         s1.confirmedSlotId === 'slot-tight-1' &&
-        s2.status === 'NEEDS_REVIEW' &&
-        (s2.confirmedLessons || []).length === 0 &&
-        s2.unresolvedLessons?.[0]?.reasonCode === 'CAPACITY_FULL' &&
-        slotAfter.bookedCount === 1
+        s2.status === 'APPROVED' &&
+        s2.confirmedSlotId === 'slot-tight-1' &&
+        slotAfter.bookedCount === 2
     );
   }
 
@@ -754,6 +757,174 @@ export async function runAiTreatmentEngineTests(): Promise<AITreatmentEngineTest
         reqReloaded.confirmedLessons?.length === 1 &&
         reqReloaded.confirmedLessons[0].slotId === 'slot-reload' &&
         slotReloaded.bookedCount === 3
+    );
+  }
+
+  // =========================================================================
+  // 12. Shared group sibling rows + linked MakeUpSlot with DD/MM/YYYY + generic title
+  // =========================================================================
+  {
+    const store = createMemoryStore({
+      timetable: [
+        makeLesson({ id: 'm-shr', groupName: 'B1A-DEC26', date: '2026-11-29', teacherId: 'tch-1', teacherName: 'Prof 1', lessonTitle: 'Kapitel 2 - Modul 3-4', lessonNumber: 2 }),
+        makeLesson({
+          id: 'r-shr-b1b',
+          groupName: 'B1B-DEC26',
+          sharedGroupLabel: 'B1B+B1C',
+          date: '10/12/2026' as any,
+          startTime: '18:00',
+          endTime: '20:00',
+          teacherId: 'tch-same',
+          teacherName: 'Prof 2',
+          lessonTitle: 'Kapitel 2 - Modul 3-4',
+          lessonNumber: 2,
+        }),
+        // Sibling row representing the co-taught shared group at exact same time/lesson/teacher
+        makeLesson({
+          id: 'r-shr-b1c',
+          groupName: 'B1C-DEC26',
+          sharedGroupLabel: 'B1B+B1C',
+          date: '2026-12-10',
+          startTime: '18:00',
+          endTime: '20:00',
+          teacherId: 'tch-same',
+          teacherName: 'Prof 2',
+          lessonTitle: 'Kapitel 2 - Modul 3-4',
+          lessonNumber: 2,
+        }),
+      ],
+      slots: [
+        makeSlot({
+          id: 'slot-linked-gen',
+          lessonId: 'r-shr-b1b',
+          lessonTitle: 'Rattrapage B1',
+          date: '11/12/2026',
+          startTime: '14:00',
+          endTime: '16:00',
+          teacherId: 'tch-same',
+          teacherName: 'Prof 2',
+          maxCapacity: 5,
+          bookedCount: 0,
+        }),
+      ],
+      requests: [
+        makeReq({
+          id: 'req-shared-linked',
+          missedDate: '29/11/2026' as any,
+          missedDateRaw: '29/11/2026',
+          missedLessonTitle: 'Kapitel 2 - Modul 3-4 (#2)',
+          missedLessonNumber: 2,
+        }),
+      ],
+    });
+
+    const out = await treatRequestAutomatically('req-shared-linked', {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    check(
+      'Shared-group sibling rows, DD/MM/YYYY dates, and linked MakeUpSlot with generic title resolve & assign cleanly',
+      out.status === 'TREATED' &&
+        out.assignedCount === 1 &&
+        Boolean(out.diagnostics) &&
+        out.diagnostics!.units[0].eligibleCount >= 1
+    );
+  }
+
+  // =========================================================================
+  // 13. Past-absence phrasing ("absent lundi parce que ...") never blocks candidate days
+  // =========================================================================
+  {
+    const store = createMemoryStore({
+      timetable: [
+        makeLesson({ id: 'm-abs', groupName: 'B1A-DEC26', date: '2026-11-30', dayOfWeek: 1, dayName: 'Lundi', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        makeLesson({ id: 'r-abs-mon', groupName: 'B1C-DEC26', date: '2026-12-07', dayOfWeek: 1, dayName: 'Lundi', startTime: '18:00', endTime: '20:00', teacherId: 'tch-other', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+      ],
+      requests: [
+        makeReq({
+          id: 'req-absent-phrase',
+          missedDate: '2026-11-30',
+          missedDateRaw: '30/11/2026',
+          reason: "J'étais absent lundi parce que j'avais un rendez-vous médical",
+        }),
+      ],
+    });
+
+    const out = await treatRequestAutomatically('req-absent-phrase', {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    check(
+      'Past-absence "absent lundi parce que" phrasing does not falsely exclude Monday candidates',
+      out.status === 'TREATED' &&
+        out.assignedCount === 1 &&
+        out.confirmedLessons[0].lessonId === 'r-abs-mon'
+    );
+  }
+
+  // =========================================================================
+  // 14. Zero-match diagnostics expose exact filter funnel & block reasons
+  // =========================================================================
+  {
+    const store = createMemoryStore({
+      timetable: [
+        makeLesson({ id: 'm-z', groupName: 'B1A-DEC26', date: '2026-11-29', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        // Own-group same day/time conflict with the only matching future lesson
+        makeLesson({ id: 'own-z', groupName: 'B1A-DEC26', date: '2026-12-09', startTime: '18:00', endTime: '20:00', lessonTitle: 'Lektion 9 : Beruf', lessonNumber: 9 }),
+        makeLesson({ id: 'r-z-blocked', groupName: 'B1C-DEC26', date: '2026-12-09', startTime: '18:00', endTime: '20:00', teacherId: 'tch-z', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+      ],
+      requests: [makeReq({ id: 'req-zero-diag' })],
+    });
+
+    const out = await treatRequestAutomatically('req-zero-diag', {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    const after = (await store.get()).requests[0];
+    check(
+      'Zero-match treatment populates structured diagnostics with filter funnel & conflict block count',
+      out.status === 'FAILED' &&
+        Boolean(out.diagnostics) &&
+        out.diagnostics!.units.length === 1 &&
+        out.diagnostics!.units[0].identityMatched === 1 &&
+        out.diagnostics!.units[0].excludedOwnGroupConflict === 1 &&
+        out.diagnostics!.units[0].eligibleCount === 0 &&
+        out.diagnostics!.units[0].topBlockReasons.length > 0 &&
+        after.aiTreatmentState?.diagnostics?.units?.[0]?.excludedOwnGroupConflict === 1
+    );
+  }
+
+  // =========================================================================
+  // 10. Slot-level overlap: 19:00 excluded while 21:00 on the same day succeeds
+  // =========================================================================
+  {
+    const store = createMemoryStore({
+      timetable: [
+        makeLesson({ id: 'm-slot', groupName: 'B1A-DEC26', date: '2026-11-29', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        makeLesson({ id: 'own-19', groupName: 'B1A-DEC26', date: '2026-12-09', startTime: '19:00', endTime: '21:00', lessonTitle: 'Lektion 9 : Beruf', lessonNumber: 9 }),
+        makeLesson({ id: 'cand-19', groupName: 'B1C-DEC26', date: '2026-12-09', startTime: '19:00', endTime: '21:00', teacherId: 'tch-c', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        makeLesson({ id: 'cand-21', groupName: 'B1E-DEC26', date: '2026-12-09', startTime: '21:00', endTime: '23:00', teacherId: 'tch-e', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+      ],
+      requests: [makeReq({ id: 'req-same-day-21' })],
+    });
+
+    const out = await treatRequestAutomatically('req-same-day-21', {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    check(
+      'AI treatment excludes overlapping 19:00 slot on regular-class day while selecting non-overlapping 21:00 slot on same day',
+      out.status === 'TREATED' &&
+        out.confirmedLessons.length === 1 &&
+        out.confirmedLessons[0].lessonId === 'cand-21'
     );
   }
 

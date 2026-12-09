@@ -204,5 +204,107 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     }
   });
 
+  check('Filter bar renders top-aligned un-truncated labels above selects and bulk toolbar omits Traiter avec l’IA', () => {
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [req({ id: 'REQ-FILT-1' })],
+      })
+    ).replace(/<!-- -->/g, '');
+    if (!html.includes('for="req-filter-status"') || !html.includes('for="req-filter-treatment"')) {
+      throw new Error('filter labels missing explicit htmlFor associations above selects');
+    }
+    if (!html.includes('flex-col items-start gap-1.5')) {
+      throw new Error('filter labels top-aligned layout missing');
+    }
+    if (html.includes('Traiter avec l’IA') || html.includes('Treat with AI')) {
+      throw new Error('Traiter avec l’IA button should not appear in the bulk toolbar');
+    }
+  });
+
+  check('Details modal renders Traiter avec l’IA inside a collapsed-by-default brand-yellow container without purple', () => {
+    const failedReq = req({
+      id: 'REQ-DIAG-1',
+      studentName: 'Diag Student',
+      aiTreatmentState: {
+        status: 'FAILED',
+        totalMissedCount: 1,
+        assignedCount: 0,
+        unresolvedCount: 1,
+        retryable: true,
+        completedAt: '2026-12-01T10:00:00Z',
+        summary: 'Aucune séance éligible.',
+        diagnostics: {
+          sessionId: 'sess-dec',
+          sessionShortCode: 'DEC26',
+          todayISO: '2026-12-01',
+          resolvedGroups: ['B1A-DEC26'],
+          groupResolutionState: 'exact',
+          timetableInSession: 12,
+          slotsInSession: 2,
+          units: [
+            {
+              missedIndex: 0,
+              missedDate: '2026-11-29',
+              missedLessonTitle: 'Lektion 4',
+              lessonIdentity: 'Lektion 4',
+              kind: 'RESOLVED',
+              timetableInSession: 12,
+              slotsInSession: 2,
+              levelMatched: 5,
+              dateMatched: 4,
+              identityMatched: 2,
+              excludedMissedDay: 0,
+              excludedOwnGroupConflict: 2,
+              excludedTeacherConflict: 0,
+              excludedCapacity: 0,
+              excludedStudentConflict: 0,
+              excludedConstraints: 0,
+              eligibleCount: 0,
+              topBlockReasons: ['Conflit emploi du temps étudiant (B1A-DEC26)'],
+            },
+          ],
+        },
+      },
+      unresolvedLessons: [
+        {
+          missedIndex: 0,
+          missedDate: '2026-11-29',
+          missedDateRaw: '29/11/2026',
+          missedLessonTitle: 'Lektion 4',
+          reasonCode: 'STUDENT_CONFLICT',
+          reason: 'Toutes les séances sont en conflit.',
+        },
+      ],
+    });
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [failedReq],
+        initialSelectedRequest: failedReq,
+      })
+    ).replace(/<!-- -->/g, '');
+    const collapsibleIdx = html.indexOf('data-ai-collapsible="true"');
+    if (collapsibleIdx < 0) {
+      throw new Error('Details modal missing data-ai-collapsible container');
+    }
+    const collapsibleHtml = html.slice(Math.max(0, collapsibleIdx - 120), collapsibleIdx + 1200);
+    if (
+      !collapsibleHtml.includes('aria-expanded="false"') ||
+      !collapsibleHtml.includes('Traiter avec l’IA') ||
+      !collapsibleHtml.includes('border-amber-500/30') ||
+      !collapsibleHtml.includes('bg-amber-500/10') ||
+      !collapsibleHtml.includes('text-amber-300')
+    ) {
+      throw new Error('Collapsible AI container must default collapsed with brand-yellow styling');
+    }
+    if (collapsibleHtml.includes('purple') || collapsibleHtml.includes('violet')) {
+      throw new Error('Collapsible AI container must not use purple styling');
+    }
+    if (html.includes('Conflit emploi du temps étudiant (B1A-DEC26)')) {
+      throw new Error('Collapsible AI body should stay collapsed by default on initial open');
+    }
+  });
+
   return { passed, failed, logs };
 }

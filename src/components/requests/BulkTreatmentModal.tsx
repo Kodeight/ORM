@@ -78,10 +78,10 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       if (!mountedRef.current) return;
       const byId = new Map(items.map((it) => [it.requestId, it]));
       setRows((prev) => {
-        // Track virtual remaining capacity and per-student assignments across the batch
-        // so two requests in the same bulk batch never double-book a student or exceed limits.
-        const slotRemaining = new Map<string, number>();
-        const lessonRemaining = new Map<string, number>();
+        // Track per-student commitments across the batch so two requests for
+        // the SAME student never double-book at overlapping times. Multiple
+        // different students can make up in the same target group/slot without
+        // conflicting with each other.
         const assignedByStudent: Array<{
           request: MakeUpRequest;
           kind: 'slot' | 'lesson';
@@ -96,12 +96,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           if (row.selected.kind === 'slot') {
             const c = row.data.candidates.find((x) => x.slotId === row.selected!.id);
             if (c) {
-              if (typeof c.remainingCapacity === 'number' && !slotRemaining.has(c.slotId)) {
-                slotRemaining.set(c.slotId, c.remainingCapacity);
-              }
-              if (slotRemaining.has(c.slotId)) {
-                slotRemaining.set(c.slotId, slotRemaining.get(c.slotId)! - 1);
-              }
               assignedByStudent.push({
                 request: row.request,
                 kind: 'slot',
@@ -114,12 +108,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           } else {
             const c = (row.data.planningCandidates || []).find((x) => x.lessonId === row.selected!.id);
             if (c) {
-              if (c.capacityVerified && typeof c.remainingCapacity === 'number' && !lessonRemaining.has(c.lessonId)) {
-                lessonRemaining.set(c.lessonId, c.remainingCapacity);
-              }
-              if (lessonRemaining.has(c.lessonId)) {
-                lessonRemaining.set(c.lessonId, lessonRemaining.get(c.lessonId)! - 1);
-              }
               assignedByStudent.push({
                 request: row.request,
                 kind: 'lesson',
@@ -168,21 +156,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           const eligibleSlots = data.candidates.filter((c) => c.eligible && !isSameDayCand(c));
           const eligibleLessons = (data.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
 
-          for (const c of eligibleSlots) {
-            if (typeof c.remainingCapacity === 'number' && !slotRemaining.has(c.slotId)) {
-              slotRemaining.set(c.slotId, c.remainingCapacity);
-            }
-          }
-          for (const c of eligibleLessons) {
-            if (c.capacityVerified && typeof c.remainingCapacity === 'number' && !lessonRemaining.has(c.lessonId)) {
-              lessonRemaining.set(c.lessonId, c.remainingCapacity);
-            }
-          }
-
           let selected: RowState['selected'] = null;
           let batchNote: string | undefined;
           let sawStudentConflict = false;
-          let sawCapacityExhausted = false;
 
           const pool: Array<{ kind: 'slot' | 'lesson'; id: string; date: string; startTime: string; endTime: string }> = [
             ...eligibleSlots.map((c) => ({
@@ -202,11 +178,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           ];
 
           for (const cand of pool) {
-            const rem = cand.kind === 'slot' ? slotRemaining.get(cand.id) : lessonRemaining.get(cand.id);
-            if (typeof rem === 'number' && rem <= 0) {
-              sawCapacityExhausted = true;
-              continue;
-            }
             const hasStudentConflict = assignedByStudent.some((a) => {
               if (!isSameStudent(a.request, data.request)) return false;
               if (a.kind === cand.kind && a.id === cand.id) return true;
@@ -217,11 +188,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               continue;
             }
             selected = { kind: cand.kind, id: cand.id };
-            if (cand.kind === 'slot' && slotRemaining.has(cand.id)) {
-              slotRemaining.set(cand.id, slotRemaining.get(cand.id)! - 1);
-            } else if (cand.kind === 'lesson' && lessonRemaining.has(cand.id)) {
-              lessonRemaining.set(cand.id, lessonRemaining.get(cand.id)! - 1);
-            }
             assignedByStudent.push({
               request: data.request,
               kind: cand.kind,
@@ -233,9 +199,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             break;
           }
 
-          if (!selected && pool.length > 0) {
-            if (sawStudentConflict) batchNote = t.bulk.reasonBatchStudentConflict;
-            else if (sawCapacityExhausted) batchNote = t.bulk.reasonBatchCapacity;
+          if (!selected && pool.length > 0 && sawStudentConflict) {
+            batchNote = t.bulk.reasonBatchStudentConflict;
           }
 
           return {
