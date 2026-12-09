@@ -1817,6 +1817,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
             if (onBulkUpdate) onBulkUpdate(updated);
             else updated.forEach(onUpdateRequest);
             setSelectedIds(new Set());
+            setBulkOpen(false);
           }}
         />
       )}

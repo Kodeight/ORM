@@ -422,8 +422,11 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
       !bulkModalSrc.includes('reject: !selected')
   );
   check(
-    'Bulk treatment reports untouched rows instead of rejecting them',
-    bulkModalSrc.includes('skipped: true') && bulkModalSrc.includes('t.bulk.skipped')
+    'Bulk treatment closes immediately after commit without opening a secondary recap view',
+    bulkModalSrc.includes('onComplete(res.requests)') &&
+      bulkModalSrc.includes('onClose()') &&
+      !bulkModalSrc.includes('t.bulk.contactList') &&
+      !bulkModalSrc.includes('setFinished(')
   );
   const treatModalSrc = fs.readFileSync(path.join(compDir, 'requests/TreatmentWorkflowModal.tsx'), 'utf-8');
   check(

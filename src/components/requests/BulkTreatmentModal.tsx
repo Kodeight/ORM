@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Loader2, CheckCircle, Copy, Download, RotateCcw } from 'lucide-react';
+import { X, Loader2, CheckCircle, RotateCcw } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
@@ -20,8 +20,6 @@ interface RowState {
   selected: { kind: 'slot' | 'lesson'; id: string } | null;
   reject: boolean;
   manualStatus?: 'planned_today' | 'planned_other';
-  /** No eligible session chosen: leave the request untouched (non traitée). */
-  skipped?: boolean;
   batchNote?: string;
   error?: string;
   result?: { ok: boolean; message?: string };
@@ -43,8 +41,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   );
   const [confirming, setConfirming] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  const [finished, setFinished] = useState(false);
-  const [copied, setCopied] = useState(false);
   const confirmingRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -262,7 +258,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   };
 
   const handleConfirm = async () => {
-    if (confirmingRef.current || confirming || finished) return;
+    if (confirmingRef.current || confirming) return;
     confirmingRef.current = true;
     setConfirming(true);
     setBulkError(null);
@@ -303,27 +299,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
         return;
       }
       const res = await TreatmentClient.bulk(items);
-      const byId = new Map(res.results.map((r) => [r.requestId, r]));
-      const updatedById = new Map((res.requests || []).map((u) => [u.id, u]));
-      setRows((prev) =>
-        prev.map((row) => {
-          const updatedReq = updatedById.get(row.request.id) || row.request;
-          const r = byId.get(row.request.id);
-          if (!r) {
-            // Explicitly left untreated: keep the record as-is.
-            return row.phase === 'ready' && !row.result
-              ? { ...row, request: updatedReq, skipped: true }
-              : { ...row, request: updatedReq };
-          }
-          return {
-            ...row,
-            request: updatedReq,
-            result: { ok: r.ok, message: r.ok ? undefined : r.message || r.error },
-          };
-        })
-      );
       onComplete(res.requests);
-      setFinished(true);
+      onClose();
     } catch (err: any) {
       setBulkError(friendlyError(err?.code, err?.serverMessage, t.bulk.confirmFailed));
     } finally {
@@ -332,9 +309,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     }
   };
 
-  const okRows = rows.filter((r) => r.result?.ok);
-  const failRows = rows.filter((r) => r.result && !r.result.ok);
-  const skippedRows = rows.filter((r) => r.skipped);
   const failedAnalysisRows = rows.filter((r) => r.phase === 'failed');
   const confirmableCount = rows.filter(
     (row) =>
@@ -342,50 +316,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       (row.phase === 'ready' && Boolean(row.manualStatus))
   ).length;
   const analyzing = rows.some((r) => r.phase === 'pending');
-
-  const contactText = okRows
-    .map((r) => {
-      const updated = r.request;
-      return [updated.studentName, updated.studentPhone || updated.studentEmail || '', updated.scheduledDate || '', updated.level].filter(Boolean).join(' · ');
-    })
-    .join('\n');
-
-  const copyContacts = async () => {
-    try {
-      await navigator.clipboard.writeText(contactText);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* clipboard unavailable */
-    }
-  };
-
-  const downloadCsv = () => {
-    const header = 'student;contact;date;level;status\n';
-    const body = okRows
-      .map((r) => {
-        const u = r.request;
-        const statusVal =
-          u.sourceStatus === 'rejected' || u.status === 'CANCELLED'
-            ? 'rejected'
-            : u.sourceStatus === 'planned_today'
-              ? 'planned_today'
-              : u.sourceStatus === 'planned_other_day'
-                ? 'planned_other_day'
-                : 'scheduled';
-        return [u.studentName, u.studentPhone || u.studentEmail || '', u.scheduledDate || '', u.level, statusVal]
-          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-          .join(';');
-      })
-      .join('\n');
-    const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'bulk-treatment-contacts.csv';
-    a.click();
-    URL.revokeObjectURL(url);
-  };
 
   // Essential per-student details shared by the desktop table and the mobile
   // cards — identical data, no clipped columns, no horizontal scrolling.
@@ -544,7 +474,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             </div>
           )}
 
-          {!analyzing && !finished && (
+          {!analyzing && (
             <>
               {/* Desktop: wide review table */}
               <div className="overflow-x-auto rounded-xl border border-white/10 hidden md:block">
@@ -624,88 +554,40 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             </>
           )}
 
-          {finished && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
-                <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
-                  {t.bulk.succeeded}: {okRows.length}
-                </div>
-                <div className="p-3 rounded-xl border border-neutral-500/30 bg-neutral-500/10 text-neutral-200">
-                  {t.bulk.skipped}: {skippedRows.length}
-                </div>
-                <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200">
-                  {t.bulk.failed}: {failRows.length}
-                </div>
-              </div>
-              {failRows.length > 0 && (
-                <div className="text-xs text-amber-200 space-y-1">
-                  {failRows.map((r) => (
-                    <p key={r.request.id}>⚠ {r.request.studentName} — {r.result?.message}</p>
-                  ))}
-                </div>
-              )}
-              {okRows.length > 0 && (
-                <div className="space-y-2">
-                  <h3 className="text-xs font-bold text-neutral-100">{t.bulk.contactList}</h3>
-                  <textarea readOnly value={contactText} rows={Math.min(8, okRows.length + 1)} className="w-full text-xs p-2 rounded-lg border border-white/10 bg-black/60 text-neutral-100 font-mono" />
-                  <div className="flex gap-2">
-                    <button type="button" onClick={copyContacts} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation">
-                      <Copy className="w-3.5 h-3.5" /> {copied ? t.common.copied : t.common.copy}
-                    </button>
-                    <button type="button" onClick={downloadCsv} className="flex-1 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation">
-                      <Download className="w-3.5 h-3.5" /> CSV
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </div>
 
         {!analyzing && (
           <div className="odak-modal-footer space-y-2">
-            {finished ? (
+            {bulkError && (
+              <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5" role="alert">
+                {bulkError}
+              </p>
+            )}
+            {!bulkError && confirmableCount === 0 && (
+              <p className="text-[11px] text-amber-300 text-center">
+                {t.bulk.nothingEligible}
+              </p>
+            )}
+            {failedAnalysisRows.length > 0 && (
               <button
                 type="button"
-                onClick={onClose}
-                className="w-full min-h-[44px] py-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer touch-manipulation"
+                onClick={handleRetryFailed}
+                disabled={confirming}
+                className="w-full min-h-[40px] py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 text-amber-200 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 touch-manipulation"
               >
-                {t.common.close}
+                <RotateCcw className="w-3.5 h-3.5" />
+                {t.bulk.retryAnalysis} ({failedAnalysisRows.length})
               </button>
-            ) : (
-              <>
-                {bulkError && (
-                  <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5" role="alert">
-                    {bulkError}
-                  </p>
-                )}
-                {!bulkError && confirmableCount === 0 && (
-                  <p className="text-[11px] text-amber-300 text-center">
-                    {t.bulk.nothingEligible}
-                  </p>
-                )}
-                {failedAnalysisRows.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleRetryFailed}
-                    disabled={confirming}
-                    className="w-full min-h-[40px] py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 text-amber-200 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 touch-manipulation"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    {t.bulk.retryAnalysis} ({failedAnalysisRows.length})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleConfirm()}
-                  disabled={confirming || confirmableCount === 0}
-                  className="w-full min-h-[44px] py-2.5 rounded-lg bg-red-600 hover:bg-red-700 active:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 touch-manipulation select-none"
-                >
-                  {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-                  {confirming ? t.bulk.processing : t.bulk.confirm}
-                </button>
-              </>
             )}
+            <button
+              type="button"
+              onClick={() => void handleConfirm()}
+              disabled={confirming || confirmableCount === 0}
+              className="w-full min-h-[44px] py-2.5 rounded-lg bg-red-600 hover:bg-red-700 active:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 touch-manipulation select-none"
+            >
+              {confirming ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+              {confirming ? t.bulk.processing : t.bulk.confirm}
+            </button>
           </div>
         )}
       </div>
