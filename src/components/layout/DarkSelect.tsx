@@ -5,6 +5,10 @@ import { Check, ChevronDown } from 'lucide-react';
 export interface DarkSelectOption {
   value: string;
   label: string;
+  dateText?: string;
+  timeText?: string;
+  groupBadge?: string;
+  metaText?: string;
   disabled?: boolean;
 }
 
@@ -249,7 +253,30 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
                     option.disabled ? 'cursor-not-allowed opacity-40' : ''
                   }`}
                 >
-                  <span className="truncate">{option.label}</span>
+                  <span className="min-w-0 flex items-center gap-1.5 truncate">
+                    {option.dateText ? (
+                      <>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono text-[11px] shrink-0">
+                          {option.dateText}
+                        </span>
+                        {option.timeText && (
+                          <span className="font-semibold text-neutral-100 tabular-nums shrink-0">
+                            {option.timeText}
+                          </span>
+                        )}
+                        {option.groupBadge && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] shrink-0">
+                            {option.groupBadge}
+                          </span>
+                        )}
+                        {option.metaText && (
+                          <span className="text-neutral-300 truncate">{option.metaText}</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="truncate">{option.label}</span>
+                    )}
+                  </span>
                   {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />}
                 </div>
               );
@@ -277,8 +304,29 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
         className="odak-select flex min-h-[44px] w-full items-center justify-between gap-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60 disabled:cursor-not-allowed disabled:opacity-50"
         style={{ backgroundImage: 'none', paddingRight: '0.75rem' }}
       >
-        <span className={`truncate ${selectedOption ? '' : 'text-neutral-500'}`}>
-          {selectedLabel || '\u00a0'}
+        <span className={`min-w-0 flex items-center gap-1.5 truncate ${selectedOption ? '' : 'text-neutral-500'}`}>
+          {selectedOption?.dateText ? (
+            <>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono text-[11px] shrink-0">
+                {selectedOption.dateText}
+              </span>
+              {selectedOption.timeText && (
+                <span className="font-semibold text-neutral-100 tabular-nums shrink-0">
+                  {selectedOption.timeText}
+                </span>
+              )}
+              {selectedOption.groupBadge && (
+                <span className="px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] shrink-0">
+                  {selectedOption.groupBadge}
+                </span>
+              )}
+              {selectedOption.metaText && (
+                <span className="text-neutral-300 truncate">{selectedOption.metaText}</span>
+              )}
+            </>
+          ) : (
+            <span className="truncate">{selectedLabel || '\u00a0'}</span>
+          )}
         </span>
         <ChevronDown
           className={`h-4 w-4 shrink-0 text-neutral-400 transition-transform ${open ? 'rotate-180' : ''}`}

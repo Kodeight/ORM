@@ -222,87 +222,95 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     }
   });
 
-  check('Details modal renders Traiter avec l’IA inside a collapsed-by-default brand-yellow container without purple', () => {
-    const failedReq = req({
-      id: 'REQ-DIAG-1',
-      studentName: 'Diag Student',
+  check('Details modal renders direct dark-amber Traiter avec l’IA header trigger (no hidden bright yellow inner button) alongside manual StatusControls', () => {
+    const untreatedReq = req({
+      id: 'REQ-UNTREATED-1',
+      studentName: 'Untreated Student',
+    });
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [untreatedReq],
+        initialSelectedRequest: untreatedReq,
+      })
+    ).replace(/<!-- -->/g, '');
+    const containerIdx = html.indexOf('data-ai-collapsible="true"');
+    if (containerIdx < 0) {
+      throw new Error('Details modal missing data-ai-collapsible container');
+    }
+    const containerHtml = html.slice(Math.max(0, containerIdx - 100), containerIdx + 1400);
+    if (
+      !containerHtml.includes('Traiter avec l’IA') ||
+      !containerHtml.includes('border-amber-500/30') ||
+      !containerHtml.includes('bg-amber-500/15') ||
+      !containerHtml.includes('text-white')
+    ) {
+      throw new Error('Direct AI header trigger must use dark amber container header styling with crisp white text');
+    }
+    if (containerHtml.includes('bg-amber-400') || containerHtml.includes('purple') || containerHtml.includes('violet')) {
+      throw new Error('AI container must not contain inner bright-yellow button or purple styling');
+    }
+    if (
+      !html.includes('Statut de traitement') ||
+      !html.includes('Programmée le même jour') ||
+      !html.includes('Programmée un autre jour') ||
+      !html.includes('Refusée') ||
+      !html.includes('Traiter la demande')
+    ) {
+      throw new Error('Manual planning controls (Same Day, Another Day, Rejected, Treat action) must remain visible in Details modal');
+    }
+  });
+
+  check('Details modal highlights session date and renders group name badge inside Séances de rattrapage attribuées', () => {
+    const treatedReq = req({
+      id: 'REQ-TREATED-BADGE',
+      studentName: 'Assigned Student',
+      level: 'A1.1',
+      status: 'APPROVED',
+      sourceStatus: 'planned_other_day',
       aiTreatmentState: {
-        status: 'FAILED',
+        status: 'TREATED',
         totalMissedCount: 1,
-        assignedCount: 0,
-        unresolvedCount: 1,
-        retryable: true,
-        completedAt: '2026-12-01T10:00:00Z',
-        summary: 'Aucune séance éligible.',
-        diagnostics: {
-          sessionId: 'sess-dec',
-          sessionShortCode: 'DEC26',
-          todayISO: '2026-12-01',
-          resolvedGroups: ['B1A-DEC26'],
-          groupResolutionState: 'exact',
-          timetableInSession: 12,
-          slotsInSession: 2,
-          units: [
-            {
-              missedIndex: 0,
-              missedDate: '2026-11-29',
-              missedLessonTitle: 'Lektion 4',
-              lessonIdentity: 'Lektion 4',
-              kind: 'RESOLVED',
-              timetableInSession: 12,
-              slotsInSession: 2,
-              levelMatched: 5,
-              dateMatched: 4,
-              identityMatched: 2,
-              excludedMissedDay: 0,
-              excludedOwnGroupConflict: 2,
-              excludedTeacherConflict: 0,
-              excludedCapacity: 0,
-              excludedStudentConflict: 0,
-              excludedConstraints: 0,
-              eligibleCount: 0,
-              topBlockReasons: ['Conflit emploi du temps étudiant (B1A-DEC26)'],
-            },
-          ],
-        },
+        assignedCount: 1,
+        unresolvedCount: 0,
+        retryable: false,
+        completedAt: '2026-12-09T09:00:00Z',
+        summary: 'Séance attribuée.',
       },
-      unresolvedLessons: [
+      confirmedLessons: [
         {
           missedIndex: 0,
-          missedDate: '2026-11-29',
-          missedDateRaw: '29/11/2026',
-          missedLessonTitle: 'Lektion 4',
-          reasonCode: 'STUDENT_CONFLICT',
-          reason: 'Toutes les séances sont en conflit.',
+          missedDate: '2026-12-06',
+          missedLessonTitle: 'Lektion 2',
+          lessonId: 'tt-a1d',
+          date: '2026-12-10',
+          dayName: 'Jeudi',
+          startTime: '19:00',
+          endTime: '21:00',
+          groupName: 'A1D',
+          teacherName: 'Nadia',
+          lessonTitle: 'Lektion 2',
+          sourceType: 'lesson',
+          persistedAt: '2026-12-09T09:00:00Z',
         },
       ],
     });
     const html = render(
       React.createElement(RequestsView, {
         ...baseProps,
-        requests: [failedReq],
-        initialSelectedRequest: failedReq,
+        requests: [treatedReq],
+        initialSelectedRequest: treatedReq,
       })
     ).replace(/<!-- -->/g, '');
-    const collapsibleIdx = html.indexOf('data-ai-collapsible="true"');
-    if (collapsibleIdx < 0) {
-      throw new Error('Details modal missing data-ai-collapsible container');
-    }
-    const collapsibleHtml = html.slice(Math.max(0, collapsibleIdx - 120), collapsibleIdx + 1200);
     if (
-      !collapsibleHtml.includes('aria-expanded="false"') ||
-      !collapsibleHtml.includes('Traiter avec l’IA') ||
-      !collapsibleHtml.includes('border-amber-500/30') ||
-      !collapsibleHtml.includes('bg-amber-500/10') ||
-      !collapsibleHtml.includes('text-amber-300')
+      !html.includes('✓ 1/1') ||
+      !html.includes('Séances de rattrapage attribuées') ||
+      !html.includes('bg-emerald-500/20') ||
+      !html.includes('Jeudi 2026-12-10') ||
+      !html.includes('bg-white/15 border border-white/20 text-white font-bold text-[10px]') ||
+      !html.includes('A1D')
     ) {
-      throw new Error('Collapsible AI container must default collapsed with brand-yellow styling');
-    }
-    if (collapsibleHtml.includes('purple') || collapsibleHtml.includes('violet')) {
-      throw new Error('Collapsible AI container must not use purple styling');
-    }
-    if (html.includes('Conflit emploi du temps étudiant (B1A-DEC26)')) {
-      throw new Error('Collapsible AI body should stay collapsed by default on initial open');
+      throw new Error('Assigned session row must render ✓ 1/1, highlighted session date, and compact group badge');
     }
   });
 

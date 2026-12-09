@@ -369,18 +369,28 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     row.data.candidates
       .filter((c) => c.eligible && !isSameDayCand(c))
       .forEach((c) => {
+        const star = c.matchesPreference || c.satisfiesAfter ? ' ★' : '';
         options.push({
           value: `slot:${c.slotId}`,
-          label: `${c.date} ${c.startTime} · ${c.teacherName}${c.matchesPreference || c.satisfiesAfter ? ' ★' : ''}`,
+          label: `${c.date} ${c.startTime} · ${c.teacherName}${star}`,
+          dateText: c.date,
+          timeText: c.startTime,
+          groupBadge: c.groupLabel || undefined,
+          metaText: `${c.teacherName}${star}`,
         });
       });
     (row.data.planningCandidates || [])
       .filter((c) => c.eligible && !isSameDayCand(c))
       .forEach((c) => {
         const dispGroup = formatGroupWithLevel(c.groupName, c.level || row.request.level);
+        const star = c.matchesPreference || c.satisfiesAfter ? ' ★' : '';
         options.push({
           value: `lesson:${c.lessonId}`,
-          label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName}${c.matchesPreference || c.satisfiesAfter ? ' ★' : ''}`,
+          label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName}${star}`,
+          dateText: c.date,
+          timeText: c.startTime,
+          groupBadge: dispGroup || undefined,
+          metaText: `${c.teacherName}${star}`,
         });
       });
     options.push(

@@ -785,8 +785,8 @@ export function runTaskAcceptanceTests(): TaskAcceptanceSummary {
       !rvText.includes('border-violet-500/30') &&
       !treatModalSrc.includes('bg-purple-600') &&
       !treatModalSrc.includes('border-violet-500/30') &&
-      rvText.includes('bg-amber-400') &&
-      treatModalSrc.includes('bg-amber-400')
+      rvText.includes('bg-amber-500/15') &&
+      treatModalSrc.includes('bg-amber-500/15')
   );
 
   return { passed, failed, logs };

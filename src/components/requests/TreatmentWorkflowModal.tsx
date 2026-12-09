@@ -329,15 +329,43 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
               </p>
             )}
             {data.request.confirmedLessons && data.request.confirmedLessons.length > 0 && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1.5">
-                <p className="font-bold text-emerald-200">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-2">
+                <p className="font-bold text-emerald-200 flex items-center gap-1.5">
+                  <CheckCircle className="w-3.5 h-3.5 shrink-0" />
                   {t.treatment.assignedSessionsLabel} ({data.request.confirmedLessons.length})
                 </p>
-                {data.request.confirmedLessons.map((cl, idx) => (
-                  <p key={idx} className="text-emerald-100/90">
-                    <span className="font-mono">{cl.missedDate}</span> → {cl.dayName} {cl.date} {cl.startTime}–{cl.endTime} · {cl.groupName} ({cl.teacherName})
-                  </p>
-                ))}
+                <div className="space-y-1.5">
+                  {data.request.confirmedLessons.map((cl, idx) => {
+                    const groupBadge = formatGroupWithLevel(cl.groupName, request.level);
+                    return (
+                      <div key={idx} className="rounded-lg bg-black/40 border border-emerald-500/25 p-2 text-[11px] space-y-1">
+                        <p className="text-neutral-400">
+                          <span className="font-mono text-neutral-300">{cl.missedDate}</span>
+                          {cl.missedLessonTitle ? ` · ${cl.missedLessonTitle}` : ''}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-emerald-200 font-bold font-mono">
+                            {cl.dayName} {cl.date}
+                          </span>
+                          <span className="font-semibold text-white tabular-nums">
+                            {cl.startTime}–{cl.endTime}
+                          </span>
+                          {groupBadge && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] tracking-wide">
+                              {groupBadge}
+                            </span>
+                          )}
+                          {cl.teacherName && (
+                            <span className="text-neutral-300">· {cl.teacherName}</span>
+                          )}
+                          {cl.lessonTitle && (
+                            <span className="text-neutral-400">· {cl.lessonTitle}</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
             {data.request.unresolvedLessons && data.request.unresolvedLessons.length > 0 && (
@@ -357,9 +385,13 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 <button
                   onClick={handleTreatWithAI}
                   disabled={treatingAi || confirming}
-                  className="flex-1 min-w-[140px] py-2 rounded-lg bg-amber-400 hover:bg-amber-300 border border-amber-300/60 disabled:opacity-50 text-neutral-950 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                  className="flex-1 min-w-[140px] py-2 px-3 rounded-lg border border-amber-500/30 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  {treatingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {treatingAi ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
+                  ) : (
+                    <ClipboardList className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  )}
                   {treatingAi
                     ? t.treatment.treatingWithAi
                     : data.request.aiTreatmentState?.status === 'PARTIALLY_TREATED' || data.request.aiTreatmentState?.status === 'FAILED'
@@ -474,20 +506,30 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                             onChange={() => setSelected({ kind: 'slot', id: c.slotId })}
                             className="mt-1 cursor-pointer"
                           />
-                          <div className="text-xs space-y-0.5">
-                            <p className="font-bold text-white">
-                              {c.dayOfWeek} {c.date} · {c.startTime}–{c.endTime}
+                          <div className="text-xs space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono">
+                                {c.dayOfWeek} {c.date}
+                              </span>
+                              <span className="font-bold text-white tabular-nums">
+                                {c.startTime}–{c.endTime}
+                              </span>
+                              {c.groupLabel && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] tracking-wide">
+                                  {c.groupLabel}
+                                </span>
+                              )}
                               {sameDay && (
-                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">(Même jour)</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">(Même jour)</span>
                               )}
                               {!sameDay && c.matchesPreference && (
-                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
                               )}
                               {!sameDay && !c.matchesPreference && c.satisfiesAfter && (
-                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
                               )}
-                            </p>
-                            <p className="text-neutral-300">{c.teacherName} · {c.groupLabel}</p>
+                            </div>
+                            <p className="text-neutral-300">{c.teacherName}</p>
                             <p className="text-neutral-400">{c.explanation}</p>
                           </div>
                         </label>
@@ -499,6 +541,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                         <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">{t.treatment.planningSessions}</h4>
                         {sortedEligiblePlanning.map((c) => {
                           const sameDay = isSameDayCand(c);
+                          const groupBadge = formatGroupWithLevel(c.groupName, c.level || request.level);
                           return (
                             <label
                               key={`lesson-${c.lessonId}`}
@@ -513,29 +556,39 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                                 onChange={() => setSelected({ kind: 'lesson', id: c.lessonId })}
                                 className="mt-1 cursor-pointer"
                               />
-                              <div className="text-xs space-y-0.5">
-                                <p className="font-bold text-white">
-                                  {c.dayName} {c.date} · {c.startTime}–{c.endTime}
+                              <div className="text-xs space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono">
+                                    {c.dayName} {c.date}
+                                  </span>
+                                  <span className="font-bold text-white tabular-nums">
+                                    {c.startTime}–{c.endTime}
+                                  </span>
+                                  {groupBadge && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] tracking-wide">
+                                      {groupBadge}
+                                    </span>
+                                  )}
                                   {sameDay && (
-                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">(Même jour)</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">(Même jour)</span>
                                   )}
                                   {!sameDay && c.matchesPreference && (
-                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.matchesPreference}</span>
                                   )}
                                   {!sameDay && !c.matchesPreference && c.satisfiesAfter && (
-                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white">{t.treatment.satisfiesAfter}</span>
                                   )}
                                   {!c.capacityVerified && (
-                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.capacityUnverified}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.capacityUnverified}</span>
                                   )}
                                   {c.conflictUnverified && (
-                                    <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.conflictUnverified}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">{t.treatment.conflictUnverified}</span>
                                   )}
-                                </p>
+                                </div>
                                 <p className="text-neutral-300">
-                                  {t.treatment.planningGroupLabel} {formatGroupWithLevel(c.groupName, c.level || request.level)} · {c.teacherName}
+                                  {c.teacherName}
+                                  {c.lessonTitle ? <span className="text-neutral-400"> · {c.lessonTitle}</span> : null}
                                 </p>
-                                {c.lessonTitle && <p className="text-neutral-300">{c.lessonTitle}</p>}
                                 <p className="text-neutral-400">{c.explanation}</p>
                               </div>
                             </label>

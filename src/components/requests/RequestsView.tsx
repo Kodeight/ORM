@@ -8,7 +8,6 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
-  RefreshCw,
   ChevronDown,
 } from 'lucide-react';
 import {
@@ -87,6 +86,159 @@ function formatMissedDates(req: MakeUpRequest): string {
   }
   return req.missedDateRaw || req.missedDate || '';
 }
+
+interface StatusControlsProps {
+  request: MakeUpRequest;
+  slots: MakeUpSlot[];
+  onApply: (updated: MakeUpRequest, nextSlots?: MakeUpSlot[]) => void;
+}
+
+const StatusControls: React.FC<StatusControlsProps> = ({ request, slots, onApply }) => {
+  const { t } = useLanguage();
+  const cat = categorizeRequest(request, slots, getTodayInAlgiers());
+  const currentDirect: DirectStatus = (() => {
+    if (cat === 'PLANNED_TODAY') return 'PLANNED_TODAY';
+    if (cat === 'PLANNED_OTHER') return 'PLANNED_OTHER';
+    if (cat === 'REJECTED') return 'REJECTED';
+    return 'UNTREATED';
+  })();
+
+  const defaultOtherDate = () =>
+    request.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(request.scheduledDate)
+      ? request.scheduledDate
+      : new Date(new Date(`${getTodayInAlgiers()}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+
+  const [pickingOther, setPickingOther] = useState(currentDirect === 'PLANNED_OTHER');
+  const [otherDate, setOtherDate] = useState(defaultOtherDate);
+  const [saving, setSaving] = useState(false);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPickingOther(currentDirect === 'PLANNED_OTHER');
+    setOtherDate(defaultOtherDate());
+    setSavedMsg(null);
+    setErrorMsg(null);
+  }, [request.id, request.scheduledDate, currentDirect]);
+
+  const labels: Record<DirectStatus, string> = {
+    UNTREATED: t.treatment.statusUntreated,
+    PLANNED_TODAY: t.treatment.statusToday,
+    PLANNED_OTHER: t.treatment.statusOther,
+    REJECTED: t.treatment.statusRejected,
+  };
+
+  const applyDirectStatus = async (status: DirectStatus, date?: string) => {
+    if (saving) return;
+    setSaving(true);
+    setSavedMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await TreatmentClient.setStatus(request.id, status, date);
+      onApply(res.request, res.slots);
+      setSavedMsg(t.treatment.statusSaved);
+    } catch (err: any) {
+      if (err?.message === 'UNAUTHORIZED') setErrorMsg(t.requests.matchExpired);
+      else setErrorMsg(err?.serverMessage || t.treatment.statusFailed);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const buttonStyle = (st: DirectStatus, active: boolean) => {
+    if (!active) {
+      return 'border-white/10 bg-white/5 hover:bg-white/10 text-neutral-300';
+    }
+    switch (st) {
+      case 'PLANNED_TODAY':
+        return 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200';
+      case 'PLANNED_OTHER':
+        return 'border-amber-500/40 bg-amber-500/20 text-amber-200';
+      case 'REJECTED':
+        return 'border-red-500/40 bg-red-500/20 text-red-200';
+      case 'UNTREATED':
+      default:
+        return 'border-white/30 bg-white/15 text-white';
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+          {t.treatment.statusTitle}
+        </span>
+        {saving && (
+          <span className="text-[11px] text-neutral-300 flex items-center gap-1">
+            <Loader2 className="w-3 h-3 animate-spin" />
+            {t.treatment.statusSaving}
+          </span>
+        )}
+        {!saving && savedMsg && (
+          <span className="text-[11px] font-semibold text-emerald-300">{savedMsg}</span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        {DIRECT_STATUS_ORDER.map((st) => {
+          const active = st === 'PLANNED_OTHER' ? (currentDirect === 'PLANNED_OTHER' || pickingOther) : (currentDirect === st && !pickingOther);
+          return (
+            <button
+              key={st}
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                if (st === 'PLANNED_OTHER') {
+                  setPickingOther(true);
+                  setSavedMsg(null);
+                  setErrorMsg(null);
+                } else {
+                  setPickingOther(false);
+                  void applyDirectStatus(st);
+                }
+              }}
+              className={`px-2.5 py-2 rounded-lg border text-xs font-bold transition cursor-pointer disabled:opacity-50 text-left ${buttonStyle(st, active)}`}
+            >
+              {labels[st]}
+            </button>
+          );
+        })}
+      </div>
+
+      {pickingOther && (
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/10">
+          <label htmlFor="req-status-other-date" className="text-[11px] text-neutral-400 whitespace-nowrap">
+            {t.treatment.statusOtherDate}
+          </label>
+          <input
+            id="req-status-other-date"
+            type="date"
+            value={otherDate}
+            onChange={(e) => setOtherDate(e.target.value)}
+            disabled={saving}
+            className="flex-1 min-w-[130px] text-xs px-2.5 py-1.5 rounded-lg border border-white/10 bg-black/60 text-neutral-100 focus:outline-none focus:ring-1 focus:ring-amber-500 min-h-[36px] disabled:opacity-40"
+          />
+          <button
+            type="button"
+            disabled={saving || !/^\d{4}-\d{2}-\d{2}$/.test(otherDate)}
+            onClick={() => void applyDirectStatus('PLANNED_OTHER', otherDate)}
+            className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-bold transition cursor-pointer disabled:opacity-40 min-h-[36px]"
+          >
+            {t.common.save}
+          </button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
+          {errorMsg}
+        </p>
+      )}
+    </div>
+  );
+};
+
+
 
 interface RequestsViewProps {
   requests: MakeUpRequest[];
@@ -289,7 +441,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiDiagnostics, setAiDiagnostics] = useState<AITreatmentDiagnostics | null>(null);
   const [treatingAi, setTreatingAi] = useState(false);
-  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(() =>
+    Boolean(
+      initialSelectedRequest?.aiTreatmentState ||
+        (initialSelectedRequest?.confirmedLessons && initialSelectedRequest.confirmedLessons.length > 0) ||
+        (initialSelectedRequest?.unresolvedLessons && initialSelectedRequest.unresolvedLessons.length > 0)
+    )
+  );
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchMsg, setMatchMsg] = useState<string | null>(null);
 
@@ -325,7 +483,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
   useEffect(() => {
     setAiError(null);
     setAiDiagnostics(null);
-    setAiDrawerOpen(false);
+    const hasExistingAi = Boolean(
+      selectedRequest?.aiTreatmentState ||
+        (selectedRequest?.confirmedLessons && selectedRequest.confirmedLessons.length > 0) ||
+        (selectedRequest?.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0)
+    );
+    setAiDrawerOpen(hasExistingAi);
     setMatchMsg(null);
   }, [selectedRequest?.id]);
 
@@ -697,6 +860,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   const handleTreatWithAI = async (req: MakeUpRequest) => {
     if (treatingAi) return;
+    setAiDrawerOpen(true);
     setTreatingAi(true);
     setAiError(null);
     try {
@@ -1615,170 +1779,252 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                 </span>
               </div>
               {selectedRequest.scheduledDate && (
-                <div className="flex justify-between gap-3">
+                <div className="flex justify-between gap-3 items-center">
                   <span className="text-neutral-400">Séance planifiée</span>
-                  <span className="font-semibold text-neutral-100 font-mono">{selectedRequest.scheduledDate}</span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 font-bold font-mono text-xs">
+                    {selectedRequest.scheduledDate}
+                  </span>
                 </div>
               )}
             </div>
 
-            {/* Collapsible Automatic Multi-Lesson AI Treatment Card (collapsed by default) */}
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 overflow-hidden" data-ai-collapsible="true">
-              <button
-                type="button"
-                aria-expanded={aiDrawerOpen}
-                onClick={() => setAiDrawerOpen((open) => !open)}
-                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-amber-500/15 transition cursor-pointer"
-              >
-                <span className="text-xs font-bold flex items-center gap-1.5 text-amber-300">
-                  <ClipboardList className="w-4 h-4 shrink-0" /> {t.treatment.treatWithAi}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  {selectedRequest.aiTreatmentState?.status === 'TREATED' && (
-                    <span className="text-[10px] font-bold text-emerald-200 bg-emerald-500/20 px-2 py-0.5 rounded">
-                      ✓ {selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount}
-                    </span>
-                  )}
-                  {selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' && (
-                    <span className="text-[10px] font-bold text-amber-200 bg-amber-500/20 px-2 py-0.5 rounded">
-                      {t.treatment.partialTreated} ({selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount})
-                    </span>
-                  )}
-                  {selectedRequest.aiTreatmentState?.status === 'FAILED' && (
-                    <span className="text-[10px] font-bold text-rose-200 bg-rose-500/20 px-2 py-0.5 rounded">
-                      {t.treatment.aiFailedRetry}
-                    </span>
-                  )}
-                  <ChevronDown
-                    className={`w-4 h-4 text-amber-300 transition-transform duration-150 ${
-                      aiDrawerOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </div>
-              </button>
+            {/* Direct AI Treatment Card: clicking "Traiter avec l'IA" in the dark amber header triggers treatment and expands results immediately */}
+            {(() => {
+              const aiStatus = selectedRequest.aiTreatmentState?.status;
+              const isTreated = aiStatus === 'TREATED';
+              const hasAiBody = Boolean(
+                treatingAi ||
+                  selectedRequest.aiTreatmentState ||
+                  (selectedRequest.confirmedLessons && selectedRequest.confirmedLessons.length > 0) ||
+                  (selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0) ||
+                  aiError ||
+                  aiDiagnostics
+              );
+              const headerLabel = treatingAi
+                ? t.treatment.treatingWithAi
+                : (aiStatus === 'PARTIALLY_TREATED' || aiStatus === 'FAILED')
+                  ? t.treatment.retryWithAi
+                  : t.treatment.treatWithAi;
 
-              {aiDrawerOpen && (
-                <div className="px-3.5 pb-3.5 pt-2.5 border-t border-amber-500/20 space-y-3">
-                  {selectedRequest.aiTreatmentState?.summary && (
-                    <p className="text-xs text-neutral-200 leading-relaxed">
-                      {selectedRequest.aiTreatmentState.summary}
-                    </p>
-                  )}
-
-                  {selectedRequest.confirmedLessons && selectedRequest.confirmedLessons.length > 0 && (
-                    <div className="space-y-1.5">
-                      <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        {t.treatment.assignedSessionsLabel} ({selectedRequest.confirmedLessons.length})
-                      </p>
-                      <div className="space-y-1.5">
-                        {selectedRequest.confirmedLessons.map((cl, idx) => (
-                          <div key={idx} className="rounded-lg bg-black/40 border border-emerald-500/25 p-2 text-[11px] space-y-0.5">
-                            <p className="text-neutral-400">
-                              <span className="font-mono text-neutral-300">{cl.missedDate}</span>
-                              {cl.missedLessonTitle ? ` · ${cl.missedLessonTitle}` : ''}
-                            </p>
-                            <p className="font-semibold text-emerald-200">
-                              → {cl.dayName} {cl.date} {cl.startTime}–{cl.endTime} · {cl.groupName} ({cl.teacherName})
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0 && (
-                    <div className="space-y-1.5">
-                      <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5" />
-                        {t.treatment.unresolvedReasonsLabel} ({selectedRequest.unresolvedLessons.length})
-                      </p>
-                      <div className="space-y-1.5">
-                        {selectedRequest.unresolvedLessons.map((ul, idx) => (
-                          <div key={idx} className="rounded-lg bg-black/40 border border-amber-500/25 p-2 text-[11px] space-y-0.5">
-                            <p className="font-semibold text-neutral-100">
-                              {ul.missedDate || ul.missedDateRaw || `#${ul.missedIndex + 1}`}
-                              {ul.missedLessonTitle ? ` · ${ul.missedLessonTitle}` : ''}
-                            </p>
-                            <p className="text-amber-200/90 leading-snug">{ul.reason}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {(() => {
-                    const activeDiag = aiDiagnostics || selectedRequest.aiTreatmentState?.diagnostics;
-                    const showDiag =
-                      activeDiag &&
-                      (selectedRequest.aiTreatmentState?.status === 'FAILED' ||
-                        selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' ||
-                        Boolean(selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0));
-                    if (!showDiag || !activeDiag) return null;
-                    return (
-                      <details className="text-[11px] text-neutral-300 rounded-lg border border-amber-500/25 bg-white/5 px-2.5 py-1.5">
-                        <summary className="cursor-pointer font-semibold text-amber-200">{t.treatment.diagnosticTitle}</summary>
-                        <div className="mt-1.5 space-y-1 font-mono text-[10px]">
-                          <p>
-                            {t.treatment.diagnosticGroups} {activeDiag.resolvedGroups.join(', ') || '—'} ({activeDiag.groupResolutionState}) · Session: {activeDiag.sessionShortCode || activeDiag.sessionId || 'ALL'}
-                          </p>
-                          <p>
-                            {t.treatment.diagnosticLessons}: {activeDiag.timetableInSession} · {t.treatment.diagnosticSlots}: {activeDiag.slotsInSession}
-                          </p>
-                          {activeDiag.units.map((u, idx) => (
-                            <div key={idx} className="border-t border-white/10 pt-1 space-y-0.5">
-                              <p className="text-neutral-200">
-                                #{u.missedIndex + 1} {u.missedDate || u.missedDateRaw || '—'} · {u.lessonIdentity || u.missedLessonTitle || t.treatment.lessonUnresolved}
-                              </p>
-                              <p className="text-neutral-400">
-                                niv:{u.levelMatched} → fut:{u.dateMatched} → leçon:{u.identityMatched} → élig:{u.eligibleCount}
-                                {(u.excludedOwnGroupConflict > 0 || u.excludedTeacherConflict > 0 || u.excludedCapacity > 0 || u.excludedConstraints > 0) &&
-                                  ` (grp:-${u.excludedOwnGroupConflict}, prof:-${u.excludedTeacherConflict}, cap:-${u.excludedCapacity}, contr:-${u.excludedConstraints})`}
-                              </p>
-                              {u.topBlockReasons.length > 0 && (
-                                <p className="text-amber-200/80">{u.topBlockReasons.join(' ; ')}</p>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </details>
-                    );
-                  })()}
-
-                  {selectedRequest.aiTreatmentState?.status !== 'TREATED' && (
+              return (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 overflow-hidden" data-ai-collapsible="true">
+                  <div className={`flex items-stretch bg-amber-500/15 ${aiDrawerOpen && hasAiBody ? 'border-b border-amber-500/20' : ''}`}>
                     <button
-                      onClick={() => void handleTreatWithAI(selectedRequest)}
+                      type="button"
                       disabled={treatingAi}
-                      className="w-full py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 border border-amber-300/60 disabled:opacity-50 text-neutral-950 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                      aria-expanded={isTreated ? aiDrawerOpen : undefined}
+                      onClick={() => {
+                        if (isTreated) {
+                          setAiDrawerOpen((open) => !open);
+                        } else {
+                          setAiDrawerOpen(true);
+                          void handleTreatWithAI(selectedRequest);
+                        }
+                      }}
+                      className="flex-1 flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-amber-500/15 disabled:opacity-70 transition cursor-pointer"
                     >
-                      {treatingAi ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED' ? (
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      ) : null}
-                      {treatingAi
-                        ? t.treatment.treatingWithAi
-                        : selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' || selectedRequest.aiTreatmentState?.status === 'FAILED'
-                          ? t.treatment.retryWithAi
-                          : t.treatment.treatWithAi}
+                      <span className="text-xs font-bold flex items-center gap-1.5 text-white">
+                        {treatingAi ? (
+                          <Loader2 className="w-4 h-4 shrink-0 text-amber-300 animate-spin" />
+                        ) : (
+                          <ClipboardList className="w-4 h-4 shrink-0 text-amber-300" />
+                        )}
+                        {headerLabel}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isTreated && selectedRequest.aiTreatmentState && (
+                          <span className="text-[10px] font-bold text-emerald-200 bg-emerald-500/20 px-2 py-0.5 rounded">
+                            ✓ {selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount}
+                          </span>
+                        )}
+                        {aiStatus === 'PARTIALLY_TREATED' && selectedRequest.aiTreatmentState && (
+                          <span className="text-[10px] font-bold text-amber-200 bg-amber-500/20 px-2 py-0.5 rounded">
+                            {t.treatment.partialTreated} ({selectedRequest.aiTreatmentState.assignedCount}/{selectedRequest.aiTreatmentState.totalMissedCount})
+                          </span>
+                        )}
+                        {aiStatus === 'FAILED' && (
+                          <span className="text-[10px] font-bold text-rose-200 bg-rose-500/20 px-2 py-0.5 rounded">
+                            {t.treatment.aiFailedRetry}
+                          </span>
+                        )}
+                        {isTreated && (
+                          <ChevronDown
+                            className={`w-4 h-4 text-amber-300 transition-transform duration-150 ${
+                              aiDrawerOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        )}
+                      </div>
                     </button>
-                  )}
+                    {!isTreated && hasAiBody && (
+                      <button
+                        type="button"
+                        aria-expanded={aiDrawerOpen}
+                        aria-label={t.treatment.treatWithAi}
+                        onClick={() => setAiDrawerOpen((open) => !open)}
+                        className="px-3 flex items-center justify-center border-l border-amber-500/20 hover:bg-amber-500/15 text-amber-300 transition cursor-pointer"
+                      >
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform duration-150 ${
+                            aiDrawerOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
 
-                  {aiError && (
-                    <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
-                      {aiError}
-                    </p>
+                  {aiDrawerOpen && hasAiBody && (
+                    <div className="px-3.5 pb-3.5 pt-2.5 space-y-3">
+                      {treatingAi && (
+                        <div className="flex items-center gap-2 rounded-lg border border-amber-500/25 bg-black/30 px-2.5 py-2 text-xs font-semibold text-amber-200">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
+                          <span>{t.treatment.treatingWithAi}</span>
+                        </div>
+                      )}
+
+                      {selectedRequest.aiTreatmentState?.summary && (
+                        <p className="text-xs text-neutral-200 leading-relaxed">
+                          {selectedRequest.aiTreatmentState.summary}
+                        </p>
+                      )}
+
+                      {selectedRequest.confirmedLessons && selectedRequest.confirmedLessons.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {t.treatment.assignedSessionsLabel} ({selectedRequest.confirmedLessons.length})
+                          </p>
+                          <div className="space-y-1.5">
+                            {selectedRequest.confirmedLessons.map((cl, idx) => {
+                              const groupBadge = formatGroupWithLevel(cl.groupName, selectedRequest.level);
+                              return (
+                                <div key={idx} className="rounded-lg bg-black/40 border border-emerald-500/25 p-2.5 text-[11px] space-y-1">
+                                  <p className="text-neutral-400">
+                                    <span className="font-mono text-neutral-300">{cl.missedDate}</span>
+                                    {cl.missedLessonTitle ? ` · ${cl.missedLessonTitle}` : ''}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-emerald-200 font-bold font-mono">
+                                      {cl.dayName} {cl.date}
+                                    </span>
+                                    <span className="font-semibold text-white tabular-nums">
+                                      {cl.startTime}–{cl.endTime}
+                                    </span>
+                                    {groupBadge && (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] tracking-wide">
+                                        {groupBadge}
+                                      </span>
+                                    )}
+                                    {cl.teacherName && (
+                                      <span className="text-neutral-300">· {cl.teacherName}</span>
+                                    )}
+                                    {cl.lessonTitle && (
+                                      <span className="text-neutral-400">· {cl.lessonTitle}</span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            {t.treatment.unresolvedReasonsLabel} ({selectedRequest.unresolvedLessons.length})
+                          </p>
+                          <div className="space-y-1.5">
+                            {selectedRequest.unresolvedLessons.map((ul, idx) => (
+                              <div key={idx} className="rounded-lg bg-black/40 border border-amber-500/25 p-2 text-[11px] space-y-0.5">
+                                <p className="font-semibold text-neutral-100">
+                                  {ul.missedDate || ul.missedDateRaw || `#${ul.missedIndex + 1}`}
+                                  {ul.missedLessonTitle ? ` · ${ul.missedLessonTitle}` : ''}
+                                </p>
+                                <p className="text-amber-200/90 leading-snug">{ul.reason}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(() => {
+                        const activeDiag = aiDiagnostics || selectedRequest.aiTreatmentState?.diagnostics;
+                        const showDiag =
+                          activeDiag &&
+                          (selectedRequest.aiTreatmentState?.status === 'FAILED' ||
+                            selectedRequest.aiTreatmentState?.status === 'PARTIALLY_TREATED' ||
+                            Boolean(selectedRequest.unresolvedLessons && selectedRequest.unresolvedLessons.length > 0));
+                        if (!showDiag || !activeDiag) return null;
+                        return (
+                          <details className="text-[11px] text-neutral-300 rounded-lg border border-amber-500/25 bg-white/5 px-2.5 py-1.5">
+                            <summary className="cursor-pointer font-semibold text-amber-200">{t.treatment.diagnosticTitle}</summary>
+                            <div className="mt-1.5 space-y-1 font-mono text-[10px]">
+                              <p>
+                                {t.treatment.diagnosticGroups} {activeDiag.resolvedGroups.join(', ') || '—'} ({activeDiag.groupResolutionState}) · Session: {activeDiag.sessionShortCode || activeDiag.sessionId || 'ALL'}
+                              </p>
+                              <p>
+                                {t.treatment.diagnosticLessons}: {activeDiag.timetableInSession} · {t.treatment.diagnosticSlots}: {activeDiag.slotsInSession}
+                              </p>
+                              {activeDiag.units.map((u, idx) => (
+                                <div key={idx} className="border-t border-white/10 pt-1 space-y-0.5">
+                                  <p className="text-neutral-200">
+                                    #{u.missedIndex + 1} {u.missedDate || u.missedDateRaw || '—'} · {u.lessonIdentity || u.missedLessonTitle || t.treatment.lessonUnresolved}
+                                  </p>
+                                  <p className="text-neutral-400">
+                                    niv:{u.levelMatched} → fut:{u.dateMatched} → leçon:{u.identityMatched} → élig:{u.eligibleCount}
+                                    {(u.excludedOwnGroupConflict > 0 || u.excludedTeacherConflict > 0 || u.excludedCapacity > 0 || u.excludedConstraints > 0) &&
+                                      ` (grp:-${u.excludedOwnGroupConflict}, prof:-${u.excludedTeacherConflict}, cap:-${u.excludedCapacity}, contr:-${u.excludedConstraints})`}
+                                  </p>
+                                  {u.topBlockReasons.length > 0 && (
+                                    <p className="text-amber-200/80">{u.topBlockReasons.join(' ; ')}</p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        );
+                      })()}
+
+                      {aiError && (
+                        <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
+                          {aiError}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
+
+            {/* Manual planning status controls ("Same Day" / "Another Day" / "Rejected" / "Untreated") */}
+            <StatusControls
+              request={selectedRequest}
+              slots={slots}
+              onApply={(updated, freshSlots) => {
+                if (freshSlots && onApplyServerTreatment) {
+                  onApplyServerTreatment(updated, freshSlots);
+                } else {
+                  onUpdateRequest(updated);
+                }
+                setSelectedRequest(updated);
+              }}
+            />
             </div>
 
             {/* Sticky footer: the primary treatment action stays reachable at
                 the bottom of the modal while the content above scrolls. It is
                 a flex sibling (never an overlay), so it cannot cover the last
                 fields, and it respects the mobile safe area. */}
-            {(canTreatRequest(selectedRequest) || selectedRequest.confirmedSlotId || selectedRequest.status === 'CANCELLED') && (
+            {(canTreatRequest(selectedRequest) ||
+              selectedRequest.confirmedSlotId ||
+              selectedRequest.confirmedLesson ||
+              Boolean(selectedRequest.confirmedLessons?.length) ||
+              selectedRequest.sourceStatus === 'planned_today' ||
+              selectedRequest.sourceStatus === 'planned_other_day' ||
+              selectedRequest.sourceStatus === 'needs_review' ||
+              selectedRequest.status === 'CANCELLED') && (
               <div className="odak-modal-footer">
                 <button
                   onClick={() => setTreatWorkflow(selectedRequest)}
