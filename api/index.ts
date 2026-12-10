@@ -1,25 +1,30 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import {
-  DEFAULT_ADMIN_EMAIL,
-  DEFAULT_ADMIN_NAME,
   canManageUsers,
-  createSession,
+  createSessionAsync,
   createUserAsync,
-  invalidateSession,
-  isAdministratorConfigured,
+  invalidateSessionAsync,
   isAdministratorConfiguredAsync,
   listUsersAsync,
-  provisionAdministrator,
   provisionAdministratorAsync,
+  refreshSessionAsync,
   refreshSessionUserFromDb,
   updateProfileAsync,
-  validateSession,
   verifyCredentialsAsync,
   checkRateLimit,
   recordFailedAttempt,
   resetRateLimit,
+  type UserSession,
 } from '../src/server/auth.ts';
+import {
+  clearSessionCookiesExpress,
+  createRequireAuthMiddleware,
+  extractAuthTokens,
+  resolveActiveSessionAsync,
+  setSessionCookiesExpress,
+  verifyCookieCsrf,
+} from '../src/server/sessionHttp.ts';
 import {
   clearAllDataAsync,
   clearRequestsAsync,
@@ -43,24 +48,7 @@ app.use(appWaf);
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
-const COOKIE_NAME = 'odak_session';
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  sameSite: 'lax' as const,
-  path: '/',
-  maxAge: 24 * 60 * 60 * 1000,
-  secure: process.env.NODE_ENV === 'production',
-};
-
-function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
-  const session = validateSession(token);
-  if (!session) {
-    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Accès refusé. Session administrateur requise.' });
-  }
-  (req as any).user = session.user;
-  next();
-}
+const requireAuth = createRequireAuthMiddleware();
 
 // Authentication Endpoints
 app.get('/api/auth/status', async (req, res) => {
@@ -137,12 +125,14 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     resetRateLimit(clientIdentifier);
-    const session = createSession(authResult.user);
-    res.cookie(COOKIE_NAME, session.token, COOKIE_OPTIONS);
+    const session = await createSessionAsync(authResult.user);
+    setSessionCookiesExpress(req, res, session);
     return res.json({
       success: true,
       user: session.user,
       token: session.token,
+      expiresAt: session.expiresAt,
+      refreshExpiresAt: session.refreshExpiresAt,
       message: 'Authentification réussie.',
     });
   } catch (err: any) {
@@ -155,18 +145,98 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.get('/api/auth/me', async (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
-  const session = validateSession(token);
-  if (!session) return res.status(401).json({ authenticated: false, user: null });
-  // Re-attach DB-backed profile fields (avatar survives cold starts).
-  const user = await refreshSessionUserFromDb(session.user);
-  return res.json({ authenticated: true, user });
+  const { session } = await resolveActiveSessionAsync(req);
+  if (session) {
+    const user = await refreshSessionUserFromDb(session.user);
+    return res.json({ authenticated: true, user, expiresAt: session.expiresAt });
+  }
+
+  const { bearerToken, cookieToken, refreshToken } = extractAuthTokens(req);
+  if (!refreshToken && !bearerToken && !cookieToken) {
+    return res.status(401).json({ authenticated: false, user: null });
+  }
+
+  const refreshed = await refreshSessionAsync({
+    refreshToken,
+    accessToken: bearerToken || cookieToken,
+  });
+
+  if (refreshed.status === 'ok') {
+    setSessionCookiesExpress(req, res, refreshed.session);
+    return res.json({
+      authenticated: true,
+      user: refreshed.session.user,
+      token: refreshed.session.token,
+      expiresAt: refreshed.session.expiresAt,
+    });
+  }
+
+  if (refreshed.status === 'transient_error') {
+    return res.status(503).json({
+      error: 'SERVER_UNAVAILABLE',
+      message: 'Le serveur est momentanément indisponible.',
+    });
+  }
+
+  clearSessionCookiesExpress(req, res);
+  return res.status(401).json({ authenticated: false, user: null });
 });
 
-app.post('/api/auth/logout', (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
-  invalidateSession(token);
-  res.clearCookie(COOKIE_NAME, { path: '/' });
+app.post('/api/auth/refresh', async (req, res) => {
+  const { bearerToken, cookieToken, refreshToken } = extractAuthTokens(req);
+  if (!bearerToken && !verifyCookieCsrf(req, false)) {
+    return res.status(403).json({
+      error: 'CSRF_REJECTED',
+      message: 'Requête refusée : vérification de sécurité d’origine échouée.',
+    });
+  }
+
+  const refreshed = await refreshSessionAsync({
+    refreshToken,
+    accessToken: bearerToken || cookieToken,
+  });
+
+  if (refreshed.status === 'ok') {
+    setSessionCookiesExpress(req, res, refreshed.session);
+    return res.json({
+      success: true,
+      authenticated: true,
+      user: refreshed.session.user,
+      token: refreshed.session.token,
+      expiresAt: refreshed.session.expiresAt,
+    });
+  }
+
+  if (refreshed.status === 'transient_error') {
+    return res.status(503).json({
+      error: 'SERVER_UNAVAILABLE',
+      message: 'Le serveur est momentanément indisponible.',
+    });
+  }
+
+  clearSessionCookiesExpress(req, res);
+  return res.status(401).json({
+    error: 'UNAUTHORIZED',
+    authenticated: false,
+    user: null,
+    message: 'Session expirée ou révoquée.',
+  });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const { bearerToken, cookieToken, refreshToken } = extractAuthTokens(req);
+  if (!bearerToken && !verifyCookieCsrf(req, false)) {
+    return res.status(403).json({
+      error: 'CSRF_REJECTED',
+      message: 'Requête refusée : vérification de sécurité d’origine échouée.',
+    });
+  }
+
+  await invalidateSessionAsync(bearerToken || cookieToken, refreshToken);
+  if (bearerToken && cookieToken && bearerToken !== cookieToken) {
+    await invalidateSessionAsync(cookieToken);
+  }
+  clearSessionCookiesExpress(req, res);
   return res.json({ success: true, message: 'Session terminée avec succès.' });
 });
 
@@ -197,16 +267,11 @@ app.post('/api/users', requireAuth, async (req, res) => {
 
 app.patch('/api/profile', requireAuth, async (req, res) => {
   try {
+    const existingSession = (req as any).session as UserSession | undefined;
     const updated = await updateProfileAsync((req as any).user?.id, req.body || {});
-    // Rotate the session: the signed token embeds the user snapshot, so a
-    // fresh token is required for the new name/avatar to survive reloads.
-    const oldToken = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
-    const fresh = createSession(updated);
-    invalidateSession(oldToken);
-    res.cookie(COOKIE_NAME, fresh.token, COOKIE_OPTIONS);
-    // Return the rotated token too: Bearer clients must replace the
-    // invalidated one or the new name/avatar won't survive refresh/sign-in.
-    res.json({ success: true, user: fresh.user, token: fresh.token });
+    const fresh = await createSessionAsync(updated, existingSession?.sessionId);
+    setSessionCookiesExpress(req, res, fresh);
+    res.json({ success: true, user: fresh.user, token: fresh.token, expiresAt: fresh.expiresAt });
   } catch (err: any) {
     const code = String(err.message || 'PROFILE_UPDATE_FAILED');
     const status = code === 'PROFILE_NOT_FOUND' ? 404 : 400;

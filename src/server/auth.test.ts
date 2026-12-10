@@ -8,14 +8,20 @@
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_NAME,
+  REFRESH_SESSION_TTL_MS,
+  SESSION_TTL_MS,
   createSession,
+  createSessionAsync,
   generateSalt,
   hashPassword,
   invalidateSession,
+  invalidateSessionAsync,
   isAdministratorConfigured,
   isAdministratorConfiguredAsync,
   provisionAdministrator,
+  refreshSessionAsync,
   validateSession,
+  validateSessionAsync,
   verifyCredentials,
   verifyCredentialsAsync,
   verifyPassword,
@@ -138,7 +144,54 @@ export async function runAuthenticationSecurityTests(): Promise<{
     'Session Invalidation: Securely destroys session token on logout'
   );
 
-  // TEST 9: Async administrator configured check
+  // TEST 9: Async persistent refresh session lifecycle & revocation
+  const persistentSession = await createSessionAsync(testUser);
+  const accessLifetime = persistentSession.expiresAt - persistentSession.createdAt;
+  const refreshLifetime = (persistentSession.refreshExpiresAt || 0) - persistentSession.createdAt;
+  assert(
+    typeof persistentSession.refreshToken === 'string' &&
+      persistentSession.refreshToken.includes('.') &&
+      typeof persistentSession.sessionId === 'string' &&
+      accessLifetime === SESSION_TTL_MS &&
+      refreshLifetime === REFRESH_SESSION_TTL_MS &&
+      REFRESH_SESSION_TTL_MS >= 365 * 24 * 60 * 60 * 1000,
+    'Persistent Session: Issues 7-day access token alongside 365-day refresh token'
+  );
+
+  assert(
+    validateSession(persistentSession.refreshToken) === null,
+    'Token Isolation: Refresh tokens are rejected when presented as API access tokens'
+  );
+
+  const refreshedResult = await refreshSessionAsync({
+    refreshToken: persistentSession.refreshToken,
+  });
+  assert(
+    refreshedResult.status === 'ok' &&
+      refreshedResult.session.sessionId === persistentSession.sessionId &&
+      refreshedResult.session.user.email === DEFAULT_ADMIN_EMAIL &&
+      typeof refreshedResult.session.token === 'string',
+    'Silent Refresh: Rotates session via refresh token while preserving sessionId'
+  );
+
+  const revokedOk = await invalidateSessionAsync(
+    persistentSession.token,
+    persistentSession.refreshToken
+  );
+  const afterRevokeAccess = await validateSessionAsync(
+    refreshedResult.status === 'ok' ? refreshedResult.session.token : persistentSession.token
+  );
+  const afterRevokeRefresh = await refreshSessionAsync({
+    refreshToken: persistentSession.refreshToken,
+  });
+  assert(
+    revokedOk &&
+      afterRevokeAccess === null &&
+      afterRevokeRefresh.status === 'invalid',
+    'Session Revocation: Explicit logout invalidates both access and refresh tokens for the session'
+  );
+
+  // TEST 10: Async administrator configured check
   const configStatus = await isAdministratorConfiguredAsync();
   assert(
     typeof configStatus.configured === 'boolean',

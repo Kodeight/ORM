@@ -2,7 +2,8 @@
  * @file apiClient.ts
  * Type-safe API client for ODAK Rattrapage.
  * Handles communication with secure server-side authentication and data persistence routes.
- * Sends HttpOnly cookies and Bearer tokens for seamless persistence in production and iframe environments.
+ * Uses HttpOnly access + long-lived refresh cookies alongside in-memory Bearer tokens,
+ * with proactive & single-flight 401 silent refresh so active work never drops unexpectedly.
  */
 
 import { AppDataPayload } from '../server/dataStore.ts';
@@ -21,6 +22,8 @@ export interface LoginResponse {
   success: boolean;
   user?: AuthenticatedUser;
   token?: string;
+  expiresAt?: number;
+  refreshExpiresAt?: number;
   error?: string;
   message?: string;
 }
@@ -28,40 +31,67 @@ export interface LoginResponse {
 export interface MeResponse {
   authenticated: boolean;
   user: AuthenticatedUser | null;
+  token?: string;
+  expiresAt?: number;
 }
 
+export type RefreshOutcome = 'REFRESHED' | 'REVOKED' | 'TRANSIENT_ERROR';
+
+export interface AuthorizedFetchOptions {
+  timeoutMs?: number;
+  retryOnUnauthorized?: boolean;
+  emitUnauthorizedOnRevoked?: boolean;
+}
+
+const PROACTIVE_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
 let currentBearerToken: string | null = null;
+let tokenExpiresAt: number | null = null;
+let refreshPromise: Promise<RefreshOutcome> | null = null;
 
-try {
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-    currentBearerToken = window.sessionStorage.getItem('odak_auth_token');
+function clearLegacyStoredTokens(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage?.removeItem('odak_auth_token');
+      window.localStorage?.removeItem('odak_auth_token');
+    }
+  } catch {
+    /* ignore restricted storage contexts */
   }
-} catch {}
+}
 
-export function setAuthToken(token: string | null): void {
+// One-time cleanup of any legacy client-stored bearer tokens (auth relies on HttpOnly cookies + JS memory).
+clearLegacyStoredTokens();
+
+export function setAuthToken(
+  token: string | null,
+  expiresAt?: number | null,
+  options?: { preserveInflight?: boolean }
+): void {
   currentBearerToken = token;
+  tokenExpiresAt = token && typeof expiresAt === 'number' && Number.isFinite(expiresAt) ? expiresAt : null;
   if (token) {
     sessionExpiredDispatched = false;
+  } else {
+    clearLegacyStoredTokens();
   }
-  clearInflight();
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      if (token) {
-        window.sessionStorage.setItem('odak_auth_token', token);
-      } else {
-        window.sessionStorage.removeItem('odak_auth_token');
-      }
-    }
-  } catch {}
+  if (!options?.preserveInflight) {
+    clearInflight();
+  }
 }
 
 export function getAuthToken(): string | null {
   return currentBearerToken;
 }
 
+export function getTokenExpiresAt(): number | null {
+  return tokenExpiresAt;
+}
+
 export function getAuthHeaders(): HeadersInit {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   };
   if (currentBearerToken) {
     headers['Authorization'] = `Bearer ${currentBearerToken}`;
@@ -69,11 +99,34 @@ export function getAuthHeaders(): HeadersInit {
   return headers;
 }
 
+function mergeAuthHeaders(customHeaders?: HeadersInit): Record<string, string> {
+  const merged: Record<string, string> = {
+    ...(getAuthHeaders() as Record<string, string>),
+  };
+  if (customHeaders) {
+    if (typeof Headers !== 'undefined' && customHeaders instanceof Headers) {
+      customHeaders.forEach((value, key) => {
+        if (key.toLowerCase() === 'authorization') return;
+        merged[key] = value;
+      });
+    } else if (Array.isArray(customHeaders)) {
+      for (const [key, value] of customHeaders) {
+        if (key.toLowerCase() === 'authorization') continue;
+        merged[key] = value;
+      }
+    } else {
+      for (const [key, value] of Object.entries(customHeaders)) {
+        if (key.toLowerCase() === 'authorization' || value === undefined) continue;
+        merged[key] = String(value);
+      }
+    }
+  }
+  return merged;
+}
+
 // Centralized session-expiration coordination:
-// Any protected API 401 immediately clears the stored Bearer token, clears
-// shared in-flight caches, and notifies the application at most once per
-// active session so concurrent Requests-page calls or background polls never
-// trigger duplicate redirects or Error 20 cascades.
+// Only triggered on confirmed, non-recoverable session revocation (after silent
+// refresh confirms 401/403), never on transient network blips, timeouts, or 5xx errors.
 type SessionExpiredListener = () => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
 let sessionExpiredDispatched = false;
@@ -106,6 +159,7 @@ export function createUnauthorizedError(): Error {
   const err = new Error('UNAUTHORIZED');
   (err as any).code = 'UNAUTHORIZED';
   (err as any).status = 401;
+  (err as any).retryable = false;
   return err;
 }
 
@@ -131,6 +185,7 @@ export function normalizeClientError(
   if (anyErr && (anyErr.name === 'AbortError' || anyErr.code === 20 || anyErr.code === '20')) {
     const timeoutErr = new Error('REQUEST_TIMEOUT');
     (timeoutErr as any).code = 'REQUEST_TIMEOUT';
+    (timeoutErr as any).retryable = true;
     return timeoutErr;
   }
   if (
@@ -143,6 +198,7 @@ export function normalizeClientError(
   }
   const netErr = new Error(fallbackCode);
   (netErr as any).code = fallbackCode;
+  (netErr as any).retryable = true;
   return netErr;
 }
 
@@ -193,7 +249,7 @@ export function getLocalizedAuthErrorMessage(
 
 // In-flight request sharing: concurrent initialization, polling, and
 // focus-refresh callers share one network request instead of stampeding
-// the API. Entries are cleared on settle and on auth-token changes.
+// the API. Entries are cleared on settle and on explicit auth boundaries.
 const inflight = new Map<string, Promise<unknown>>();
 
 function shareInflight<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -215,14 +271,157 @@ function fetchWithTimeout(
   init: RequestInit = {},
   timeoutMs = 12000
 ): Promise<Response> {
-  if (typeof AbortController === 'undefined') {
+  if (!timeoutMs || timeoutMs <= 0 || typeof AbortController === 'undefined') {
     return fetch(input, init);
   }
   const controller = new AbortController();
+  const externalSignal = init.signal;
+  let onExternalAbort: (() => void) | null = null;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      onExternalAbort = () => controller.abort();
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(input, { ...init, signal: controller.signal }).finally(() => {
     clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   });
+}
+
+/**
+ * Single-flight silent session refresh against `/api/auth/refresh`.
+ * Concurrent callers share one network call; network/timeout/5xx failures return
+ * `'TRANSIENT_ERROR'` and NEVER wipe auth state.
+ */
+export function refreshSessionSingleFlight(): Promise<RefreshOutcome> {
+  if (refreshPromise) return refreshPromise;
+
+  const task = (async (): Promise<RefreshOutcome> => {
+    try {
+      const res = await fetchWithTimeout(
+        '/api/auth/refresh',
+        {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        },
+        10000
+      );
+
+      const json = await res.json().catch(() => null);
+
+      if (res.status === 401 || (res.status === 403 && json?.error !== 'CSRF_REJECTED')) {
+        return 'REVOKED';
+      }
+
+      if (!res.ok || res.status >= 500) {
+        return 'TRANSIENT_ERROR';
+      }
+
+      if (json && json.authenticated === true) {
+        if (typeof json.token === 'string' && json.token) {
+          setAuthToken(json.token, typeof json.expiresAt === 'number' ? json.expiresAt : null, {
+            preserveInflight: true,
+          });
+        } else if (typeof json.expiresAt === 'number') {
+          tokenExpiresAt = json.expiresAt;
+        }
+        return 'REFRESHED';
+      }
+
+      return 'TRANSIENT_ERROR';
+    } catch {
+      return 'TRANSIENT_ERROR';
+    }
+  })().finally(() => {
+    if (refreshPromise === task) refreshPromise = null;
+  });
+
+  refreshPromise = task;
+  return task;
+}
+
+/**
+ * Proactively refreshes the session when near expiry or when triggered by
+ * focus/visibility/interval keepalive.
+ */
+export async function refreshSessionIfNeeded(forceCheck = false): Promise<RefreshOutcome> {
+  if (!forceCheck && tokenExpiresAt !== null && Date.now() < tokenExpiresAt - PROACTIVE_REFRESH_MARGIN_MS) {
+    return 'REFRESHED';
+  }
+  return refreshSessionSingleFlight();
+}
+
+/**
+ * Authenticated fetch wrapper with proactive refresh, single-flight 401 recovery + retry,
+ * and strict preservation of auth state across transient network/API failures.
+ */
+export async function authorizedFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  opts: AuthorizedFetchOptions = {}
+): Promise<Response> {
+  const {
+    timeoutMs = 0,
+    retryOnUnauthorized = true,
+    emitUnauthorizedOnRevoked = true,
+  } = opts;
+
+  if (tokenExpiresAt !== null && Date.now() >= tokenExpiresAt - PROACTIVE_REFRESH_MARGIN_MS) {
+    await refreshSessionSingleFlight();
+  }
+
+  const buildRequestInit = (): RequestInit => ({
+    ...init,
+    headers: mergeAuthHeaders(init.headers),
+    credentials: 'include',
+  });
+
+  const res = await fetchWithTimeout(input, buildRequestInit(), timeoutMs);
+
+  if (res.status !== 401) {
+    return res;
+  }
+
+  if (init.signal?.aborted) {
+    throw createUnauthorizedError();
+  }
+
+  if (!retryOnUnauthorized) {
+    if (emitUnauthorizedOnRevoked) notifySessionExpired();
+    throw createUnauthorizedError();
+  }
+
+  const outcome = await refreshSessionSingleFlight();
+
+  if (outcome === 'REFRESHED') {
+    const retryRes = await fetchWithTimeout(input, buildRequestInit(), timeoutMs);
+    if (retryRes.status === 401) {
+      if (emitUnauthorizedOnRevoked) notifySessionExpired();
+      throw createUnauthorizedError();
+    }
+    return retryRes;
+  }
+
+  if (outcome === 'REVOKED') {
+    if (emitUnauthorizedOnRevoked) notifySessionExpired();
+    throw createUnauthorizedError();
+  }
+
+  // Transient error while refreshing (network blip / 503): never log the user out.
+  const err = new Error('SERVER_UNAVAILABLE');
+  (err as any).code = 'SERVER_UNAVAILABLE';
+  (err as any).status = 503;
+  (err as any).retryable = true;
+  (err as any).serverMessage =
+    'Le serveur est momentanément indisponible. Votre session est conservée.';
+  throw err;
 }
 
 export class ApiClient {
@@ -303,7 +502,7 @@ export class ApiClient {
       }
 
       if (data.token) {
-        setAuthToken(data.token);
+        setAuthToken(data.token, typeof data.expiresAt === 'number' ? data.expiresAt : null);
       }
 
       return data;
@@ -341,15 +540,37 @@ export class ApiClient {
           // Authenticated flag without a usable identity: refuse, don't invent.
           return { authenticated: false, user: null };
         }
-        return { authenticated: true, user: u };
+        if (typeof (json as MeResponse).token === 'string' && (json as MeResponse).token) {
+          setAuthToken(
+            (json as MeResponse).token!,
+            typeof (json as MeResponse).expiresAt === 'number' ? (json as MeResponse).expiresAt : null,
+            { preserveInflight: true }
+          );
+        } else if (typeof (json as MeResponse).expiresAt === 'number') {
+          tokenExpiresAt = (json as MeResponse).expiresAt!;
+        }
+        return {
+          authenticated: true,
+          user: u,
+          token: (json as MeResponse).token,
+          expiresAt: (json as MeResponse).expiresAt,
+        };
       } catch {
         return { authenticated: false, user: null };
       }
     });
   }
 
+  static refreshSession(): Promise<RefreshOutcome> {
+    return refreshSessionSingleFlight();
+  }
+
+  static refreshSessionIfNeeded(forceCheck = false): Promise<RefreshOutcome> {
+    return refreshSessionIfNeeded(forceCheck);
+  }
+
   /**
-   * Invalidate session and logout
+   * Explicit user-initiated logout: revokes access + refresh tokens and clears auth state.
    */
   static async logout(): Promise<void> {
     try {
@@ -368,28 +589,20 @@ export class ApiClient {
 
   /**
    * Retrieve real persisted records from server.
-   * Validates the payload shape so a proxy error page or truncated
-   * response can never propagate as usable data.
+   * Silently refreshes expired access tokens once before ever reporting unauthorized.
    */
   static getAppData(): Promise<AppDataPayload> {
     return shareInflight('data', async (): Promise<AppDataPayload> => {
       let res: Response;
       try {
-        res = await fetchWithTimeout(
+        res = await authorizedFetch(
           '/api/data',
-          {
-            headers: getAuthHeaders(),
-            credentials: 'include',
-          },
-          18000
+          { method: 'GET' },
+          { timeoutMs: 18000 }
         );
       } catch (err: unknown) {
+        if (isUnauthorizedError(err)) throw err;
         throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
-      }
-
-      if (res.status === 401) {
-        notifySessionExpired();
-        throw createUnauthorizedError();
       }
 
       const json = await res.json().catch(() => null);
@@ -411,16 +624,15 @@ export class ApiClient {
    * Throws on failure — callers must not treat the write as successful.
    */
   static async saveAppData(data: Partial<AppDataPayload>): Promise<AppDataPayload> {
-    const res = await fetch('/api/data', {
-      method: 'PUT',
-      headers: getAuthHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(data),
-    });
-
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
+    let res: Response;
+    try {
+      res = await authorizedFetch('/api/data', {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      });
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) throw err;
+      throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
     }
 
     const json = await res.json().catch(() => null);
@@ -444,16 +656,9 @@ export class ApiClient {
    * Explicit development action: load test fixtures
    */
   static async loadDevFixture(): Promise<AppDataPayload> {
-    const res = await fetch('/api/dev/load-fixture', {
+    const res = await authorizedFetch('/api/dev/load-fixture', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      credentials: 'include',
     });
-
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
 
     if (!res.ok) {
       throw new Error('Échec du chargement des fixtures de développement.');
@@ -467,16 +672,9 @@ export class ApiClient {
    * Explicit action: reset all records back to empty state
    */
   static async clearAllData(): Promise<AppDataPayload> {
-    const res = await fetch('/api/dev/clear-data', {
+    const res = await authorizedFetch('/api/dev/clear-data', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      credentials: 'include',
     });
-
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
 
     if (!res.ok) {
       throw new Error('Échec de la réinitialisation des données.');
@@ -490,15 +688,9 @@ export class ApiClient {
    * List registered users (authenticated directory, avatarUrl included, never password secrets).
    */
   static async listUsers(): Promise<AuthenticatedUser[]> {
-    const res = await fetch('/api/users', {
-      headers: getAuthHeaders(),
-      credentials: 'include',
+    const res = await authorizedFetch('/api/users', {
+      method: 'GET',
     });
-
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json || !Array.isArray((json as any).users)) {
@@ -521,17 +713,10 @@ export class ApiClient {
     username?: string;
     role?: string;
   }): Promise<{ success: boolean; user: AuthenticatedUser; message?: string }> {
-    const res = await fetch('/api/users', {
+    const res = await authorizedFetch('/api/users', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      credentials: 'include',
       body: JSON.stringify(input),
     });
-
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json) {
@@ -558,17 +743,10 @@ export class ApiClient {
     name?: string;
     avatarDataUrl?: string;
   }): Promise<{ success: boolean; user: AuthenticatedUser; token?: string }> {
-    const res = await fetch('/api/profile', {
+    const res = await authorizedFetch('/api/profile', {
       method: 'PATCH',
-      headers: getAuthHeaders(),
-      credentials: 'include',
       body: JSON.stringify(patch),
     });
-
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json) {
@@ -582,7 +760,10 @@ export class ApiClient {
     // Persist the rotated session token (mirrors login) so the new profile
     // survives refresh and sign-in-again flows.
     if ((json as any)?.token) {
-      setAuthToken((json as any).token);
+      setAuthToken(
+        (json as any).token,
+        typeof (json as any).expiresAt === 'number' ? (json as any).expiresAt : null
+      );
     }
     return json;
   }

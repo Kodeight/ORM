@@ -3,7 +3,7 @@
  * Frontend client for the server-side treatment workflow (/api/treatment).
  * No secrets — all calls go through authenticated routes with the session.
  */
-import { getAuthHeaders, notifySessionExpired } from './apiClient.ts';
+import { authorizedFetch, isUnauthorizedError } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import type { RankedCandidate } from '../server/treatmentRoutes.ts';
 
@@ -27,19 +27,31 @@ async function postTreatment<T>(
   body: unknown,
   timeoutMs = 0
 ): Promise<T> {
-  const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let res: Response;
   try {
-    res = await fetch(`/api/treatment${path}`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(body),
-      signal: controller?.signal,
-    });
+    res = await authorizedFetch(
+      `/api/treatment${path}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      { timeoutMs }
+    );
   } catch (err: any) {
-    if (err?.name === 'AbortError') {
+    if (isUnauthorizedError(err)) {
+      throw makeClientError('UNAUTHORIZED', 'Session expirée. Reconnectez-vous.', {
+        status: 401,
+        retryable: false,
+      });
+    }
+    if (err?.code === 'SERVER_UNAVAILABLE' || err?.status === 503) {
+      throw makeClientError(
+        'SERVER_UNAVAILABLE',
+        err?.serverMessage || 'Le serveur est momentanément indisponible. Réessayez.',
+        { status: 503, retryable: true }
+      );
+    }
+    if (err?.name === 'AbortError' || err?.code === 'REQUEST_TIMEOUT') {
       throw makeClientError(
         'REQUEST_TIMEOUT',
         'Le serveur met trop de temps à répondre. Réessayez.',
@@ -52,14 +64,8 @@ async function postTreatment<T>(
       'Connexion au serveur impossible. Vérifiez votre réseau et réessayez.',
       { retryable: true }
     );
-  } finally {
-    if (timer !== null) clearTimeout(timer);
   }
 
-  if (res.status === 401) {
-    notifySessionExpired();
-    throw makeClientError('UNAUTHORIZED', 'Session expirée. Reconnectez-vous.', { status: 401, retryable: false });
-  }
   const json = await res.json().catch(() => null);
   if (!res.ok || !json) {
     const code = (json?.error as string) || 'TREATMENT_REQUEST_FAILED';

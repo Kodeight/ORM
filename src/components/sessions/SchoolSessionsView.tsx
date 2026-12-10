@@ -14,7 +14,7 @@ import { useModalScrollLock } from '../../hooks/useModalScrollLock';
 import { ModalShell } from '../layout/ModalShell';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, SchoolSessionStatus } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
-import { getAuthHeaders, notifySessionExpired } from '../../services/apiClient';
+import { authorizedFetch, isUnauthorizedError } from '../../services/apiClient';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
 import { PageContainer, PageSection } from '../layout/PageMotion';
 import {
@@ -134,16 +134,10 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
     const normalizedId = extractSpreadsheetId(spreadsheetIdInput);
 
     try {
-      const res = await fetch('/api/sheets/test-spreadsheet', {
+      const res = await authorizedFetch('/api/sheets/test-spreadsheet', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
         body: JSON.stringify({ spreadsheetId: normalizedId }),
       });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
       const data = await res.json();
       if (data.connected) {
         setTestResult({ success: true, message: data.message });
@@ -158,6 +152,7 @@ export const SchoolSessionsView: React.FC<SchoolSessionsViewProps> = ({
         }
       }
     } catch (err: any) {
+      if (isUnauthorizedError(err)) return;
       setTestResult({ success: false, message: err.message || 'Erreur réseau lors du test de connexion.' });
       if (saveAfterTest) {
         onUpdateSessionSheets(editingSession.id, normalizedId, '', 'CONNECTION_ERROR');

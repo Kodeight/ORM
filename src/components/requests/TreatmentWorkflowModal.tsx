@@ -3,7 +3,13 @@ import { X, CheckCircle, AlertTriangle, Loader2, ClipboardList, Copy } from 'luc
 import { AITreatmentDiagnostics, MakeUpRequest, MakeUpSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
-import { displayLessonTitle, formatGroupWithLevel } from '../../services/planningManage';
+import {
+  displayLessonTitle,
+  formatGroupWithLevel,
+  rawSubmittedDate,
+  rawSubmittedGroup,
+  rawSubmittedLesson,
+} from '../../services/planningManage';
 import { ModalShell } from '../layout/ModalShell';
 
 interface TreatmentWorkflowModalProps {
@@ -224,18 +230,23 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
           <div className="flex justify-between gap-3">
             <span className="text-neutral-400">{t.requests.submittedGroup}</span>
             <span className="font-semibold text-neutral-100 text-right">
-              {request.regularGroupId ? formatGroupWithLevel(request.regularGroupId, request.level) : t.requests.groupMissing}
+              {rawSubmittedGroup(request) || t.requests.groupMissing}
             </span>
           </div>
           <div className="flex justify-between gap-3">
             <span className="text-neutral-400">{t.treatment.missedLesson}</span>
             <span className="font-semibold text-neutral-100 text-right">
-              {request.missedLessonTitle} · {request.missedDate}
-              {request.missedDateRaw && request.missedDateRaw !== request.missedDate && (
-                <span className="text-neutral-400 font-normal"> ({request.missedDateRaw})</span>
-              )}
+              {rawSubmittedLesson(request) || '—'}
             </span>
           </div>
+          {rawSubmittedDate(request) && (
+            <div className="flex justify-between gap-3">
+              <span className="text-neutral-400">{t.requests.submittedMissedDate}</span>
+              <span className="font-semibold text-neutral-100 text-right">
+                {rawSubmittedDate(request)}
+              </span>
+            </div>
+          )}
           {request.reason && (
             <div className="flex justify-between gap-3">
               <span className="text-neutral-400">{t.requests.absenceReason}</span>

@@ -312,6 +312,118 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     ) {
       throw new Error('Assigned session row must render ✓ 1/1, highlighted session date, and compact group badge');
     }
+    const aiIdx = html.indexOf('data-ai-collapsible="true"');
+    const aiHeaderSlice = html.slice(aiIdx, aiIdx + 1600);
+    if (!aiHeaderSlice.includes('lucide-chevron-down') || !aiHeaderSlice.includes('rotate-180')) {
+      throw new Error('Expanded Traiter avec l’IA header must render rotated far-right chevron (rotate-180)');
+    }
+  });
+
+  check('Untreated Details modal renders far-right down-chevron on Traiter avec l’IA header in closed state', () => {
+    const untreatedReq = req({ id: 'REQ-CHEVRON-CLOSED', studentName: 'Chevron Closed' });
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [untreatedReq],
+        initialSelectedRequest: untreatedReq,
+      })
+    ).replace(/<!-- -->/g, '');
+    const aiIdx = html.indexOf('data-ai-collapsible="true"');
+    const aiHeaderSlice = html.slice(aiIdx, aiIdx + 1200);
+    if (
+      !aiHeaderSlice.includes('justify-between') ||
+      !aiHeaderSlice.includes('lucide-chevron-down') ||
+      aiHeaderSlice.includes('rotate-180')
+    ) {
+      throw new Error('Untreated closed Traiter avec l’IA header must render unrotated far-right ChevronDown');
+    }
+  });
+
+  check('Details modal preserves raw student group and missed lesson/date untouched while separating Planning/calendar enrichment', () => {
+    const rawReq = req({
+      id: 'REQ-RAW-PRESERVE-1',
+      schoolSessionId: 'sess-dec',
+      studentName: 'Raw Student',
+      level: 'B2',
+      submittedGroup: 'groupe G',
+      regularGroupId: 'groupe G',
+      missedLessonRaw: 'Lektion 4',
+      missedLessonTitle: 'Lektion 4',
+      missedDateRaw: '30/11',
+      missedDate: '2026-11-30',
+      missedDates: ['2026-11-30'],
+      dateValidationStatus: 'VALID',
+    });
+    const dateOnlyReq = req({
+      id: 'REQ-RAW-DATEONLY-1',
+      schoolSessionId: 'sess-dec',
+      studentName: 'Date Only Student',
+      level: 'B2',
+      submittedGroup: 'G',
+      regularGroupId: 'G',
+      missedLessonFromDate: true,
+      missedLessonRaw: '',
+      missedLessonTitle: '30/11',
+      missedDateRaw: '30/11',
+      missedDate: '2026-11-30',
+      missedDates: ['2026-11-30'],
+      dateValidationStatus: 'VALID',
+    });
+    const planningTimetable = [
+      {
+        id: 'tt-b2g',
+        schoolSessionId: 'sess-dec',
+        groupId: 'g-b2g',
+        groupName: 'B2G',
+        level: 'B2',
+        teacherId: 't1',
+        teacherName: 'T',
+        dayOfWeek: 1,
+        dayName: 'Lundi',
+        startTime: '18:00',
+        endTime: '20:00',
+        category: 'Lesson',
+      } as any,
+    ];
+
+    const html1 = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        timetable: planningTimetable,
+        activeSession: { id: 'sess-dec', name: 'Décembre 2026', shortCode: 'DEC26', startDate: '2026-12-01', endDate: '2026-12-31', status: 'ACTIVE' as any, totalStudents: 0, totalRequests: 0 },
+        requests: [rawReq],
+        initialSelectedRequest: rawReq,
+      })
+    ).replace(/<!-- -->/g, '');
+
+    if (
+      !html1.includes('>groupe G<') ||
+      !html1.includes('Correspondance Planning :') ||
+      !html1.includes('✓ B2G') ||
+      !html1.includes('>Lektion 4<') ||
+      !html1.includes('Date indiquée (formulaire) :') ||
+      !html1.includes('>30/11<') ||
+      !html1.includes('Dates identifiées (Calendrier) :') ||
+      !html1.includes('>2026-11-30<')
+    ) {
+      throw new Error('Details modal must display verbatim raw group/lesson/date separately from derived Planning/calendar fields');
+    }
+    if (html1.includes('2026-11-30 (30/11)') || html1.includes('Lektion 4 · 2026-11-30')) {
+      throw new Error('Details modal must never concatenate derived dates inside raw Cours manqué');
+    }
+
+    const html2 = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        timetable: planningTimetable,
+        activeSession: { id: 'sess-dec', name: 'Décembre 2026', shortCode: 'DEC26', startDate: '2026-12-01', endDate: '2026-12-31', status: 'ACTIVE' as any, totalStudents: 0, totalRequests: 0 },
+        requests: [dateOnlyReq],
+        initialSelectedRequest: dateOnlyReq,
+      })
+    ).replace(/<!-- -->/g, '');
+    if (html2.includes('30/11 · 2026-11-30') || html2.includes('2026-11-30 (30/11)')) {
+      throw new Error('Date-only submission must never duplicate raw date into Cours manqué');
+    }
   });
 
   return { passed, failed, logs };

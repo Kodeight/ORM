@@ -286,7 +286,8 @@ export function resolvePreviewRow(
   // display never treat it as lesson content.
   const lessonHeader = headerVal('lesson');
   const hasLessonColumn = lessonHeader !== undefined;
-  const lessonVal = hasLessonColumn ? lessonHeader : dateVal || take('lesson');
+  const legacyLesson = !hasLessonColumn && !dateVal ? take('lesson') : '';
+  const lessonVal = hasLessonColumn ? lessonHeader : dateVal || legacyLesson;
   // True whenever the stored label actually comes from the date (no lesson
   // text), whether the lesson column is missing or merely empty.
   const lessonFromDate = hasLessonColumn ? !lessonVal && Boolean(dateVal) : Boolean(dateVal);
@@ -302,7 +303,7 @@ export function resolvePreviewRow(
   const dateBase = dateVal || (lessonFromDate ? lessonVal : '');
   const dateFields = resolveMissedDateFields(dateBase);
   const missedDate = dateFields.missedDate;
-  const missedLessonRaw = hasLessonColumn ? lessonHeader : '';
+  const missedLessonRaw = hasLessonColumn ? lessonHeader : legacyLesson;
   const missedLesson = lessonVal || dateVal || opts.missedLessonFallback || 'Cours raté';
 
   const isTreated = false;

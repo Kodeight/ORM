@@ -18,7 +18,7 @@ import {
 import { ImportPreviewRow, MakeUpRequest, SchoolSession } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { parseCSVLine } from '../../services/timetableParser';
-import { getAuthHeaders, notifySessionExpired } from '../../services/apiClient';
+import { authorizedFetch, isUnauthorizedError } from '../../services/apiClient';
 import { AIClient } from '../../services/aiClient';
 import { mapSheetRowsToPreview, buildHeaderMap, resolvePreviewRow, previewRowToRequest } from '../../services/sheetsPreview';
 import { extractSpreadsheetId } from '../../services/sheetsFormat';
@@ -140,16 +140,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
     setIsDeleting(true);
     setDeleteReport(null);
     try {
-      const res = await fetch('/api/dev/clear-requests', {
+      const res = await authorizedFetch('/api/dev/clear-requests', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
         body: JSON.stringify({ confirm: true }),
       });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         setDeleteReport(`${t.deleteAll.failed} (${data?.error || `HTTP_${res.status}`})`);
@@ -160,6 +154,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       setDeleteAck(false);
       onSyncCompleted?.();
     } catch (err: any) {
+      if (isUnauthorizedError(err)) return;
       setDeleteReport(`${t.deleteAll.failed} (${err.message || 'network'})`);
     } finally {
       setIsDeleting(false);
@@ -199,16 +194,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
     setIsResetting(true);
     setResetReport(null);
     try {
-      const res = await fetch('/api/sheets/reset-import', {
+      const res = await authorizedFetch('/api/sheets/reset-import', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
         body: JSON.stringify({ schoolSessionId: activeSession.id, confirm: true }),
       });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         setResetReport(`${t.reset.failed} (${data?.error || `HTTP_${res.status}`})`);
@@ -226,6 +215,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       setResetAck(false);
       onSyncCompleted?.();
     } catch (err: any) {
+      if (isUnauthorizedError(err)) return;
       setResetReport(`${t.reset.failed} (${err.message || 'network'})`);
     } finally {
       setIsResetting(false);
@@ -238,14 +228,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       const url = spreadsheetId
         ? `/api/sheets/status?spreadsheetId=${encodeURIComponent(spreadsheetId)}`
         : '/api/sheets/status';
-      const res = await fetch(url, {
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
+      const res = await authorizedFetch(url, { method: 'GET' });
       if (res.ok) {
         const data = await res.json();
         setServerStatus(data);
@@ -258,7 +241,8 @@ export const ImportView: React.FC<ImportViewProps> = ({
           message: 'Le serveur a renvoyé un statut d\'erreur lors du diagnostic.',
         });
       }
-    } catch {
+    } catch (err) {
+      if (isUnauthorizedError(err)) return;
       setServerStatus({
         configured: false,
         connected: false,
@@ -348,21 +332,13 @@ export const ImportView: React.FC<ImportViewProps> = ({
     }
 
     try {
-      const res = await fetch('/api/sheets/import-session', {
+      const res = await authorizedFetch('/api/sheets/import-session', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
         body: JSON.stringify({
           spreadsheetId: targetSpreadsheetId,
           ...(activeSession?.id ? { schoolSessionId: activeSession.id } : {}),
         }),
       });
-
-      if (res.status === 401) {
-        notifySessionExpired();
-        setIsSimulatingSync(false);
-        return;
-      }
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
         setIsSimulatingSync(false);
@@ -440,6 +416,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       setIsSimulatingSync(false);
     } catch (err: any) {
       setIsSimulatingSync(false);
+      if (isUnauthorizedError(err)) return;
       setSyncError(`Erreur réseau ou indisponibilité du service Google Sheets : ${err.message || 'Inconnu'}`);
     }
   };
@@ -464,14 +441,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
 
   const fetchSyncStatus = async () => {
     try {
-      const res = await fetch('/api/sheets/sync-status', {
-        headers: getAuthHeaders(),
-        credentials: 'include',
-      });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
+      const res = await authorizedFetch('/api/sheets/sync-status', { method: 'GET' });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
         setSyncStatus({ cronConfigured: Boolean(data.cronConfigured), sessions: data.sessions || [] });
@@ -499,16 +469,10 @@ export const ImportView: React.FC<ImportViewProps> = ({
       if (activeSession?.id) syncPayload.schoolSessionId = activeSession.id;
       if (effectiveSpreadsheetId) syncPayload.spreadsheetId = effectiveSpreadsheetId;
 
-      const res = await fetch('/api/sheets/sync', {
+      const res = await authorizedFetch('/api/sheets/sync', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
         body: JSON.stringify(syncPayload),
       });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         setAutoSyncResult(
@@ -542,6 +506,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       await fetchSyncStatus();
       onSyncCompleted?.();
     } catch (err: any) {
+      if (isUnauthorizedError(err)) return;
       setAutoSyncResult(`Synchronisation impossible (${err.message || 'réseau'}).`);
     } finally {
       setIsAutoSyncing(false);

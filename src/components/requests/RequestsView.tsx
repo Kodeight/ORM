@@ -32,6 +32,9 @@ import {
   isAwaitingTreatment,
   matchesLevelFilter,
   partitionBulkStatusResults,
+  rawSubmittedDate,
+  rawSubmittedGroup,
+  rawSubmittedLesson,
   requestMatchesSearchQuery,
   resolveGroupAgainstPlanning,
   sortRequests,
@@ -65,26 +68,25 @@ const TREATMENT_CATEGORIES: TreatmentCategory[] = [
 
 const DIRECT_STATUS_ORDER: DirectStatus[] = ['UNTREATED', 'PLANNED_TODAY', 'PLANNED_OTHER', 'REJECTED'];
 
-/** Every validated date, in source order; preserves uncertain/ambiguous raw text verbatim without guessing. */
-function formatMissedDates(req: MakeUpRequest): string {
-  const raw = (req.missedDateRaw ?? req.missedDate ?? '').trim();
+/** Returns validated calendar ISO dates (system enrichment) without altering or duplicating raw student input. */
+function derivedMissedDates(req: MakeUpRequest): string[] {
   if (
     Array.isArray(req.missedDates) &&
     req.missedDates.length > 0 &&
     req.dateValidationStatus !== 'AMBIGUOUS' &&
     req.dateValidationStatus !== 'INVALID'
   ) {
-    const formatted = req.missedDates.join(' · ');
-    return raw && !req.missedDates.includes(raw) ? `${formatted} (${raw})` : formatted;
+    return req.missedDates;
   }
+  const raw = rawSubmittedDate(req);
+  if (!raw) return [];
   const segs = analyzeMissedDateSegments(raw, { allowBareDay: true });
   const validDates = segs.filter((s) => s.status === 'VALID').flatMap((s) => s.validatedDates);
   const hasNonValid = segs.some((s) => s.status !== 'VALID');
   if (validDates.length > 0 && !hasNonValid) {
-    const formatted = validDates.join(' · ');
-    return raw && !validDates.includes(raw) ? `${formatted} (${raw})` : formatted;
+    return validDates;
   }
-  return req.missedDateRaw || req.missedDate || '';
+  return [];
 }
 
 interface StatusControlsProps {
@@ -453,10 +455,30 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   // Bulk selection + treatment workflow state. Declared before any memo that
   // reads them (TDZ guard). Selection is scoped to the currently filtered
-  // ELIGIBLE rows — never the whole DB.
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // ELIGIBLE rows — never the whole DB — and buffered in sessionStorage so
+  // mid-treatment selections/modals survive tab reloads or auth re-sync.
+  const REQUESTS_DRAFT_KEY = 'orm_requests_draft_v1';
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = sessionStorage.getItem(REQUESTS_DRAFT_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && (!sessionId || parsed.sessionId === sessionId) && Array.isArray(parsed.selectedIds)) {
+        return new Set(parsed.selectedIds.filter((id: unknown) => typeof id === 'string'));
+      }
+    } catch {}
+    return new Set();
+  });
   const [treatWorkflow, setTreatWorkflow] = useState<MakeUpRequest | null>(null);
-  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState<boolean>(() => {
+    try {
+      const raw = sessionStorage.getItem(REQUESTS_DRAFT_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Boolean(parsed && (!sessionId || parsed.sessionId === sessionId) && parsed.bulkOpen && Array.isArray(parsed.selectedIds) && parsed.selectedIds.length > 0);
+    } catch {
+      return false;
+    }
+  });
+  const restoredDraftRef = React.useRef(false);
 
   // Group correction inline-edit state (pencil icon beside submitted group).
   const [groupEditMode, setGroupEditMode] = useState(false);
@@ -635,13 +657,48 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
     () => [...selectedIds].filter((id) => selectableIds.has(id)),
     [selectedIds, selectableIds]
   );
-  // Drop selections that left the visible filtered scope (filter / search change).
+  // Drop selections that left the visible filtered scope once requests are loaded.
   useEffect(() => {
+    if (requests.length === 0) return;
     setSelectedIds((prev) => {
       const next = new Set([...prev].filter((id) => selectableIds.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [selectableIds]);
+  }, [selectableIds, requests.length]);
+
+  // Restore open request detail modal from draft once requests load.
+  useEffect(() => {
+    if (restoredDraftRef.current || requests.length === 0 || initialSelectedRequest || selectedRequest) return;
+    restoredDraftRef.current = true;
+    try {
+      const raw = sessionStorage.getItem(REQUESTS_DRAFT_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && (!sessionId || parsed.sessionId === sessionId) && typeof parsed.selectedRequestId === 'string') {
+        const found = requests.find((r) => r.id === parsed.selectedRequestId);
+        if (found) setSelectedRequest(found);
+      }
+    } catch {}
+  }, [requests, sessionId, initialSelectedRequest, selectedRequest]);
+
+  // Persist active mid-treatment selections/modals to sessionStorage so nothing is lost.
+  useEffect(() => {
+    if (requests.length === 0 && (selectedIds.size > 0 || bulkOpen)) return;
+    try {
+      if (selectedIds.size === 0 && !selectedRequest && !bulkOpen) {
+        sessionStorage.removeItem(REQUESTS_DRAFT_KEY);
+      } else {
+        sessionStorage.setItem(
+          REQUESTS_DRAFT_KEY,
+          JSON.stringify({
+            sessionId,
+            selectedIds: [...selectedIds],
+            selectedRequestId: selectedRequest?.id || null,
+            bulkOpen,
+          })
+        );
+      }
+    } catch {}
+  }, [sessionId, selectedIds, selectedRequest?.id, bulkOpen, requests.length]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -994,7 +1051,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
   const renderGroupCell = (req: MakeUpRequest) => {
     const match = resolveRequestGroup(req);
-    const displayGroup = req.regularGroupId ? formatGroupWithLevel(req.regularGroupId, req.level) : '';
+    const displayGroup = rawSubmittedGroup(req);
     const resolvedCand = match.candidates[0] ? formatGroupWithLevel(match.candidates[0], req.level) : '';
     return (
       <div className="min-w-0">
@@ -1058,17 +1115,19 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       case 'group':
         return renderGroupCell(req);
       case 'lesson': {
-        const lessonTitle = displayLessonTitle(req.missedLessonTitle, req.missedDate);
+        const rawLesson = rawSubmittedLesson(req);
+        const lessonTitle = rawLesson ? displayLessonTitle(rawLesson, req.missedDate, req.missedDateRaw) : '';
+        const rawDate = rawSubmittedDate(req);
         return (
           <div className="min-w-0">
             {lessonTitle && (
-              <div className="text-xs text-neutral-100 line-clamp-2 break-words" title={req.missedLessonTitle}>{lessonTitle}</div>
+              <div className="text-xs text-neutral-100 line-clamp-2 break-words" title={rawLesson}>{lessonTitle}</div>
             )}
             <div
               className="text-[11px] text-neutral-400 font-mono break-words"
-              title={req.missedDateRaw || req.missedDate}
+              title={rawDate}
             >
-              {formatMissedDates(req) || '—'}
+              {rawDate || '—'}
             </div>
           </div>
         );
@@ -1537,14 +1596,22 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   </div>
                   <p className="text-xs text-neutral-300 leading-snug">
                     {(() => {
-                      const lessonTitle = displayLessonTitle(req.missedLessonTitle, req.missedDate);
-                      const dates = formatMissedDates(req);
-                      return lessonTitle ? (<>{lessonTitle}<span className="text-neutral-400"> · {dates}</span></>) : (<span className="text-neutral-400">{dates || '—'}</span>);
+                      const rawLesson = rawSubmittedLesson(req);
+                      const lessonTitle = rawLesson ? displayLessonTitle(rawLesson, req.missedDate, req.missedDateRaw) : '';
+                      const rawDate = rawSubmittedDate(req);
+                      return lessonTitle ? (
+                        <>
+                          {lessonTitle}
+                          {rawDate && <span className="text-neutral-400"> · {rawDate}</span>}
+                        </>
+                      ) : (
+                        <span className="text-neutral-400">{rawDate || '—'}</span>
+                      );
                     })()}
                   </p>
                   <p className="text-xs text-neutral-300 leading-snug">
                     <span className="text-neutral-500">{t.requests.colGroup} : </span>
-                    {req.regularGroupId ? formatGroupWithLevel(req.regularGroupId, req.level) : t.requests.groupMissing}
+                    {rawSubmittedGroup(req) || t.requests.groupMissing}
                     {(match.state === 'ambiguous' || match.state === 'unmatched') && (
                       <span className="text-amber-300 font-bold"> · ⚠ {t.requests.groupMatchReview}</span>
                     )}
@@ -1662,7 +1729,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   ) : (
                     <>
                       <span className="font-semibold text-neutral-100">
-                        {formatGroupWithLevel(selectedRequest.submittedGroup || selectedRequest.regularGroupId, selectedRequest.level) || t.requests.groupMissing}
+                        {rawSubmittedGroup(selectedRequest) || t.requests.groupMissing}
                       </span>
                       {(selectedRequest.submittedGroup || selectedRequest.regularGroupId) && (
                         <button
@@ -1756,12 +1823,39 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   )}
                 </div>
               )}
-              <div className="flex justify-between gap-3">
-                <span className="text-neutral-400 shrink-0">{t.requests.colLesson}</span>
-                <span className="font-semibold text-neutral-100 text-right break-words min-w-0">
-                  {[selectedRequest.missedLessonTitle, formatMissedDates(selectedRequest)].filter(Boolean).join(' · ') || '—'}
-                </span>
-              </div>
+              {(() => {
+                const rawLesson = rawSubmittedLesson(selectedRequest);
+                const rawDate = rawSubmittedDate(selectedRequest);
+                const identified = derivedMissedDates(selectedRequest);
+                const identifiedText = identified.join(' · ');
+                const showIdentified = Boolean(identifiedText && identifiedText !== rawDate);
+                return (
+                  <>
+                    <div className="flex justify-between gap-3">
+                      <span className="text-neutral-400 shrink-0">{t.requests.colLesson}</span>
+                      <span className="font-semibold text-neutral-100 text-right break-words min-w-0">
+                        {rawLesson || '—'}
+                      </span>
+                    </div>
+                    {rawDate && (
+                      <div className="flex justify-between gap-3">
+                        <span className="text-neutral-400 shrink-0">{t.requests.submittedMissedDate}</span>
+                        <span className="font-semibold text-neutral-100 text-right break-words min-w-0">
+                          {rawDate}
+                        </span>
+                      </div>
+                    )}
+                    {showIdentified && (
+                      <div className="flex justify-between gap-3">
+                        <span className="text-neutral-400 shrink-0">{t.requests.identifiedDates}</span>
+                        <span className="font-mono font-semibold text-emerald-300 text-right break-words min-w-0">
+                          {identifiedText}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {selectedRequest.regularSchedule && (
                 <div className="flex justify-between gap-3">
                   <span className="text-neutral-400">{t.requests.regularSchedule}</span>
@@ -1808,11 +1902,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
 
               return (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 overflow-hidden" data-ai-collapsible="true">
-                  <div className={`flex items-stretch bg-amber-500/15 ${aiDrawerOpen && hasAiBody ? 'border-b border-amber-500/20' : ''}`}>
+                  <div className={`flex items-center justify-between bg-amber-500/15 ${aiDrawerOpen && hasAiBody ? 'border-b border-amber-500/20' : ''}`}>
                     <button
                       type="button"
                       disabled={treatingAi}
-                      aria-expanded={isTreated ? aiDrawerOpen : undefined}
+                      aria-expanded={!(!isTreated && hasAiBody) ? aiDrawerOpen : undefined}
                       onClick={() => {
                         if (isTreated) {
                           setAiDrawerOpen((open) => !open);
@@ -1847,9 +1941,9 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                             {t.treatment.aiFailedRetry}
                           </span>
                         )}
-                        {isTreated && (
+                        {(isTreated || !hasAiBody) && (
                           <ChevronDown
-                            className={`w-4 h-4 text-amber-300 transition-transform duration-150 ${
+                            className={`w-4 h-4 shrink-0 text-amber-300 transition-transform duration-150 ${
                               aiDrawerOpen ? 'rotate-180' : ''
                             }`}
                           />
@@ -1862,7 +1956,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                         aria-expanded={aiDrawerOpen}
                         aria-label={t.treatment.treatWithAi}
                         onClick={() => setAiDrawerOpen((open) => !open)}
-                        className="px-3 flex items-center justify-center border-l border-amber-500/20 hover:bg-amber-500/15 text-amber-300 transition cursor-pointer"
+                        className="px-3.5 py-2.5 flex items-center justify-center hover:bg-amber-500/15 text-amber-300 transition cursor-pointer shrink-0"
                       >
                         <ChevronDown
                           className={`w-4 h-4 transition-transform duration-150 ${
@@ -2058,8 +2152,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
       {bulkOpen && (
         <BulkTreatmentModal
           requests={selectableRequests.filter((r) => selectedIds.has(r.id))}
-          onClose={() => setBulkOpen(false)}
+          onClose={() => {
+            try {
+              sessionStorage.removeItem('orm_bulk_draft_v1');
+            } catch {}
+            setBulkOpen(false);
+          }}
           onComplete={(updated) => {
+            try {
+              sessionStorage.removeItem('orm_bulk_draft_v1');
+            } catch {}
             if (onBulkUpdate) onBulkUpdate(updated);
             else updated.forEach(onUpdateRequest);
             setSelectedIds(new Set());

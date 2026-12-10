@@ -7,12 +7,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ApiClient,
+  authorizedFetch,
   clearInflight,
   getAuthHeaders,
   getAuthToken,
   getLocalizedAuthErrorMessage,
+  getTokenExpiresAt,
   isUnauthorizedError,
   normalizeClientError,
+  refreshSessionIfNeeded,
   resetSessionExpiredNotification,
   setAuthToken,
   subscribeSessionExpired,
@@ -509,7 +512,7 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
       }
       check(
         'TreatmentClient.recommendBulk aborts cleanly on 401',
-        isUnauthorizedError(caught) && expiredFired === 1 && fetchCalls <= 3,
+        isUnauthorizedError(caught) && expiredFired === 1 && fetchCalls <= 4,
         `fetchCalls=${fetchCalls}, expiredFired=${expiredFired}`
       );
     } finally {
@@ -545,23 +548,200 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
     }
   }
 
-  // 22. Structural checks across App.tsx, LoginView.tsx, ImportView.tsx, SchoolSessionsView.tsx
+  // 22. Structural checks across App.tsx, LoginView.tsx, ImportView.tsx, SchoolSessionsView.tsx, apiClient.ts
   {
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
     const loginSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'auth', 'LoginView.tsx'), 'utf-8');
     const importSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'imports', 'ImportView.tsx'), 'utf-8');
     const sessionsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'sessions', 'SchoolSessionsView.tsx'), 'utf-8');
+    const apiClientSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'services', 'apiClient.ts'), 'utf-8');
     check(
-      'App & views wire session expiration cleanly without persisting stale banner across reload',
+      'App & views wire authorizedFetch, non-destructive re-auth overlay, and memory-only bearer tokens',
       appSrc.includes('subscribeSessionExpired') &&
         appSrc.includes('handleSessionExpired') &&
         appSrc.includes("setLoginReason('SESSION_EXPIRED')") &&
         appSrc.includes('initialReason={loginReason}') &&
+        appSrc.includes('isReauthOverlay') &&
         !/sessionStorage\.setItem\([^)]*(loginReason|SESSION_EXPIRED)/.test(appSrc) &&
         !/localStorage\.setItem\([^)]*(loginReason|SESSION_EXPIRED)/.test(appSrc) &&
+        !/localStorage\.setItem\([^)]*odak_auth_token/.test(apiClientSrc) &&
+        !/sessionStorage\.setItem\([^)]*odak_auth_token/.test(apiClientSrc) &&
         loginSrc.includes('getLocalizedAuthErrorMessage') &&
-        importSrc.includes('notifySessionExpired') &&
-        sessionsSrc.includes('notifySessionExpired')
+        importSrc.includes('authorizedFetch') &&
+        sessionsSrc.includes('authorizedFetch')
+    );
+  }
+
+  // 23. Silent refresh + transparent retry across concurrent 401s (single-flight refresh, zero expiration emission)
+  {
+    let refreshCalls = 0;
+    let notifyCount = 0;
+    let activeToken = 'stale-token';
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/api/auth/refresh')) {
+        refreshCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        activeToken = 'refreshed-token-xyz';
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            authenticated: true,
+            token: activeToken,
+            expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+          }),
+        } as unknown as Response;
+      }
+      const headers = (init?.headers || {}) as Record<string, string>;
+      const authHeader = headers['Authorization'] || '';
+      if (authHeader !== 'Bearer refreshed-token-xyz') {
+        return { status: 401, ok: false, json: async () => ({ error: 'UNAUTHORIZED' }) } as unknown as Response;
+      }
+      if (target.includes('/api/data')) {
+        return okPayload({ requests: [{ id: 'req-ok' }] }) as unknown as Response;
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ success: true, ok: true, assignedSlots: [] }),
+      } as unknown as Response;
+    };
+
+    resetSessionExpiredNotification();
+    setAuthToken('stale-token', Date.now() + 60 * 60 * 1000);
+    const unsub = subscribeSessionExpired(() => {
+      notifyCount += 1;
+    });
+    try {
+      clearInflight();
+      const [appData, aiRes, treatRes] = await Promise.all([
+        ApiClient.getAppData(),
+        AIClient.suggestGroupMatch('req-ok'),
+        TreatmentClient.setStatus('req-ok', 'UNTREATED'),
+      ]);
+      check(
+        'Concurrent 401s trigger single-flight refresh, update token, retry transparently, and never emit expiry',
+        refreshCalls === 1 &&
+          getAuthToken() === 'refreshed-token-xyz' &&
+          notifyCount === 0 &&
+          (appData.requests || []).length === 1 &&
+          aiRes !== null &&
+          treatRes !== null,
+        `refreshCalls=${refreshCalls}, token=${getAuthToken()}, notifyCount=${notifyCount}`
+      );
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      setAuthToken(null);
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 24. Transient refresh failure (503 or network error) preserves auth token and NEVER triggers session expiration
+  {
+    let notifyCount = 0;
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async (url: RequestInfo | URL) => {
+      if (String(url).includes('/api/auth/refresh')) {
+        throw new TypeError('temporary network drop');
+      }
+      return { status: 401, ok: false, json: async () => ({ error: 'UNAUTHORIZED' }) } as unknown as Response;
+    };
+
+    resetSessionExpiredNotification();
+    setAuthToken('preserved-token', Date.now() + 60 * 60 * 1000);
+    const unsub = subscribeSessionExpired(() => {
+      notifyCount += 1;
+    });
+    try {
+      let caught: any = null;
+      try {
+        await authorizedFetch('/api/data', { method: 'GET' });
+      } catch (e) {
+        caught = e;
+      }
+      check(
+        'Transient refresh failure preserves bearer token and emits no session expiration',
+        caught?.code === 'SERVER_UNAVAILABLE' &&
+          caught?.retryable === true &&
+          getAuthToken() === 'preserved-token' &&
+          notifyCount === 0,
+        `code=${caught?.code}, token=${getAuthToken()}, notifyCount=${notifyCount}`
+      );
+    } finally {
+      unsub();
+      resetSessionExpiredNotification();
+      setAuthToken(null);
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 25. Proactive refresh triggers automatically before token expiry when within 5-minute margin
+  {
+    let refreshCalls = 0;
+    const nextExpiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes('/api/auth/refresh')) {
+        refreshCalls += 1;
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            authenticated: true,
+            token: 'proactive-fresh-token',
+            expiresAt: nextExpiresAt,
+          }),
+        } as unknown as Response;
+      }
+      const headers = (init?.headers || {}) as Record<string, string>;
+      return {
+        status: headers['Authorization'] === 'Bearer proactive-fresh-token' ? 200 : 401,
+        ok: headers['Authorization'] === 'Bearer proactive-fresh-token',
+        json: async () => ({ ok: true }),
+      } as unknown as Response;
+    };
+
+    try {
+      setAuthToken('near-expiry-token', Date.now() + 30_000);
+      const res = await authorizedFetch('/api/ping', { method: 'GET' });
+      const skipped = await refreshSessionIfNeeded(false);
+      check(
+        'Proactive refresh renews near-expiry token before request and skips redundant checks after renewal',
+        refreshCalls === 1 &&
+          res.ok &&
+          getAuthToken() === 'proactive-fresh-token' &&
+          getTokenExpiresAt() === nextExpiresAt &&
+          skipped === 'REFRESHED',
+        `refreshCalls=${refreshCalls}, token=${getAuthToken()}`
+      );
+    } finally {
+      setAuthToken(null);
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
+  // 26. Non-destructive re-auth & draft preservation contracts across App.tsx, RequestsView.tsx, BulkTreatmentModal.tsx
+  {
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
+    const reqSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'requests', 'RequestsView.tsx'), 'utf-8');
+    const bulkSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'requests', 'BulkTreatmentModal.tsx'), 'utf-8');
+    const handleExpiredSlice = appSrc.slice(
+      appSrc.indexOf('const handleSessionExpired'),
+      appSrc.indexOf('useEffect(() => {\n    currentUserRef.current')
+    );
+    check(
+      'App preserves active state on session expiry and views buffer/clear treatment drafts',
+      !handleExpiredSlice.includes('setCurrentUser(null)') &&
+        !handleExpiredSlice.includes('setSelectedRequestForDetail(null)') &&
+        handleExpiredSlice.includes('setReauthRequired(true)') &&
+        appSrc.includes('refreshSessionIfNeeded') &&
+        appSrc.includes('orm_requests_draft_v1') &&
+        appSrc.includes('orm_bulk_draft_v1') &&
+        reqSrc.includes('orm_requests_draft_v1') &&
+        bulkSrc.includes('orm_bulk_draft_v1')
     );
   }
 

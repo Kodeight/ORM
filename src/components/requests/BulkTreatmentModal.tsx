@@ -3,7 +3,14 @@ import { X, Loader2, CheckCircle, RotateCcw } from 'lucide-react';
 import { MakeUpRequest } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { TreatmentClient, RecommendResponse } from '../../services/treatmentClient';
-import { displayLessonTitle, formatGroupWithLevel, isSameStudent } from '../../services/planningManage';
+import {
+  displayLessonTitle,
+  formatGroupWithLevel,
+  isSameStudent,
+  rawSubmittedDate,
+  rawSubmittedGroup,
+  rawSubmittedLesson,
+} from '../../services/planningManage';
 import { ModalShell } from '../layout/ModalShell';
 import { DarkSelect, type DarkSelectOption } from '../layout/DarkSelect';
 
@@ -34,6 +41,32 @@ const rowKey = (s: RowState['selected']) => (s ? `${s.kind}:${s.id}` : '');
  * per-request commits (partial failures preserved), and exported as a
  * contact list. Nothing is fabricated.
  */
+const BULK_DRAFT_KEY = 'orm_bulk_draft_v1';
+
+interface BulkRowDraftOverride {
+  selected: RowState['selected'];
+  reject: boolean;
+  manualStatus?: 'planned_today' | 'planned_other';
+}
+
+function readBulkDraftOverrides(): Record<string, BulkRowDraftOverride> {
+  try {
+    const raw = sessionStorage.getItem(BULK_DRAFT_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, BulkRowDraftOverride>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBulkDraftOverride(id: string, override: BulkRowDraftOverride): void {
+  try {
+    const current = readBulkDraftOverrides();
+    current[id] = override;
+    sessionStorage.setItem(BULK_DRAFT_KEY, JSON.stringify(current));
+  } catch {}
+}
+
 export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests, onClose, onComplete }) => {
   const { t } = useLanguage();
   const [rows, setRows] = useState<RowState[]>(() =>
@@ -199,6 +232,29 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             batchNote = t.bulk.reasonBatchStudentConflict;
           }
 
+          const draftOverride = readBulkDraftOverrides()[data.request.id];
+          if (draftOverride) {
+            if (draftOverride.reject) {
+              selected = null;
+              batchNote = undefined;
+            } else if (draftOverride.manualStatus) {
+              selected = null;
+              batchNote = undefined;
+            } else if (draftOverride.selected) {
+              const candExists =
+                draftOverride.selected.kind === 'slot'
+                  ? eligibleSlots.some((c) => c.slotId === draftOverride.selected!.id)
+                  : eligibleLessons.some((c) => c.lessonId === draftOverride.selected!.id);
+              if (candExists) {
+                selected = draftOverride.selected;
+                batchNote = undefined;
+              }
+            } else {
+              selected = null;
+              batchNote = undefined;
+            }
+          }
+
           return {
             request: data.request,
             phase: 'ready' as const,
@@ -206,8 +262,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
             selected,
             // Never auto-reject: without an eligible session the request
             // simply stays untreated (the administrator may still reject).
-            reject: false,
-            manualStatus: undefined,
+            reject: Boolean(draftOverride?.reject),
+            manualStatus: draftOverride?.manualStatus,
             batchNote,
             error: undefined,
           };
@@ -254,7 +310,18 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
   const setRow = (id: string, patch: Partial<RowState>) => {
     setBulkError(null);
-    setRows((prev) => prev.map((row) => (row.request.id === id ? { ...row, ...patch } : row)));
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.request.id !== id) return row;
+        const nextRow = { ...row, ...patch };
+        writeBulkDraftOverride(id, {
+          selected: nextRow.selected,
+          reject: nextRow.reject,
+          manualStatus: nextRow.manualStatus,
+        });
+        return nextRow;
+      })
+    );
   };
 
   const handleConfirm = async () => {
@@ -299,6 +366,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
         return;
       }
       const res = await TreatmentClient.bulk(items);
+      try {
+        sessionStorage.removeItem(BULK_DRAFT_KEY);
+      } catch {}
       onComplete(res.requests);
       onClose();
     } catch (err: any) {
@@ -320,15 +390,16 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
   // Essential per-student details shared by the desktop table and the mobile
   // cards — identical data, no clipped columns, no horizontal scrolling.
   const missedLabel = (row: RowState) => {
+    const rawLesson = rawSubmittedLesson(row.request);
     if (row.data?.missedLesson?.found) {
       const base =
         `${row.data.missedLesson.lessonTitle || ''}` +
         (typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0
           ? ` (#${row.data.missedLesson.lessonNumber})`
           : '');
-      return base || displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate);
+      return base || (rawLesson ? displayLessonTitle(rawLesson, row.request.missedDate, row.request.missedDateRaw) : '');
     }
-    return displayLessonTitle(row.request.missedLessonTitle, row.request.missedDate);
+    return rawLesson ? displayLessonTitle(rawLesson, row.request.missedDate, row.request.missedDateRaw) : '';
   };
 
   const resolvedGroupHint = (row: RowState): string | null => {
@@ -336,7 +407,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     const cand = row.data?.groupMatch?.candidates?.[0];
     if ((state === 'exact' || state === 'normalized') && cand) {
       const formattedCand = formatGroupWithLevel(cand, row.request.level);
-      const raw = formatGroupWithLevel(row.request.submittedGroup || row.request.regularGroupId || '', row.request.level);
+      const raw = rawSubmittedGroup(row.request);
       if (raw !== formattedCand) return formattedCand;
     }
     return null;
@@ -508,14 +579,16 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                             <p className="text-neutral-400 text-[11px]">{row.request.studentPhone || row.request.studentEmail}</p>
                           </td>
                           <td className="px-3 py-2 text-neutral-300">
-                            <span className="block">{row.request.regularGroupId ? formatGroupWithLevel(row.request.regularGroupId, row.request.level) : '—'}</span>
+                            <span className="block">{rawSubmittedGroup(row.request) || '—'}</span>
                             {resolved && (
                               <span className="block text-[10px] text-emerald-300 mt-0.5">✓ {resolved}</span>
                             )}
                           </td>
                           <td className="px-3 py-2 text-neutral-300">
-                            <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
-                            <span className="block text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</span>
+                            {missedLabel(row) && (
+                              <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
+                            )}
+                            <span className="block text-[11px] text-neutral-400 font-mono">{rawSubmittedDate(row.request) || '—'}</span>
                           </td>
                           <td className="px-3 py-2">{proposedSelect(row)}</td>
                           <td className="px-3 py-2">{statusBadge(row)}</td>
@@ -536,7 +609,7 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                         <div className="min-w-0">
                           <p className="font-bold text-white text-sm truncate">{row.request.studentName}</p>
                           <p className="text-neutral-400 text-[11px] truncate">
-                            {row.request.regularGroupId ? formatGroupWithLevel(row.request.regularGroupId, row.request.level) : '—'} · {row.request.level}
+                            {rawSubmittedGroup(row.request) || '—'} · {row.request.level}
                             {row.request.studentPhone || row.request.studentEmail
                               ? ` · ${row.request.studentPhone || row.request.studentEmail}`
                               : ''}
@@ -548,8 +621,10 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                         <div className="shrink-0">{statusBadge(row)}</div>
                       </div>
                       <div className="text-xs">
-                        <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
-                        <p className="text-[11px] text-neutral-400 font-mono">{row.request.missedDate}</p>
+                        {missedLabel(row) && (
+                          <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
+                        )}
+                        <p className="text-[11px] text-neutral-400 font-mono">{rawSubmittedDate(row.request) || '—'}</p>
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">

@@ -24,9 +24,16 @@ export interface AuthenticatedUser {
 interface LoginViewProps {
   onLoginSuccess: (user: AuthenticatedUser) => void;
   initialReason?: 'SESSION_EXPIRED' | null;
+  isReauthOverlay?: boolean;
+  onSwitchAccount?: () => void;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialReason = null }) => {
+export const LoginView: React.FC<LoginViewProps> = ({
+  onLoginSuccess,
+  initialReason = null,
+  isReauthOverlay = false,
+  onSwitchAccount,
+}) => {
   const { t } = useLanguage();
   const shouldReduceMotion = useReducedMotion();
 
@@ -153,13 +160,25 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialRea
   };
 
   return (
-    <div className="min-h-lvh bg-[#08080A] text-neutral-100 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-x-clip select-none">
+    <div
+      className={
+        isReauthOverlay
+          ? 'fixed inset-0 z-50 bg-black/80 backdrop-blur-md text-neutral-100 flex flex-col justify-center items-center p-4 sm:p-6 overflow-y-auto select-none'
+          : 'min-h-lvh bg-[#08080A] text-neutral-100 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-x-clip select-none'
+      }
+      role={isReauthOverlay ? 'dialog' : undefined}
+      aria-modal={isReauthOverlay ? true : undefined}
+    >
       {/* Refined subtle German ambient accents */}
-      <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-neutral-900 via-red-600 to-amber-500/80" />
-      <div className="hidden sm:block absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
-      {/* Gold ambient glow: desktop-only. On the installed iPhone PWA it
-          bled into the bottom safe area as an unwanted gold band. */}
-      <div className="hidden sm:block absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
+      {!isReauthOverlay && (
+        <>
+          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-neutral-900 via-red-600 to-amber-500/80" />
+          <div className="hidden sm:block absolute -top-32 -left-32 w-80 h-80 bg-red-600/5 rounded-full blur-3xl pointer-events-none" />
+          {/* Gold ambient glow: desktop-only. On the installed iPhone PWA it
+              bled into the bottom safe area as an unwanted gold band. */}
+          <div className="hidden sm:block absolute -bottom-32 -right-32 w-80 h-80 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
+        </>
+      )}
 
       <motion.div
         initial={false}
@@ -304,9 +323,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialRea
             </div>
 
             {errorMessage && (
-              <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-                <span>{errorMessage}</span>
+              <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+                <div className="space-y-1">
+                  <span>{errorMessage}</span>
+                  {isReauthOverlay && (
+                    <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                      {t.auth.reauthPreservedNote}
+                    </p>
+                  )}
+                </div>
               </div>
             )}
 
@@ -372,6 +398,15 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, initialRea
                   </>
                 )}
               </button>
+              {isReauthOverlay && onSwitchAccount && (
+                <button
+                  type="button"
+                  onClick={onSwitchAccount}
+                  className="w-full mt-2 py-2 px-3 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white text-[11px] font-semibold transition cursor-pointer"
+                >
+                  {t.auth.switchAccountLogout}
+                </button>
+              )}
             </form>
           </div>
         )}

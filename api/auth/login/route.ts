@@ -1,13 +1,14 @@
 import {
-  createSession,
+  createSessionAsync,
   verifyCredentialsAsync,
-} from '@/src/server/auth.ts';
+} from '../../../src/server/auth.ts';
+import { buildSessionCookieHeaders } from '../../../src/server/sessionHttp.ts';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * POST /api/auth/login
- * Standalone route handler with async DB verification.
+ * Standalone route handler with async DB verification and persistent iframe-compatible cookies.
  */
 export async function POST(req: Request) {
   try {
@@ -36,15 +37,21 @@ export async function POST(req: Request) {
       );
     }
 
-    const session = createSession(authResult.user);
+    const session = await createSessionAsync(authResult.user);
     const headers = new Headers();
-    headers.append(
-      'Set-Cookie',
-      `odak_session=${session.token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=86400`
-    );
+    for (const cookie of buildSessionCookieHeaders(req, session)) {
+      headers.append('Set-Cookie', cookie);
+    }
 
     return Response.json(
-      { success: true, user: session.user, token: session.token, message: 'Authentification réussie.' },
+      {
+        success: true,
+        user: session.user,
+        token: session.token,
+        expiresAt: session.expiresAt,
+        refreshExpiresAt: session.refreshExpiresAt,
+        message: 'Authentification réussie.',
+      },
       { headers }
     );
   } catch {

@@ -3,24 +3,19 @@
  * Frontend client for the server-side Gemini intelligence layer.
  * No keys, no secrets — all AI calls go through authenticated /api/ai routes.
  */
-import { createUnauthorizedError, getAuthHeaders, notifySessionExpired } from './apiClient.ts';
+import { authorizedFetch } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import { RequestIntelligenceCounts } from './aiAnalysisUtils.ts';
 
 async function postAI<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`/api/ai${path}`, {
+  const res = await authorizedFetch(`/api/ai${path}`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    credentials: 'include',
     body: JSON.stringify(body),
   });
-  if (res.status === 401) {
-    notifySessionExpired();
-    throw createUnauthorizedError();
-  }
   const json = await res.json().catch(() => null);
   if (!res.ok || !json) {
     const err = new Error((json?.error as string) || 'AI_REQUEST_FAILED');
+    (err as any).status = res.status;
     (err as any).serverMessage = json?.message;
     (err as any).analysis = json?.analysis;
     throw err;
@@ -144,11 +139,7 @@ export interface BatchTreatResponse {
 
 export class AIClient {
   static async getStatus(): Promise<AIStatusResponse> {
-    const res = await fetch('/api/ai/status', { headers: getAuthHeaders(), credentials: 'include' });
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
+    const res = await authorizedFetch('/api/ai/status', { method: 'GET' });
     if (!res.ok) throw new Error('AI_STATUS_FAILED');
     return res.json();
   }
@@ -199,19 +190,14 @@ export class AIClient {
     patch: Record<string, string>,
     baseUpdatedAt?: string
   ): Promise<{ success: boolean; lesson: import('../types/index.ts').TimetableSlot }> {
-    const res = await fetch('/api/timetable/lessons/update', {
+    const res = await authorizedFetch('/api/timetable/lessons/update', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      credentials: 'include',
       body: JSON.stringify({ lessonId, schoolSessionId, patch, baseUpdatedAt }),
     });
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
     const json = await res.json().catch(() => null);
     if (!res.ok || !json) {
       const err = new Error((json as any)?.error || 'LESSON_UPDATE_FAILED');
+      (err as any).status = res.status;
       (err as any).serverMessage = (json as any)?.message;
       (err as any).current = (json as any)?.current;
       throw err;
@@ -230,10 +216,8 @@ export class AIClient {
     },
     onEvent: (ev: AgentStreamEvent) => void
   ): Promise<AgentTurnResult> {
-    const res = await fetch('/api/ai/agent/chat', {
+    const res = await authorizedFetch('/api/ai/agent/chat', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      credentials: 'include',
       signal: params.signal,
       body: JSON.stringify({
         message: params.message,
@@ -245,13 +229,10 @@ export class AIClient {
       }),
     });
 
-    if (res.status === 401) {
-      notifySessionExpired();
-      throw createUnauthorizedError();
-    }
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
       const err = new Error(errJson?.error || 'AGENT_FAILED');
+      (err as any).status = res.status;
       (err as any).serverMessage =
         errJson?.message ||
         (res.status === 504 || res.status === 502 || res.status === 503

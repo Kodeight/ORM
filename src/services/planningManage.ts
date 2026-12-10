@@ -875,6 +875,38 @@ export function displayLessonTitle(title: string, missedDate: string, missedDate
   return out;
 }
 
+/** Exact group string as submitted by the student (never rewritten with level prefixes). */
+export function rawSubmittedGroup(
+  req: Pick<MakeUpRequest, 'submittedGroup' | 'regularGroupId'>
+): string {
+  return (req.submittedGroup || req.regularGroupId || '').trim();
+}
+
+/**
+ * Exact missed-lesson string as submitted by the student, excluding date-derived
+ * placeholders (`missedLessonFromDate`) and synthetic import fallbacks.
+ */
+export function rawSubmittedLesson(
+  req: Pick<MakeUpRequest, 'missedLessonRaw' | 'missedLessonTitle' | 'missedLessonFromDate' | 'missedDateRaw'>
+): string {
+  if (req.missedLessonFromDate) return '';
+  if (typeof req.missedLessonRaw === 'string') {
+    return req.missedLessonRaw.trim();
+  }
+  const title = (req.missedLessonTitle || '').trim();
+  if (!title || title === 'Cours raté' || title === 'Séance ratée') return '';
+  const rawDate = (req.missedDateRaw || '').trim();
+  if (rawDate && title === rawDate) return '';
+  return title;
+}
+
+/** Exact missed-date string as submitted by the student (falls back to missedDate only if missedDateRaw is absent). */
+export function rawSubmittedDate(
+  req: Pick<MakeUpRequest, 'missedDateRaw' | 'missedDate'>
+): string {
+  return (req.missedDateRaw ?? req.missedDate ?? '').trim();
+}
+
 /**
  * Level compatibility across form/planning/slot spellings: case, surrounding
  * and internal whitespace (`A 1`), and sublevel suffixes are ignored, so
@@ -1443,6 +1475,10 @@ export function reconcileImport(
     ) {
       merged.missedDates = [...incoming.missedDates];
       changedLabels.push('Dates manquées');
+    }
+    if (Boolean(incoming.missedLessonFromDate) !== Boolean(existing.missedLessonFromDate)) {
+      merged.missedLessonFromDate = incoming.missedLessonFromDate;
+      if (!changedLabels.includes('Cours manqué')) changedLabels.push('Cours manqué');
     }
     if (changedLabels.length > 0) {
       // A stale group suggestion follows the old group — drop it so a fresh

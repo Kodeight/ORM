@@ -33,9 +33,12 @@ export interface AuthenticatedUser {
 
 export interface UserSession {
   token: string;
+  refreshToken?: string;
+  sessionId?: string;
   user: AuthenticatedUser;
   createdAt: number;
   expiresAt: number;
+  refreshExpiresAt?: number;
 }
 
 export interface DatabaseUserRecord {
@@ -64,23 +67,39 @@ export const DEFAULT_ADMIN_EMAIL = 'odak.pedago.assistance@gmail.com';
 export const DEFAULT_ADMIN_NAME = 'ODAK Pedago';
 export const DEFAULT_ADMIN_ROLE = 'Administrateur';
 
-// Session TTL: 24 hours
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+// Access session TTL: 7 days; Persistent refresh TTL: 365 days (sliding renewal on activity; only cleared on explicit logout)
+export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const REFRESH_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 // Rate limiting store: identifier -> { attempts: number, lockedUntil: number }
 const loginAttemptTracker = new Map<string, { attempts: number; lockedUntil: number }>();
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
-// In-memory hot cache for sessions
+// In-memory hot cache for active sessions and explicitly revoked session IDs
 const memorySessionStore = new Map<string, UserSession>();
+const revokedSessionIds = new Set<string>();
+const MAX_REVOKED_CACHE = 5000;
 
-// Secret key for HMAC token signing (persists across serverless container reloads)
-const SIGNING_SECRET = process.env.SESSION_SECRET || process.env.DATABASE_URL || 'odak-rattrapage-auth-secret-2026-secure';
+function markSessionRevokedInMemory(sessionId: string | undefined): void {
+  if (!sessionId) return;
+  if (revokedSessionIds.size >= MAX_REVOKED_CACHE) {
+    const oldest = revokedSessionIds.values().next().value;
+    if (oldest) revokedSessionIds.delete(oldest);
+  }
+  revokedSessionIds.add(sessionId);
+}
+
+// Secret key for HMAC token signing (env secret first, DB-derived deterministic key second, CSPRNG fallback third)
+const rawDbUrl = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
+const SIGNING_SECRET =
+  process.env.SESSION_SECRET?.trim() ||
+  (rawDbUrl
+    ? crypto.createHash('sha256').update(`${rawDbUrl}::odak-session-hmac-v1`).digest('hex')
+    : crypto.randomBytes(32).toString('hex'));
 
 // PostgreSQL Pool for Neon
 let pgPool: pg.Pool | null = null;
-const rawDbUrl = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
 
 if (rawDbUrl) {
   try {
@@ -125,6 +144,10 @@ export async function ensureDatabaseTables(): Promise<void> {
 
       CREATE TABLE IF NOT EXISTS user_sessions (
         token TEXT PRIMARY KEY,
+        session_id TEXT,
+        refresh_token TEXT,
+        refresh_expires_at BIGINT,
+        revoked BOOLEAN NOT NULL DEFAULT FALSE,
         user_id TEXT NOT NULL,
         email TEXT NOT NULL,
         name TEXT NOT NULL,
@@ -143,9 +166,13 @@ export async function ensureDatabaseTables(): Promise<void> {
       );
     `);
 
-    // Idempotent profile-management migrations (safe to re-run on every boot).
+    // Idempotent migrations (safe to re-run on every boot).
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`).catch(() => {});
     await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`).catch(() => {});
+    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS session_id TEXT`).catch(() => {});
+    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_token TEXT`).catch(() => {});
+    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_expires_at BIGINT`).catch(() => {});
+    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked BOOLEAN NOT NULL DEFAULT FALSE`).catch(() => {});
 
     // Row Level Security lockdown (best-effort, never blocks boot or login).
     await applyRowLevelSecurity((sql) => pgPool.query(sql)).catch(() => {});
@@ -801,18 +828,37 @@ export function verifyCredentials(loginInput: string, passwordInput: string): Au
   return null;
 }
 
+interface SignedTokenClaims {
+  sid: string;
+  typ?: 'access' | 'refresh';
+  uid?: string;
+  email: string;
+  name: string;
+  role: string;
+  iat?: number;
+  exp: number;
+}
+
 /**
- * Sign session token cryptographically with HMAC-SHA256.
+ * Sign session or refresh token cryptographically with HMAC-SHA256.
  * Guarantees stateless validation across all Vercel Serverless Function invocations.
  */
-function signToken(sessionId: string, user: AuthenticatedUser, expiresAt: number): string {
+function signToken(
+  sessionId: string,
+  user: AuthenticatedUser,
+  expiresAt: number,
+  typ: 'access' | 'refresh' = 'access',
+  createdAt = Date.now()
+): string {
   const payload = Buffer.from(
     JSON.stringify({
       sid: sessionId,
+      typ,
       uid: user.id || user.email,
       email: user.email,
       name: user.name,
       role: user.role,
+      iat: createdAt,
       exp: expiresAt,
     })
   ).toString('base64url');
@@ -821,12 +867,8 @@ function signToken(sessionId: string, user: AuthenticatedUser, expiresAt: number
   return `${payload}.${hmac}`;
 }
 
-/**
- * Verifies HMAC-SHA256 signature and returns validated session data.
- */
-function verifyToken(token: string): UserSession | null {
+function decodeVerifiedClaims(token: string | undefined): SignedTokenClaims | null {
   if (!token || typeof token !== 'string') return null;
-
   const parts = token.split('.');
   if (parts.length !== 2) return null;
 
@@ -841,70 +883,139 @@ function verifyToken(token: string): UserSession | null {
   }
 
   try {
-    const data = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf-8'));
-    if (!data || typeof data.exp !== 'number' || Date.now() > data.exp) {
+    const data = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf-8')) as SignedTokenClaims;
+    if (!data || typeof data.exp !== 'number' || typeof data.email !== 'string') {
       return null;
     }
-
-    return {
-      token,
-      user: {
-        id: data.uid,
-        name: data.name,
-        email: data.email,
-        role: data.role,
-      },
-      createdAt: data.exp - SESSION_TTL_MS,
-      expiresAt: data.exp,
-    };
+    return data;
   } catch {
     return null;
   }
 }
 
 /**
- * Create a new active session, both in persistent storage and signed token.
+ * Verifies HMAC-SHA256 signature and returns validated access session data.
  */
-export function createSession(user: AuthenticatedUser): UserSession {
-  const sessionId = crypto.randomBytes(24).toString('hex');
+function verifyToken(token: string): UserSession | null {
+  const data = decodeVerifiedClaims(token);
+  if (!data) return null;
+  if (data.typ === 'refresh') return null;
+  if (data.sid && revokedSessionIds.has(data.sid)) return null;
+  if (Date.now() > data.exp) return null;
+
+  return {
+    token,
+    sessionId: data.sid,
+    user: {
+      id: data.uid,
+      name: data.name,
+      email: data.email,
+      role: data.role,
+    },
+    createdAt: typeof data.iat === 'number' ? data.iat : data.exp - SESSION_TTL_MS,
+    expiresAt: data.exp,
+  };
+}
+
+function persistSessionToDb(session: UserSession): Promise<void> {
+  if (!pgPool) return Promise.resolve();
+  return pgPool
+    .query(
+      `INSERT INTO user_sessions (token, session_id, refresh_token, refresh_expires_at, revoked, user_id, email, name, role, expires_at, created_at)
+       VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (token) DO UPDATE SET
+         session_id = EXCLUDED.session_id,
+         refresh_token = EXCLUDED.refresh_token,
+         refresh_expires_at = EXCLUDED.refresh_expires_at,
+         expires_at = EXCLUDED.expires_at,
+         revoked = FALSE`,
+      [
+        session.token,
+        session.sessionId || null,
+        session.refreshToken || null,
+        session.refreshExpiresAt || null,
+        session.user.id || session.user.email,
+        session.user.email,
+        session.user.name,
+        session.user.role,
+        session.expiresAt,
+        session.createdAt,
+      ]
+    )
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+/**
+ * Create a new active session with a long-lived refresh token.
+ */
+export function createSession(user: AuthenticatedUser, existingSessionId?: string): UserSession {
+  const sessionId = existingSessionId || crypto.randomBytes(24).toString('hex');
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
+  const refreshExpiresAt = now + REFRESH_SESSION_TTL_MS;
 
-  const signedToken = signToken(sessionId, user, expiresAt);
+  const signedToken = signToken(sessionId, user, expiresAt, 'access', now);
+  const refreshToken = signToken(sessionId, user, refreshExpiresAt, 'refresh', now);
 
   const session: UserSession = {
     token: signedToken,
+    refreshToken,
+    sessionId,
     user,
     createdAt: now,
     expiresAt,
+    refreshExpiresAt,
   };
 
   memorySessionStore.set(signedToken, session);
+  void persistSessionToDb(session);
 
-  // Asynchronously record session in Neon PostgreSQL if available
-  if (pgPool) {
-    pgPool.query(
-      `INSERT INTO user_sessions (token, user_id, email, name, role, expires_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (token) DO NOTHING`,
-      [signedToken, user.id || user.email, user.email, user.name, user.role, expiresAt, now]
-    ).catch(() => {});
-  }
+  return session;
+}
+
+export async function createSessionAsync(user: AuthenticatedUser, existingSessionId?: string): Promise<UserSession> {
+  const sessionId = existingSessionId || crypto.randomBytes(24).toString('hex');
+  const now = Date.now();
+  const expiresAt = now + SESSION_TTL_MS;
+  const refreshExpiresAt = now + REFRESH_SESSION_TTL_MS;
+
+  const signedToken = signToken(sessionId, user, expiresAt, 'access', now);
+  const refreshToken = signToken(sessionId, user, refreshExpiresAt, 'refresh', now);
+
+  const session: UserSession = {
+    token: signedToken,
+    refreshToken,
+    sessionId,
+    user,
+    createdAt: now,
+    expiresAt,
+    refreshExpiresAt,
+  };
+
+  memorySessionStore.set(signedToken, session);
+  await persistSessionToDb(session);
 
   return session;
 }
 
 /**
- * Validates a session token via cryptographic HMAC verification and database lookup.
+ * Validates a session token via cryptographic HMAC verification and revocation checks.
  * Operates reliably across all Vercel serverless containers.
  */
 export function validateSession(token: string | undefined): UserSession | null {
   if (!token) return null;
 
+  const claims = decodeVerifiedClaims(token);
+  if (claims?.sid && revokedSessionIds.has(claims.sid)) {
+    memorySessionStore.delete(token);
+    return null;
+  }
+
   // 1. Check in-memory hot cache
   const inMemory = memorySessionStore.get(token);
   if (inMemory) {
-    if (Date.now() > inMemory.expiresAt) {
+    if (Date.now() > inMemory.expiresAt || (inMemory.sessionId && revokedSessionIds.has(inMemory.sessionId))) {
       memorySessionStore.delete(token);
       return null;
     }
@@ -919,6 +1030,140 @@ export function validateSession(token: string | undefined): UserSession | null {
   }
 
   return null;
+}
+
+async function isSessionRevokedInDb(sessionId?: string, token?: string): Promise<boolean> {
+  if (!pgPool || (!sessionId && !token)) return false;
+  try {
+    await ensureDatabaseTables();
+    const res = await pgPool.query(
+      `SELECT revoked FROM user_sessions
+       WHERE ($1::text IS NOT NULL AND session_id = $1 AND revoked = TRUE)
+          OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2) AND revoked = TRUE)
+       LIMIT 1`,
+      [sessionId || null, token || null]
+    );
+    if (res.rows.length > 0) {
+      if (sessionId) markSessionRevokedInMemory(sessionId);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function validateSessionAsync(token: string | undefined): Promise<UserSession | null> {
+  const session = validateSession(token);
+  if (!session) return null;
+  if (pgPool && (await isSessionRevokedInDb(session.sessionId, token))) {
+    if (token) memorySessionStore.delete(token);
+    return null;
+  }
+  return session;
+}
+
+export type RefreshSessionResult =
+  | { status: 'ok'; session: UserSession }
+  | { status: 'invalid' }
+  | { status: 'transient_error' };
+
+/**
+ * Refreshes an active or recently-expired session using a valid persistent refresh token
+ * (or a non-revoked access token within the refresh window). Never reports 'invalid'
+ * on transient database connection errors so users are never signed out by blips.
+ */
+export async function refreshSessionAsync(input: {
+  refreshToken?: string;
+  accessToken?: string;
+}): Promise<RefreshSessionResult> {
+  const candidates = [
+    { token: input.refreshToken, allowTypes: ['refresh'] as const },
+    { token: input.accessToken, allowTypes: ['access', undefined] as const },
+  ];
+
+  let matchedClaims: SignedTokenClaims | null = null;
+  let matchedRawToken: string | undefined;
+
+  for (const cand of candidates) {
+    if (!cand.token) continue;
+    const claims = decodeVerifiedClaims(cand.token);
+    if (!claims) continue;
+    if (!(cand.allowTypes as readonly (string | undefined)[]).includes(claims.typ)) continue;
+    const now = Date.now();
+    if (claims.typ === 'refresh') {
+      if (now > claims.exp) continue;
+    } else {
+      // Allow silent recovery of a signed access token within the refresh window
+      // (as long as the session was not explicitly logged out/revoked).
+      const issuedAt = typeof claims.iat === 'number' ? claims.iat : claims.exp - SESSION_TTL_MS;
+      if (now > issuedAt + REFRESH_SESSION_TTL_MS) continue;
+    }
+    matchedClaims = claims;
+    matchedRawToken = cand.token;
+    break;
+  }
+
+  if (!matchedClaims) {
+    return { status: 'invalid' };
+  }
+
+  if (matchedClaims.sid && revokedSessionIds.has(matchedClaims.sid)) {
+    return { status: 'invalid' };
+  }
+
+  if (pgPool) {
+    try {
+      await ensureDatabaseTables();
+      const revCheck = await pgPool.query(
+        `SELECT revoked FROM user_sessions
+         WHERE ($1::text IS NOT NULL AND session_id = $1 AND revoked = TRUE)
+            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2) AND revoked = TRUE)
+         LIMIT 1`,
+        [matchedClaims.sid || null, matchedRawToken || null]
+      );
+      if (revCheck.rows.length > 0) {
+        markSessionRevokedInMemory(matchedClaims.sid);
+        return { status: 'invalid' };
+      }
+
+      const dbUser = await findUserByLoginAsync(matchedClaims.email);
+      if (dbUser && (dbUser.status === 'disabled' || dbUser.status === 'inactive')) {
+        markSessionRevokedInMemory(matchedClaims.sid);
+        return { status: 'invalid' };
+      }
+      const hydratedUser: AuthenticatedUser = dbUser
+        ? {
+            id: dbUser.id,
+            name: dbUser.name,
+            email: dbUser.email,
+            role: dbUser.role || matchedClaims.role || DEFAULT_ADMIN_ROLE,
+            status: dbUser.status,
+            avatarUrl: dbUser.avatarUrl ?? undefined,
+          }
+        : {
+            id: matchedClaims.uid,
+            name: matchedClaims.name,
+            email: matchedClaims.email,
+            role: matchedClaims.role || DEFAULT_ADMIN_ROLE,
+          };
+
+      const fresh = await createSessionAsync(hydratedUser, matchedClaims.sid);
+      return { status: 'ok', session: fresh };
+    } catch (err) {
+      console.error('[auth] Transient DB error during session refresh:', err);
+      return { status: 'transient_error' };
+    }
+  }
+
+  const fallbackUser: AuthenticatedUser = {
+    id: matchedClaims.uid,
+    name: matchedClaims.name,
+    email: matchedClaims.email,
+    role: matchedClaims.role || DEFAULT_ADMIN_ROLE,
+  };
+  const fresh = createSession(fallbackUser, matchedClaims.sid);
+  return { status: 'ok', session: fresh };
 }
 
 /**
@@ -954,15 +1199,56 @@ export async function refreshSessionUserFromDb(user: AuthenticatedUser): Promise
 }
 
 /**
- * Invalidates and destroys a session.
+ * Invalidates and destroys a session (access + refresh tokens).
  */
-export function invalidateSession(token: string | undefined): boolean {
-  if (!token) return false;
+export function invalidateSession(token: string | undefined, refreshToken?: string | undefined): boolean {
+  if (!token && !refreshToken) return false;
 
-  memorySessionStore.delete(token);
+  const claimsA = decodeVerifiedClaims(token);
+  const claimsB = decodeVerifiedClaims(refreshToken);
+  const sid = claimsA?.sid || claimsB?.sid || null;
+
+  if (token) memorySessionStore.delete(token);
+  if (sid) markSessionRevokedInMemory(sid);
 
   if (pgPool) {
-    pgPool.query(`DELETE FROM user_sessions WHERE token = $1`, [token]).catch(() => {});
+    pgPool
+      .query(
+        `UPDATE user_sessions SET revoked = TRUE
+         WHERE ($1::text IS NOT NULL AND (token = $1 OR refresh_token = $1))
+            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2))
+            OR ($3::text IS NOT NULL AND session_id = $3)`,
+        [token || null, refreshToken || null, sid]
+      )
+      .catch(() => {});
+  }
+
+  return true;
+}
+
+export async function invalidateSessionAsync(
+  token: string | undefined,
+  refreshToken?: string | undefined
+): Promise<boolean> {
+  if (!token && !refreshToken) return false;
+
+  const claimsA = decodeVerifiedClaims(token);
+  const claimsB = decodeVerifiedClaims(refreshToken);
+  const sid = claimsA?.sid || claimsB?.sid || null;
+
+  if (token) memorySessionStore.delete(token);
+  if (sid) markSessionRevokedInMemory(sid);
+
+  if (pgPool) {
+    await pgPool
+      .query(
+        `UPDATE user_sessions SET revoked = TRUE
+         WHERE ($1::text IS NOT NULL AND (token = $1 OR refresh_token = $1))
+            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2))
+            OR ($3::text IS NOT NULL AND session_id = $3)`,
+        [token || null, refreshToken || null, sid]
+      )
+      .catch(() => {});
   }
 
   return true;

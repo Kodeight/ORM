@@ -30,11 +30,9 @@ import {
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from './services/schedulingEngine';
 import {
   ApiClient,
-  getAuthHeaders,
+  authorizedFetch,
   isUnauthorizedError,
-  notifySessionExpired,
   resetSessionExpiredNotification,
-  setAuthToken,
   subscribeSessionExpired,
 } from './services/apiClient';
 import { AuthenticatedUser } from './server/auth';
@@ -58,7 +56,9 @@ export default function App() {
   const [isVerifyingSession, setIsVerifyingSession] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [loginReason, setLoginReason] = useState<'SESSION_EXPIRED' | null>(null);
+  const [reauthRequired, setReauthRequired] = useState(false);
   const currentUserRef = useRef<AuthenticatedUser | null>(null);
+  const reauthRequiredRef = useRef(false);
   const isLoggingOutRef = useRef(false);
   const expirationHandledRef = useRef(false);
 
@@ -293,16 +293,10 @@ export default function App() {
     syncInFlightRef.current = true;
     setIsRefreshing(true);
     try {
-      const res = await fetch('/api/sheets/sync', {
+      const res = await authorizedFetch('/api/sheets/sync', {
         method: 'POST',
-        headers: getAuthHeaders(),
-        credentials: 'include',
         body: JSON.stringify({ schoolSessionId: syncSession.id }),
       });
-      if (res.status === 401) {
-        notifySessionExpired();
-        return;
-      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         const errorCode = data?.error;
@@ -351,7 +345,9 @@ export default function App() {
         showToast(`Synchronisation terminée : ${parts.join(', ')}.`, 'success');
       }
     } catch (err: any) {
-      showToast(`Synchronisation impossible (${err?.message || 'réseau'}).`, 'error');
+      if (!isUnauthorizedError(err)) {
+        showToast(`Synchronisation impossible (${err?.message || 'réseau'}).`, 'error');
+      }
     } finally {
       setIsRefreshing(false);
       syncInFlightRef.current = false;
@@ -373,24 +369,20 @@ export default function App() {
   }, []);
 
   // Centralized single-fire session-expiration handler:
-  // Clears auth token, stops polling/refreshes, clears stale workspace modal/detail
-  // state, and redirects cleanly once to LoginView with a clear expiration banner.
+  // Preserves active workspace, open modals, and mid-treatment drafts underneath
+  // a non-destructive re-authentication overlay instead of unmounting the UI.
   const handleSessionExpired = useCallback(() => {
     if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) {
       return;
     }
     expirationHandledRef.current = true;
-    currentUserRef.current = null;
-    setAuthToken(null);
+    reauthRequiredRef.current = true;
     syncInFlightRef.current = false;
     setIsRefreshing(false);
     loadFailuresRef.current = 0;
     setPollPaused(false);
-    setDataError(null);
-    setSelectedRequestForDetail(null);
-    setIsAgentOpen(false);
+    setReauthRequired(true);
     setLoginReason('SESSION_EXPIRED');
-    setCurrentUser(null);
   }, []);
 
   useEffect(() => {
@@ -401,16 +393,45 @@ export default function App() {
     return subscribeSessionExpired(handleSessionExpired);
   }, [handleSessionExpired]);
 
+  // Proactive silent session keepalive: renews cookies/tokens before expiry
+  // on periodic activity, tab return, and network reconnect without interrupting work.
+  useEffect(() => {
+    if (!currentUser) return;
+    const keepAlive = () => {
+      if (!currentUserRef.current || isLoggingOutRef.current || reauthRequiredRef.current || expirationHandledRef.current) {
+        return;
+      }
+      void ApiClient.refreshSessionIfNeeded(true);
+    };
+    const interval = setInterval(keepAlive, 10 * 60 * 1000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        keepAlive();
+      }
+    };
+    window.addEventListener('online', keepAlive);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('online', keepAlive);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [currentUser]);
+
   // Background polling every 30 seconds & window focus refresh for live dashboard updates
   useEffect(() => {
-    if (!currentUser || pollPaused) return;
+    if (!currentUser || pollPaused || reauthRequired) return;
     const interval = setInterval(() => {
-      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) return;
+      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current || reauthRequiredRef.current) return;
       void loadPersistedData();
     }, 30000);
 
     const handleFocus = () => {
-      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) return;
+      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current || reauthRequiredRef.current) return;
       void loadPersistedData();
     };
 
@@ -419,7 +440,7 @@ export default function App() {
       clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [currentUser, pollPaused]);
+  }, [currentUser, pollPaused, reauthRequired]);
 
   // 1. Initial Session Verification (Server-Side)
   useEffect(() => {
@@ -577,15 +598,25 @@ export default function App() {
 
   // Authentication Handlers
   const handleLoginSuccess = (user: AuthenticatedUser) => {
+    const previousEmail = currentUserRef.current?.email?.toLowerCase() || '';
+    const nextEmail = (user.email || '').toLowerCase();
+    const resumingSameUser = Boolean(reauthRequiredRef.current && previousEmail && previousEmail === nextEmail);
+
     isLoggingOutRef.current = false;
     expirationHandledRef.current = false;
+    reauthRequiredRef.current = false;
     resetSessionExpiredNotification();
+    setReauthRequired(false);
     setLoginReason(null);
     currentUserRef.current = user;
     loadFailuresRef.current = 0;
     setPollPaused(false);
     setDataError(null);
-    setDataReady(false);
+    if (!resumingSameUser) {
+      setSelectedRequestForDetail(null);
+      setIsAgentOpen(false);
+      setDataReady(false);
+    }
     setCurrentUser(user);
     void loadPersistedData();
     showToast(
@@ -598,6 +629,8 @@ export default function App() {
   const handleLogout = async () => {
     isLoggingOutRef.current = true;
     expirationHandledRef.current = false;
+    reauthRequiredRef.current = false;
+    setReauthRequired(false);
     setLoginReason(null);
     setSelectedRequestForDetail(null);
     setIsAgentOpen(false);
@@ -606,6 +639,14 @@ export default function App() {
     setPollPaused(false);
     currentUserRef.current = null;
     setCurrentUser(null);
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.removeItem('orm_requests_draft_v1');
+        window.sessionStorage.removeItem('orm_bulk_draft_v1');
+      }
+    } catch {
+      /* ignore restricted storage */
+    }
     try {
       await ApiClient.logout();
     } finally {
@@ -1396,6 +1437,16 @@ export default function App() {
             <span>{toastMessage.text}</span>
           </div>
         </div>
+      )}
+
+      {/* Non-destructive Re-authentication Overlay (keeps open modals & drafts intact) */}
+      {reauthRequired && (
+        <LoginView
+          isReauthOverlay
+          onLoginSuccess={handleLoginSuccess}
+          initialReason={loginReason}
+          onSwitchAccount={handleLogout}
+        />
       )}
     </div>
   );
