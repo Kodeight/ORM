@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckCircle2,
-  Clock,
+  ArrowUp,
   Mic,
   MicOff,
-  Phone,
-  PhoneOff,
+  RotateCcw,
+  Square,
   X,
 } from 'lucide-react';
 import { AmbientField, AmbientState } from './AmbientField';
@@ -22,15 +21,94 @@ export type VoiceCallState =
   | 'error'
   | 'closing';
 
+export const VOICE_CAPTION_MAX_LINES = 3;
+
+/**
+ * Wraps live spoken text into clean word-boundary lines and strictly keeps at most
+ * `maxLines` (3) lines — shifting older lines upward and discarding lines past
+ * the 3-line limit so captions stay compact like Gemini Voice.
+ */
+export function computeRollingVoiceLines(
+  text: string,
+  maxLines = VOICE_CAPTION_MAX_LINES,
+  maxCharsPerLine = 42
+): string[] {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const safeMaxLines = Math.max(1, maxLines);
+  const safeMaxChars = Math.max(16, maxCharsPerLine);
+
+  const words = clean.split(' ');
+  const wrapped: string[] = [];
+  let currentLine = '';
+
+  for (const word of words) {
+    if (!currentLine) {
+      if (word.length <= safeMaxChars) {
+        currentLine = word;
+      } else {
+        for (let i = 0; i < word.length; i += safeMaxChars) {
+          const slice = word.slice(i, i + safeMaxChars);
+          if (slice.length === safeMaxChars && i + safeMaxChars < word.length) {
+            wrapped.push(slice);
+          } else {
+            currentLine = slice;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (currentLine.length + 1 + word.length <= safeMaxChars) {
+      currentLine = `${currentLine} ${word}`;
+    } else {
+      wrapped.push(currentLine);
+      if (word.length <= safeMaxChars) {
+        currentLine = word;
+      } else {
+        currentLine = '';
+        for (let i = 0; i < word.length; i += safeMaxChars) {
+          const slice = word.slice(i, i + safeMaxChars);
+          if (slice.length === safeMaxChars && i + safeMaxChars < word.length) {
+            wrapped.push(slice);
+          } else {
+            currentLine = slice;
+          }
+        }
+      }
+    }
+  }
+  if (currentLine) {
+    wrapped.push(currentLine);
+  }
+
+  return wrapped.slice(-safeMaxLines);
+}
+
+/**
+ * Computes progressive word reveal for spoken replies synced to playback progress (0..1).
+ */
+export function sliceTextBySpeechProgress(text: string, progress: number): string {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (progress >= 0.98) return clean;
+  const words = clean.split(' ');
+  if (words.length <= 2) return clean;
+  const clamped = Math.max(0.06, Math.min(1, Number.isFinite(progress) ? progress : 1));
+  const count = Math.max(1, Math.min(words.length, Math.ceil(words.length * clamped)));
+  return words.slice(0, count).join(' ');
+}
+
 interface VoiceModeViewProps {
   callState: VoiceCallState;
   callError: string | null;
   callMuted: boolean;
-  callElapsedSec: number;
   callMicLevel: number;
   callOutputLevel: number;
   callUserCaption: string;
   callAssistantCaption: string;
+  speechProgress?: number;
+  hasActiveCapture?: boolean;
   callActiveTool: {
     label: string;
     status: 'running' | 'done' | 'error';
@@ -38,7 +116,8 @@ interface VoiceModeViewProps {
   onToggleMute: () => void;
   onEndCall: (notice?: string) => void;
   onRetryCall: () => void;
-  formatCallDuration: (secs: number) => string;
+  onCommitSpeech?: () => void;
+  onInterruptSpeaking?: () => void;
 }
 
 const SVG_W = 360;
@@ -59,7 +138,6 @@ function buildHarmonicWavePath(opts: {
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const x = t * SVG_W;
-    // Smooth Hanning-style envelope so ends taper effortlessly into the background
     const envelope = Math.sin(Math.PI * t) ** 1.65;
     const primary = Math.sin(t * Math.PI * freq + phase + phaseOffset);
     const harmonic = Math.sin(t * Math.PI * (freq * 1.85) - phase * 1.2 + phaseOffset * 0.7) * 0.38;
@@ -79,26 +157,43 @@ function buildHarmonicWavePath(opts: {
 }
 
 /**
- * Integrated fluid organic voice field in ORM's brand identity (red / crimson / orange / amber).
- * Zero concentric ring clichés, zero loading spinners, zero off-brand blue/cyan accents.
+ * Minimal Ambient ORM Voice interface:
+ * - Zero call/hang-up icons
+ * - Zero status pill badges
+ * - Unboxed rolling 3-line assistant caption area (older lines shift up and discard cleanly)
  */
 export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
   callState,
   callError,
   callMuted,
-  callElapsedSec,
   callMicLevel,
   callOutputLevel,
   callUserCaption,
   callAssistantCaption,
+  speechProgress = 1,
+  hasActiveCapture = false,
   callActiveTool,
   onToggleMute,
   onEndCall,
   onRetryCall,
-  formatCallDuration,
+  onCommitSpeech,
+  onInterruptSpeaking,
 }) => {
   const { t } = useLanguage();
   const [wavePhase, setWavePhase] = useState(0);
+  const captionAreaRef = useRef<HTMLDivElement>(null);
+  const [maxCharsPerLine, setMaxCharsPerLine] = useState(42);
+
+  useEffect(() => {
+    const updateWidth = () => {
+      const w = captionAreaRef.current?.clientWidth || (typeof window !== 'undefined' ? Math.min(380, window.innerWidth - 40) : 340);
+      setMaxCharsPerLine(Math.max(26, Math.min(54, Math.floor(w / 8.2))));
+    };
+    updateWidth();
+    if (typeof window === 'undefined') return;
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, []);
 
   const isUserActivelySpeaking =
     callState === 'listening' && !callMuted && callMicLevel > 0.04;
@@ -186,7 +281,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
       ? t.agent.userSpeaking
       : t.agent.callListening;
 
-  // Dynamic harmonic wave amplitudes per real state (zero fake peaks when muted/error)
   const mainAmp =
     callState === 'error' || callState === 'closing'
       ? 0
@@ -233,36 +327,30 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
 
   const controlsDisabled = callState === 'connecting' || callState === 'closing';
 
+  const revealedAssistantText = useMemo(() => {
+    if (!callAssistantCaption) return '';
+    return sliceTextBySpeechProgress(callAssistantCaption, speechProgress);
+  }, [callAssistantCaption, speechProgress]);
+
+  const rollingAssistantLines = useMemo(
+    () => computeRollingVoiceLines(revealedAssistantText, VOICE_CAPTION_MAX_LINES, maxCharsPerLine),
+    [revealedAssistantText, maxCharsPerLine]
+  );
+
+  const rollingUserLines = useMemo(
+    () =>
+      rollingAssistantLines.length === 0 && callUserCaption
+        ? computeRollingVoiceLines(callUserCaption, 2, maxCharsPerLine)
+        : [],
+    [rollingAssistantLines.length, callUserCaption, maxCharsPerLine]
+  );
+
   return (
     <div className="orm-voice-stage relative flex-1 min-h-0 flex flex-col justify-between overflow-hidden text-white">
       <AmbientField state={ambientState} micLevel={callMicLevel} outputLevel={callOutputLevel} />
 
-      {/* Minimal Top Bar */}
-      <div className="relative z-10 flex items-center justify-between px-4 pt-3 pb-2 shrink-0">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/15 bg-white/[0.06] backdrop-blur-md text-[11px] font-medium text-slate-200">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              callState === 'error'
-                ? 'bg-red-500'
-                : callState === 'connecting' || callState === 'reconnecting'
-                ? 'bg-amber-400 animate-pulse'
-                : callState === 'thinking'
-                ? 'bg-orange-400 animate-pulse'
-                : callState === 'speaking'
-                ? 'bg-red-500 animate-pulse'
-                : callState === 'muted' || callState === 'closing'
-                ? 'bg-neutral-500'
-                : 'bg-red-400'
-            }`}
-          />
-          <span>{t.agent.voiceChatLabel}</span>
-          {callState !== 'connecting' && callState !== 'error' && callState !== 'idle' && (
-            <span className="font-mono text-slate-300 border-l border-white/15 pl-2 tabular-nums">
-              {formatCallDuration(callElapsedSec)}
-            </span>
-          )}
-        </div>
-
+      {/* Minimal Borderless Top Control (exit button only, zero badges) */}
+      <div className="pwa-header-safe relative z-10 flex items-center justify-end px-4 pt-3 pb-2 shrink-0">
         <button
           type="button"
           onClick={() => onEndCall()}
@@ -274,10 +362,9 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
         </button>
       </div>
 
-      {/* Organic Volumetric Aura & Harmonic Wave Field */}
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-5 py-4 gap-5">
+      {/* Ambient Centered Volumetric Aura, Harmonic Wave & Unboxed Rolling 3-Line Display */}
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-5 py-2 gap-5">
         <div className="relative w-full max-w-[360px] h-48 flex items-center justify-center select-none">
-          {/* Diffused volumetric ORM crimson / orange aurora (no ring outlines) */}
           <div
             className="absolute inset-x-4 inset-y-2 transition-transform duration-200 ease-out pointer-events-none"
             style={{
@@ -306,7 +393,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
             />
           </div>
 
-          {/* Harmonic fluid wave ribbons */}
           <svg
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
             className="relative z-10 w-full h-full overflow-visible"
@@ -327,10 +413,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
                 <stop offset="82%" stopColor="#dc2626" />
                 <stop offset="100%" stopColor="rgba(220, 38, 38, 0)" />
               </linearGradient>
-              <linearGradient id="ormWaveVeil" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="rgba(220, 38, 38, 0.24)" />
-                <stop offset="100%" stopColor="rgba(234, 88, 12, 0)" />
-              </linearGradient>
               <filter id="ormWaveGlow" x="-15%" y="-35%" width="130%" height="170%">
                 <feGaussianBlur stdDeviation="3.2" result="blur" />
                 <feMerge>
@@ -340,7 +422,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               </filter>
             </defs>
 
-            {/* Luminous ember glow aura path */}
             {callState !== 'error' && (
               <path
                 d={wavePath1}
@@ -353,7 +434,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               />
             )}
 
-            {/* Tertiary delicate orange/amber filament */}
             <path
               d={wavePath3}
               fill="none"
@@ -363,7 +443,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               opacity={callState === 'muted' || callState === 'error' ? 0.18 : 0.55}
             />
 
-            {/* Secondary crimson harmonic ribbon */}
             <path
               d={wavePath2}
               fill="none"
@@ -373,7 +452,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               opacity={callState === 'muted' || callState === 'error' ? 0.24 : 0.72}
             />
 
-            {/* Primary glowing harmonic horizon */}
             <path
               d={wavePath1}
               fill="none"
@@ -386,8 +464,8 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
           </svg>
         </div>
 
-        {/* Status label & active ORM tool readout */}
-        <div className="text-center space-y-2 max-w-xs">
+        {/* Clean Unboxed Status Text */}
+        <div className="text-center space-y-1 max-w-xs">
           <div className="text-sm font-medium tracking-tight text-white">
             {callState === 'error' ? (
               <span className="text-red-400 text-xs leading-relaxed">
@@ -397,98 +475,127 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               statusText
             )}
           </div>
-
-          {callActiveTool && callState !== 'error' && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-white/15 bg-white/[0.06] backdrop-blur-md text-[11px] text-slate-200">
-              {callActiveTool.status === 'running' ? (
-                <Clock className="w-3 h-3 text-amber-400 animate-pulse" />
-              ) : callActiveTool.status === 'error' ? (
-                <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              )}
-              <span>{callActiveTool.label}</span>
+          {callActiveTool && callState === 'thinking' && (
+            <div className="text-[11px] text-slate-400 tracking-tight">
+              {callActiveTool.label}
             </div>
           )}
         </div>
 
-        {/* Live transcript captions */}
+        {/* Unboxed Rolling 3-Line Dynamic Spoken Reply Display */}
         {callState !== 'error' && (
-          <div className="w-full max-w-md rounded-2xl border border-white/12 bg-white/[0.04] backdrop-blur-md p-3.5 space-y-2 text-xs min-h-[82px]">
-            {callUserCaption || callAssistantCaption ? (
-              <>
-                {callUserCaption && (
-                  <div className="text-slate-200 leading-relaxed">
-                    <span className="font-semibold text-amber-400 mr-1.5">
-                      {t.agent.callCaptionYou}:
-                    </span>
-                    <span>{callUserCaption}</span>
+          <div
+            ref={captionAreaRef}
+            data-testid="orm-voice-rolling-lines"
+            className="w-full max-w-md min-h-[72px] h-[72px] px-2 flex flex-col justify-end items-center overflow-hidden select-none"
+          >
+            {rollingAssistantLines.length > 0 ? (
+              <div className="w-full flex flex-col justify-end items-center space-y-0.5">
+                {rollingAssistantLines.map((line, idx) => {
+                  const total = rollingAssistantLines.length;
+                  const fadeClass =
+                    total === 3 && idx === 0
+                      ? 'text-slate-400/80'
+                      : total >= 2 && idx < total - 1
+                      ? 'text-slate-200/90'
+                      : 'text-white';
+                  return (
+                    <div
+                      key={`${total}-${idx}-${line}`}
+                      className={`w-full text-center text-[13px] sm:text-sm leading-6 truncate transition-all duration-200 ${fadeClass}`}
+                    >
+                      {line}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : rollingUserLines.length > 0 ? (
+              <div className="w-full flex flex-col justify-end items-center space-y-0.5">
+                {rollingUserLines.map((line, idx) => (
+                  <div
+                    key={`u-${idx}-${line}`}
+                    className="w-full text-center text-xs leading-5 text-slate-300/85 truncate transition-opacity duration-200"
+                  >
+                    {line}
                   </div>
-                )}
-                {callAssistantCaption && (
-                  <div className="text-white leading-relaxed">
-                    <span className="font-semibold text-red-400 mr-1.5">
-                      {t.agent.callCaptionAssistant}:
-                    </span>
-                    <span>{callAssistantCaption}</span>
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="text-[11px] text-slate-300/80 text-center leading-relaxed py-2">
-                {t.agent.callLiveReadOnlyHint}
-              </p>
-            )}
+                ))}
+              </div>
+            ) : null}
           </div>
         )}
       </div>
 
-      {/* Bottom Controls: Mute/Unmute & End Call (unified on shell background, zero seam) */}
-      <div className="relative z-10 flex flex-col items-center gap-3 px-4 pt-2 pb-[max(18px,env(safe-area-inset-bottom))] shrink-0">
+      {/* Bottom Clean Circular Controls (mute, commit/interrupt, exit) */}
+      <div className="relative z-10 flex flex-col items-center gap-3 px-4 pt-2 pb-[max(22px,env(safe-area-inset-bottom))] shrink-0">
         {callState === 'error' ? (
           <div className="flex items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => onEndCall()}
-              className="px-4 py-2.5 rounded-full border border-white/15 bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 text-xs font-medium min-h-[44px] transition-colors"
+              className="px-4 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-slate-200 text-xs font-medium min-h-[44px] transition-colors cursor-pointer"
             >
               {t.agent.callBackToChat}
             </button>
             <button
               type="button"
               onClick={onRetryCall}
-              className="px-5 py-2.5 rounded-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-2 min-h-[44px] transition-colors shadow-lg shadow-red-600/25"
+              className="px-5 py-2.5 rounded-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-2 min-h-[44px] transition-colors shadow-lg shadow-red-600/25 cursor-pointer"
             >
-              <Phone className="w-4 h-4" />
-              <span>{t.agent.callRetryBtn}</span>
+              <RotateCcw className="w-4 h-4" />
+              <span>{t.agent.retryMsg}</span>
             </button>
           </div>
         ) : (
           <div className="flex items-center justify-center gap-5">
+            {/* Mic Mute / Unmute */}
             <button
               type="button"
               disabled={controlsDisabled}
               onClick={onToggleMute}
               title={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
               aria-label={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
-              className={`w-13 h-13 rounded-full border backdrop-blur-md flex items-center justify-center transition-all disabled:opacity-40 ${
+              className={`w-13 h-13 rounded-full flex items-center justify-center transition-all disabled:opacity-40 cursor-pointer ${
                 callMuted
-                  ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
-                  : 'bg-white/[0.1] border-white/15 text-white hover:bg-white/[0.18]'
+                  ? 'bg-amber-500/25 text-amber-200'
+                  : 'bg-white/[0.1] text-white hover:bg-white/[0.18]'
               }`}
             >
               {callMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
             </button>
 
+            {/* Quick Commit / Interrupt Action */}
+            {callState === 'speaking' && onInterruptSpeaking ? (
+              <button
+                type="button"
+                onClick={onInterruptSpeaking}
+                title={t.agent.voiceInterrupt}
+                aria-label={t.agent.voiceInterrupt}
+                className="w-13 h-13 rounded-full bg-white/[0.14] hover:bg-white/[0.22] text-white flex items-center justify-center transition-all cursor-pointer"
+              >
+                <Square className="w-4 h-4 fill-current" />
+              </button>
+            ) : callState === 'listening' && !callMuted && hasActiveCapture && onCommitSpeech ? (
+              <button
+                type="button"
+                onClick={onCommitSpeech}
+                title={t.agent.voiceSendNow}
+                aria-label={t.agent.voiceSendNow}
+                className="w-13 h-13 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-all shadow-lg shadow-red-600/30 cursor-pointer"
+              >
+                <ArrowUp className="w-5 h-5" />
+              </button>
+            ) : null}
+
+            {/* Exit Voice Mode */}
             <button
               type="button"
               disabled={callState === 'closing'}
-              onClick={() => onEndCall(t.agent.callEndedNotice)}
-              title={t.agent.callHangupBtn}
-              aria-label={t.agent.callHangupBtn}
-              className="w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white shadow-xl shadow-red-600/30 flex items-center justify-center transition-transform active:scale-95"
+              onClick={() => onEndCall()}
+              title={t.agent.callBackToChat}
+              aria-label={t.agent.callBackToChat}
+              className="w-13 h-13 rounded-full bg-white/[0.1] hover:bg-red-600 disabled:opacity-50 text-white flex items-center justify-center transition-colors cursor-pointer"
             >
-              <PhoneOff className="w-6 h-6" />
+              <X className="w-5 h-5" />
             </button>
           </div>
         )}

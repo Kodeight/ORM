@@ -22,6 +22,7 @@ import {
   analyzeRequest,
   checkAIRateLimit,
   explainSchedulingOutcome,
+  formatReplyForSpeech,
   getGeminiConfigState,
   getGeminiModel,
   GeminiError,
@@ -30,6 +31,7 @@ import {
   runORMAgentTurn,
   suggestGroupMatch,
   summarizeWorkload,
+  synthesizeVoiceSpeech,
   transcribeVoiceAudio,
   validateAgentAttachments,
   ValidatedAgentAttachment,
@@ -868,6 +870,253 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       return res.status(status).json({
         error: code,
         message: err instanceof GeminiError ? err.message : 'Transcription vocale indisponible.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/tts — Server-side speech synthesis via gemini-3.8-flash-lite-tts (v1beta).
+   */
+  router.post('/agent/tts', requireAuth, async (req, res) => {
+    const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`tts:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        error: 'AI_RATE_LIMITED',
+        message: 'Trop de requêtes audio. Réessayez dans un instant.',
+      });
+    }
+    const { text, language, voiceName } = req.body || {};
+    if (typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'MISSING_TEXT', message: 'Texte requis pour la synthèse vocale.' });
+    }
+    try {
+      const out = await synthesizeVoiceSpeech(text, {
+        language: language === 'en' ? 'en' : 'fr',
+        voiceName:
+          voiceName === 'Puck' || voiceName === 'Charon' || voiceName === 'Kore' || voiceName === 'Fenrir' || voiceName === 'Zephyr'
+            ? voiceName
+            : 'Kore',
+      });
+      return res.json({ success: true, ...out });
+    } catch (err: any) {
+      const code = err instanceof GeminiError ? err.code : 'GEMINI_UNAVAILABLE';
+      const status =
+        code === 'GEMINI_NOT_CONFIGURED'
+          ? 503
+          : code === 'GEMINI_BAD_RESPONSE'
+          ? 400
+          : code === 'GEMINI_RATE_LIMITED'
+          ? 429
+          : 502;
+      console.warn(`[ai/agent/tts] failed (${code}):`, err?.message || 'unknown');
+      return res.status(status).json({
+        error: code,
+        message: err instanceof GeminiError ? err.message : 'Synthèse vocale indisponible.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/ai/agent/voice-turn — Atomic end-to-end voice turn:
+   * 1) Transcribe captured user audio (gemini-3.5-transcribe) or accept transcript text
+   * 2) Execute full grounded ORM AI turn (runORMAgentTurn + ORM tools + conversation history)
+   * 3) Format concise spoken text and synthesize WAV audio (gemini-3.8-flash-lite-tts v1beta)
+   */
+  router.post('/agent/voice-turn', requireAuth, async (req, res) => {
+    const authUser = ((req as any).user || { email: 'admin@odak.local', name: 'Admin', role: 'Administrateur' }) as AuthenticatedUser;
+    const userKey = String(authUser.email || (req as any).ip || 'ai');
+    const rl = checkAIRateLimit(`voiceturn:${userKey}`);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        error: 'AI_RATE_LIMITED',
+        message: 'Trop de requêtes vocales. Réessayez dans un instant.',
+      });
+    }
+
+    const { audioBase64, mimeType, transcript: rawTranscript, history, activeSessionId, language } = req.body || {};
+    const lang: 'fr' | 'en' = language === 'en' ? 'en' : 'fr';
+
+    const hasAudio = typeof audioBase64 === 'string' && audioBase64.trim().length > 0;
+    const hasText = typeof rawTranscript === 'string' && rawTranscript.trim().length > 0;
+    if (!hasAudio && !hasText) {
+      return res.status(400).json({
+        error: 'MISSING_AUDIO',
+        message: lang === 'en' ? 'Audio recording is required.' : 'Enregistrement audio requis.',
+      });
+    }
+
+    const abortController = new AbortController();
+    let finished = false;
+    res.on('close', () => {
+      if (!finished && !res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    try {
+      let userTranscript = hasText ? rawTranscript.trim() : '';
+      let transcribeModel = 'text-input';
+
+      if (!userTranscript && hasAudio) {
+        try {
+          const tx = await transcribeVoiceAudio(audioBase64, String(mimeType || 'audio/webm'), {
+            language: lang,
+          });
+          userTranscript = tx.transcript.trim();
+          transcribeModel = tx.model;
+        } catch (txErr: any) {
+          if (
+            txErr instanceof GeminiError &&
+            txErr.code === 'GEMINI_BAD_RESPONSE' &&
+            txErr.message.includes('Aucune parole')
+          ) {
+            finished = true;
+            return res.json({
+              success: true,
+              noSpeech: true,
+              transcript: '',
+              replyText: '',
+              speechText: '',
+              audioBase64: null,
+              audioMimeType: null,
+              toolSteps: [],
+              artifacts: {},
+            });
+          }
+          throw txErr;
+        }
+      }
+
+      if (!userTranscript) {
+        finished = true;
+        return res.json({
+          success: true,
+          noSpeech: true,
+          transcript: '',
+          replyText: '',
+          speechText: '',
+          audioBase64: null,
+          audioMimeType: null,
+          toolSteps: [],
+          artifacts: {},
+        });
+      }
+
+      const cleanHistory: AgentConversationMessage[] = Array.isArray(history)
+        ? history
+            .filter(
+              (h: unknown): h is AgentConversationMessage =>
+                Boolean(h && typeof h === 'object' && ((h as any).role === 'user' || (h as any).role === 'assistant') && typeof (h as any).text === 'string')
+            )
+            .slice(-14)
+        : [];
+
+      const artifacts: AgentArtifacts = {};
+      const requestedSessionId =
+        typeof activeSessionId === 'string' && activeSessionId.trim() ? activeSessionId.trim() : undefined;
+      let activeSessionCode: string | undefined;
+      if (requestedSessionId) {
+        try {
+          const snap = await getAppDataAsync(`agv-sess-${Date.now().toString(36)}`);
+          activeSessionCode = snap.schoolSessions.find((s) => s.id === requestedSessionId)?.shortCode || undefined;
+        } catch {
+          /* fallback cleanly without session short code */
+        }
+      }
+
+      const ctx: AgentToolContext = {
+        user: authUser,
+        activeSessionId: requestedSessionId,
+        activeSessionCode,
+        language: lang,
+        artifacts,
+      };
+
+      const agentRes = await runORMAgentTurn({
+        message: userTranscript,
+        history: cleanHistory,
+        toolContext: ctx,
+        todayAlgiers: getTodayInAlgiers(),
+        tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+        executeTool: (name, args, c) => executeAgentTool(name, args, c),
+        signal: abortController.signal,
+        voiceMode: true,
+      });
+
+      if (abortController.signal.aborted) {
+        finished = true;
+        return;
+      }
+
+      const replyText = agentRes.text || '';
+      let speechText = formatReplyForSpeech(replyText);
+      let ttsAudioBase64: string | null = null;
+      let ttsMimeType: string | null = null;
+      let ttsModel: string | null = null;
+      let ttsWarning: string | undefined;
+
+      if (speechText) {
+        try {
+          const ttsOut = await synthesizeVoiceSpeech(replyText, {
+            language: lang,
+            voiceName: 'Kore',
+          });
+          ttsAudioBase64 = ttsOut.audioBase64;
+          ttsMimeType = ttsOut.mimeType;
+          speechText = ttsOut.speechText;
+          ttsModel = ttsOut.model;
+        } catch (ttsErr: any) {
+          ttsWarning =
+            ttsErr instanceof GeminiError
+              ? ttsErr.message
+              : lang === 'en'
+              ? 'Voice audio playback unavailable.'
+              : 'Synthèse audio indisponible pour ce tour.';
+          console.warn('[ai/agent/voice-turn] TTS warning (text still returned):', ttsWarning);
+        }
+      }
+
+      finished = true;
+      return res.json({
+        success: true,
+        noSpeech: false,
+        transcript: userTranscript,
+        transcribeModel,
+        replyText,
+        speechText,
+        audioBase64: ttsAudioBase64,
+        audioMimeType: ttsMimeType,
+        ttsModel,
+        ttsWarning,
+        model: agentRes.model,
+        toolSteps: agentRes.toolSteps,
+        artifacts: agentRes.artifacts,
+      });
+    } catch (err: any) {
+      finished = true;
+      if (err?.name === 'AbortError' || abortController.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      const code = err instanceof GeminiError ? err.code : 'VOICE_TURN_FAILED';
+      const status =
+        code === 'GEMINI_NOT_CONFIGURED'
+          ? 503
+          : code === 'GEMINI_RATE_LIMITED' || code === 'GEMINI_QUOTA_EXHAUSTED'
+          ? 429
+          : code === 'GEMINI_BAD_RESPONSE'
+          ? 400
+          : 502;
+      console.warn(`[ai/agent/voice-turn] failed (${code}):`, err?.message || 'unknown');
+      return res.status(status).json({
+        error: code,
+        message:
+          err instanceof GeminiError
+            ? err.message
+            : lang === 'en'
+            ? 'Voice turn processing failed. Please try again.'
+            : 'Le traitement vocal a échoué. Réessayez.',
       });
     }
   });

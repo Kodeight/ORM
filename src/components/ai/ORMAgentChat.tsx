@@ -9,8 +9,7 @@ import React, {
 import {
   X,
   Send,
-  Phone,
-  PhoneOff,
+  AudioLines,
   Paperclip,
   SquarePen,
   ArrowDown,
@@ -36,15 +35,8 @@ import {
   AgentConfirmResponse,
   AgentMakeupProposalView,
   AgentToolStep,
-  LiveVoiceTokenResponse,
 } from '../../services/aiClient';
-import {
-  base64ToInt16,
-  computeAudioLevel,
-  int16ToBase64,
-  pcm16ToFloat32,
-  LIVE_OUTPUT_SAMPLE_RATE,
-} from '../../services/liveVoiceAudio';
+import { computeAudioLevel } from '../../services/liveVoiceAudio';
 import {
   ChatAttachmentView,
   ChatMessage,
@@ -205,11 +197,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const [callState, setCallState] = useState<VoiceCallState>('idle');
   const [callError, setCallError] = useState<string | null>(null);
   const [callMuted, setCallMuted] = useState(false);
-  const [callElapsedSec, setCallElapsedSec] = useState(0);
   const [callMicLevel, setCallMicLevel] = useState(0);
   const [callOutputLevel, setCallOutputLevel] = useState(0);
   const [callUserCaption, setCallUserCaption] = useState('');
   const [callAssistantCaption, setCallAssistantCaption] = useState('');
+  const [speechProgress, setSpeechProgress] = useState(1);
+  const [hasActiveCapture, setHasActiveCapture] = useState(false);
   const [callActiveTool, setCallActiveTool] = useState<{
     label: string;
     status: 'running' | 'done' | 'error';
@@ -229,15 +222,23 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
 
-  // Live voice refs
-  const liveWsRef = useRef<WebSocket | null>(null);
-  const liveAudioCtxRef = useRef<AudioContext | null>(null);
-  const liveMicStreamRef = useRef<MediaStream | null>(null);
-  const liveProcessorRef = useRef<ScriptProcessorNode | null>(null);
-  const livePlaybackCtxRef = useRef<AudioContext | null>(null);
-  const liveNextPlayTimeRef = useRef<number>(0);
-  const liveMutedRef = useRef<boolean>(false);
-  const liveCallClosedRef = useRef<boolean>(false);
+  // Voice mode capture, VAD & playback refs
+  const voiceMicStreamRef = useRef<MediaStream | null>(null);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceRecordedChunksRef = useRef<Blob[]>([]);
+  const voiceAnalyserCtxRef = useRef<AudioContext | null>(null);
+  const voiceMonitorTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const voiceOutputCtxRef = useRef<AudioContext | null>(null);
+  const voiceOutputSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const voiceAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const voiceOutputRafRef = useRef<number>(0);
+  const voiceTurnAbortRef = useRef<AbortController | null>(null);
+  const voiceManualCommitRef = useRef<boolean>(false);
+  const voiceDiscardStopRef = useRef<boolean>(false);
+  const voiceHasSpeechRef = useRef<boolean>(false);
+  const voiceMutedRef = useRef<boolean>(false);
+  const voiceClosedRef = useRef<boolean>(true);
+  const voicePlaybackResolveRef = useRef<(() => void) | null>(null);
 
   const userEmailKey = currentUser?.email?.trim().toLowerCase() || null;
   const conversationsRef = useRef<ArchivedConversation[]>([]);
@@ -262,7 +263,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   }, [currentUser?.avatarUrl]);
 
   useEffect(() => {
-    liveMutedRef.current = callMuted;
+    voiceMutedRef.current = callMuted;
   }, [callMuted]);
 
   const pushHistoryToServer = useCallback(
@@ -534,22 +535,6 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     };
   }, [isOpen]);
 
-  // Call elapsed timer
-  useEffect(() => {
-    if (
-      !isVoiceMode ||
-      callState === 'idle' ||
-      callState === 'error' ||
-      callState === 'closing'
-    ) {
-      return;
-    }
-    const timer = setInterval(() => {
-      setCallElapsedSec((prev) => prev + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [isVoiceMode, callState]);
-
   const snapScrollToBottomImmediate = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -648,102 +633,622 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [isOpen, isArchiveOpen, isVoiceMode, onClose]);
 
-  const cleanupLiveVoice = useCallback(() => {
-    liveCallClosedRef.current = true;
-    if (liveWsRef.current) {
+  const stopVoiceOutputPlayback = useCallback(() => {
+    if (voiceOutputRafRef.current) {
+      cancelAnimationFrame(voiceOutputRafRef.current);
+      voiceOutputRafRef.current = 0;
+    }
+    if (voiceOutputSourceRef.current) {
       try {
-        if (liveWsRef.current.readyState === WebSocket.OPEN) {
-          liveWsRef.current.send(JSON.stringify({ type: 'hangup' }));
-        }
-        liveWsRef.current.close(1000, 'Hangup');
+        voiceOutputSourceRef.current.onended = null;
+        voiceOutputSourceRef.current.stop();
+        voiceOutputSourceRef.current.disconnect();
       } catch {
         /* ignore */
       }
-      liveWsRef.current = null;
+      voiceOutputSourceRef.current = null;
     }
-    if (liveProcessorRef.current) {
+    if (voiceAudioElRef.current) {
       try {
-        liveProcessorRef.current.disconnect();
+        voiceAudioElRef.current.onended = null;
+        voiceAudioElRef.current.onerror = null;
+        voiceAudioElRef.current.pause();
+        voiceAudioElRef.current.removeAttribute('src');
       } catch {
         /* ignore */
       }
-      liveProcessorRef.current = null;
     }
-    if (liveAudioCtxRef.current) {
-      try {
-        void liveAudioCtxRef.current.close();
-      } catch {
-        /* ignore */
-      }
-      liveAudioCtxRef.current = null;
-    }
-    if (liveMicStreamRef.current) {
-      liveMicStreamRef.current.getTracks().forEach((track) => track.stop());
-      liveMicStreamRef.current = null;
-    }
-    if (livePlaybackCtxRef.current) {
-      try {
-        void livePlaybackCtxRef.current.close();
-      } catch {
-        /* ignore */
-      }
-      livePlaybackCtxRef.current = null;
-    }
-    liveNextPlayTimeRef.current = 0;
-    setCallMicLevel(0);
     setCallOutputLevel(0);
+    setSpeechProgress(1);
+    if (voicePlaybackResolveRef.current) {
+      const res = voicePlaybackResolveRef.current;
+      voicePlaybackResolveRef.current = null;
+      res();
+    }
   }, []);
+
+  const stopVoiceCaptureOnly = useCallback((discardAudio = true) => {
+    if (voiceMonitorTimerRef.current) {
+      clearInterval(voiceMonitorTimerRef.current);
+      voiceMonitorTimerRef.current = null;
+    }
+    if (voiceRecorderRef.current) {
+      voiceDiscardStopRef.current = discardAudio;
+      try {
+        if (voiceRecorderRef.current.state !== 'inactive') {
+          voiceRecorderRef.current.stop();
+        }
+      } catch {
+        /* ignore */
+      }
+      voiceRecorderRef.current = null;
+    }
+    if (voiceAnalyserCtxRef.current) {
+      try {
+        void voiceAnalyserCtxRef.current.close();
+      } catch {
+        /* ignore */
+      }
+      voiceAnalyserCtxRef.current = null;
+    }
+    voiceRecordedChunksRef.current = [];
+    voiceHasSpeechRef.current = false;
+    setHasActiveCapture(false);
+    setCallMicLevel(0);
+  }, []);
+
+  const cleanupVoiceSession = useCallback(() => {
+    voiceClosedRef.current = true;
+    if (voiceTurnAbortRef.current) {
+      voiceTurnAbortRef.current.abort();
+      voiceTurnAbortRef.current = null;
+    }
+    stopVoiceCaptureOnly(true);
+    stopVoiceOutputPlayback();
+    if (voiceMicStreamRef.current) {
+      voiceMicStreamRef.current.getTracks().forEach((track) => track.stop());
+      voiceMicStreamRef.current = null;
+    }
+    if (voiceOutputCtxRef.current) {
+      try {
+        void voiceOutputCtxRef.current.close();
+      } catch {
+        /* ignore */
+      }
+      voiceOutputCtxRef.current = null;
+    }
+  }, [stopVoiceCaptureOnly, stopVoiceOutputPlayback]);
+
+  useEffect(() => {
+    if (!isOpen && isVoiceMode) {
+      cleanupVoiceSession();
+      setIsVoiceMode(false);
+      setCallState('idle');
+      setCallError(null);
+    }
+  }, [isOpen, isVoiceMode, cleanupVoiceSession]);
 
   useEffect(() => {
     return () => {
-      cleanupLiveVoice();
+      cleanupVoiceSession();
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((tr) => tr.stop());
       }
     };
-  }, [cleanupLiveVoice]);
+  }, [cleanupVoiceSession]);
 
-  const enqueueLivePlayback = useCallback((base64Pcm: string) => {
-    if (!base64Pcm || liveCallClosedRef.current) return;
+  /**
+   * Synchronously unlocks mobile iOS/Android WebAudio & HTMLAudio playback
+   * inside the user's tap gesture so async TTS replies play aloud without blocking.
+   */
+  const unlockVoicePlaybackSync = useCallback(() => {
+    if (typeof window === 'undefined') return;
     try {
-      let ctx = livePlaybackCtxRef.current;
-      if (!ctx || ctx.state === 'closed') {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        ctx = new AudioCtx({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
-        livePlaybackCtxRef.current = ctx;
-        liveNextPlayTimeRef.current = ctx.currentTime;
-      }
-      if (ctx.state === 'suspended') {
-        void ctx.resume();
-      }
-      const int16 = base64ToInt16(base64Pcm);
-      if (int16.length === 0) return;
-      const float32 = pcm16ToFloat32(int16);
-      setCallOutputLevel(computeAudioLevel(float32));
-
-      const buffer = ctx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
-      buffer.getChannelData(0).set(float32);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      const startAt = Math.max(ctx.currentTime, liveNextPlayTimeRef.current);
-      source.start(startAt);
-      liveNextPlayTimeRef.current = startAt + buffer.duration;
-      source.onended = () => {
-        if (ctx && liveNextPlayTimeRef.current <= ctx.currentTime + 0.05) {
-          setCallOutputLevel(0);
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        if (!voiceOutputCtxRef.current || voiceOutputCtxRef.current.state === 'closed') {
+          voiceOutputCtxRef.current = new AudioCtx();
         }
-      };
+        const ctx = voiceOutputCtxRef.current;
+        if (ctx.state === 'suspended') {
+          void ctx.resume();
+        }
+        const silentBuf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+      }
     } catch {
-      /* ignore audio decode frame */
+      /* ignore WebAudio unlock fallback */
+    }
+    try {
+      if (typeof Audio !== 'undefined') {
+        if (!voiceAudioElRef.current) {
+          const el = new Audio();
+          el.setAttribute('playsinline', 'true');
+          voiceAudioElRef.current = el;
+        }
+        const el = voiceAudioElRef.current;
+        el.muted = true;
+        el.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          void p
+            .then(() => {
+              el.pause();
+              el.muted = false;
+              el.removeAttribute('src');
+            })
+            .catch(() => {
+              el.muted = false;
+            });
+        } else {
+          el.muted = false;
+        }
+      }
+    } catch {
+      /* ignore HTMLAudio unlock fallback */
     }
   }, []);
 
-  const attachLiveMicCapture = useCallback(
-    async (sendAudioBase64: (b64: string) => void) => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error(t.agent.voiceUnsupported);
+  const pickSupportedVoiceMimeType = (): string => {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+    ];
+    return candidates.find((c) => MediaRecorder.isTypeSupported(c)) || '';
+  };
+
+  const playVoiceWavAudio = useCallback(
+    async (audioBase64: string, audioMimeType?: string | null): Promise<void> => {
+      if (!audioBase64 || voiceClosedRef.current) return;
+      stopVoiceOutputPlayback();
+
+      const normMime = (audioMimeType || 'audio/wav').split(';')[0].trim() || 'audio/wav';
+      const byteStr = atob(audioBase64);
+      const bytes = new Uint8Array(byteStr.length);
+      for (let i = 0; i < byteStr.length; i++) {
+        bytes[i] = byteStr.charCodeAt(i);
       }
+
+      // Preferred path: unlocked WebAudio API + AnalyserNode for smooth wave reactivity & caption sync
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          if (!voiceOutputCtxRef.current || voiceOutputCtxRef.current.state === 'closed') {
+            voiceOutputCtxRef.current = new AudioCtx();
+          }
+          const ctx = voiceOutputCtxRef.current;
+          if (ctx.state === 'suspended') {
+            await ctx.resume();
+          }
+          const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+          if (voiceClosedRef.current) return;
+
+          await new Promise<void>((resolve) => {
+            voicePlaybackResolveRef.current = resolve;
+            const source = ctx.createBufferSource();
+            source.buffer = decoded;
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+            analyser.connect(ctx.destination);
+            voiceOutputSourceRef.current = source;
+
+            const freqBuf = new Float32Array(analyser.fftSize);
+            const byteBuf = new Uint8Array(analyser.fftSize);
+            const startedAt = ctx.currentTime;
+            const duration = Math.max(0.4, decoded.duration || 1);
+
+            const tick = () => {
+              if (voiceClosedRef.current || voiceOutputSourceRef.current !== source) {
+                return;
+              }
+              const elapsed = Math.max(0, ctx.currentTime - startedAt);
+              setSpeechProgress(Math.min(1, elapsed / duration));
+              if (typeof analyser.getFloatTimeDomainData === 'function') {
+                analyser.getFloatTimeDomainData(freqBuf);
+                setCallOutputLevel(computeAudioLevel(freqBuf));
+              } else {
+                analyser.getByteTimeDomainData(byteBuf);
+                for (let i = 0; i < byteBuf.length; i++) {
+                  freqBuf[i] = (byteBuf[i] - 128) / 128;
+                }
+                setCallOutputLevel(computeAudioLevel(freqBuf));
+              }
+              voiceOutputRafRef.current = requestAnimationFrame(tick);
+            };
+
+            source.onended = () => {
+              if (voiceOutputRafRef.current) {
+                cancelAnimationFrame(voiceOutputRafRef.current);
+                voiceOutputRafRef.current = 0;
+              }
+              if (voiceOutputSourceRef.current === source) {
+                voiceOutputSourceRef.current = null;
+              }
+              setCallOutputLevel(0);
+              setSpeechProgress(1);
+              if (voicePlaybackResolveRef.current === resolve) {
+                voicePlaybackResolveRef.current = null;
+              }
+              resolve();
+            };
+
+            setSpeechProgress(0.06);
+            voiceOutputRafRef.current = requestAnimationFrame(tick);
+            source.start(0);
+          });
+          return;
+        }
+      } catch {
+        /* fall through to HTMLAudioElement playback */
+      }
+
+      // Fallback path: Blob URL + HTMLAudioElement
+      if (voiceClosedRef.current || typeof Audio === 'undefined') return;
+      const blob = new Blob([bytes], { type: normMime });
+      const blobUrl = URL.createObjectURL(blob);
+      try {
+        await new Promise<void>((resolve) => {
+          voicePlaybackResolveRef.current = resolve;
+          const el = voiceAudioElRef.current || new Audio();
+          voiceAudioElRef.current = el;
+          el.setAttribute('playsinline', 'true');
+          el.muted = false;
+          el.src = blobUrl;
+
+          const tick = () => {
+            if (voiceClosedRef.current) return;
+            const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+            if (dur > 0) {
+              setSpeechProgress(Math.min(1, el.currentTime / dur));
+            }
+            setCallOutputLevel(el.paused ? 0 : 0.45);
+            if (!el.paused && !el.ended) {
+              voiceOutputRafRef.current = requestAnimationFrame(tick);
+            }
+          };
+
+          const finish = () => {
+            if (voiceOutputRafRef.current) {
+              cancelAnimationFrame(voiceOutputRafRef.current);
+              voiceOutputRafRef.current = 0;
+            }
+            setCallOutputLevel(0);
+            setSpeechProgress(1);
+            if (voicePlaybackResolveRef.current === resolve) {
+              voicePlaybackResolveRef.current = null;
+            }
+            resolve();
+          };
+
+          el.onended = finish;
+          el.onerror = finish;
+          const p = el.play();
+          voiceOutputRafRef.current = requestAnimationFrame(tick);
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => finish());
+          }
+        });
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    },
+    [stopVoiceOutputPlayback]
+  );
+
+  const beginVoiceListeningCapture = useCallback(async () => {
+    if (voiceClosedRef.current || voiceMutedRef.current) return;
+    stopVoiceCaptureOnly(true);
+
+    const stream = voiceMicStreamRef.current;
+    if (!stream || stream.getAudioTracks().every((tr) => tr.readyState === 'ended')) {
+      setCallError(t.agent.voiceNoDevice);
+      setCallState('error');
+      return;
+    }
+
+    setCallState('listening');
+    setHasActiveCapture(false);
+    voiceHasSpeechRef.current = false;
+    voiceManualCommitRef.current = false;
+    voiceDiscardStopRef.current = false;
+    voiceRecordedChunksRef.current = [];
+
+    const preferredMime = pickSupportedVoiceMimeType();
+    let recorder: MediaRecorder;
+    try {
+      recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+    const actualMimeType = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0].trim();
+    voiceRecorderRef.current = recorder;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        voiceRecordedChunksRef.current.push(ev.data);
+      }
+    };
+
+    // Setup WebAudio RMS VAD analyser (zero feedback: never connects to destination)
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        const analyserCtx = new AudioCtx();
+        voiceAnalyserCtxRef.current = analyserCtx;
+        if (analyserCtx.state === 'suspended') {
+          void analyserCtx.resume();
+        }
+        const source = analyserCtx.createMediaStreamSource(stream);
+        const analyser = analyserCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        source.connect(analyser);
+
+        const floatBuf = new Float32Array(analyser.fftSize);
+        const byteBuf = new Uint8Array(analyser.fftSize);
+        let speechAccumMs = 0;
+        let lastSpeechAt = 0;
+        const startedAt = Date.now();
+
+        voiceMonitorTimerRef.current = setInterval(() => {
+          if (voiceClosedRef.current || voiceMutedRef.current || voiceRecorderRef.current !== recorder) {
+            return;
+          }
+          if (typeof analyser.getFloatTimeDomainData === 'function') {
+            analyser.getFloatTimeDomainData(floatBuf);
+          } else {
+            analyser.getByteTimeDomainData(byteBuf);
+            for (let i = 0; i < byteBuf.length; i++) {
+              floatBuf[i] = (byteBuf[i] - 128) / 128;
+            }
+          }
+          const level = computeAudioLevel(floatBuf);
+          setCallMicLevel(level);
+
+          const now = Date.now();
+          if (level > 0.13) {
+            speechAccumMs += 60;
+            lastSpeechAt = now;
+            if (!voiceHasSpeechRef.current && speechAccumMs >= 160) {
+              voiceHasSpeechRef.current = true;
+              setHasActiveCapture(true);
+            }
+          } else {
+            if (!voiceHasSpeechRef.current) {
+              speechAccumMs = Math.max(0, speechAccumMs - 30);
+            }
+          }
+
+          if (voiceHasSpeechRef.current) {
+            if (now - lastSpeechAt >= 1150 || now - startedAt >= 24000) {
+              if (recorder.state === 'recording') {
+                try {
+                  recorder.stop();
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+          } else if (now - startedAt >= 15000) {
+            // Rotate silent rolling buffer so memory never grows unbounded while idle
+            voiceDiscardStopRef.current = true;
+            if (recorder.state === 'recording') {
+              try {
+                recorder.stop();
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }, 60);
+      }
+    } catch {
+      /* manual commit button remains available if AudioContext analyser unavailable */
+      setHasActiveCapture(true);
+    }
+
+    recorder.onstop = async () => {
+      if (voiceMonitorTimerRef.current) {
+        clearInterval(voiceMonitorTimerRef.current);
+        voiceMonitorTimerRef.current = null;
+      }
+      if (voiceAnalyserCtxRef.current) {
+        try {
+          void voiceAnalyserCtxRef.current.close();
+        } catch {
+          /* ignore */
+        }
+        voiceAnalyserCtxRef.current = null;
+      }
+      if (voiceRecorderRef.current === recorder) {
+        voiceRecorderRef.current = null;
+      }
+      setCallMicLevel(0);
+      setHasActiveCapture(false);
+
+      const wasDiscarded = voiceDiscardStopRef.current;
+      const hadSpeech = voiceHasSpeechRef.current || voiceManualCommitRef.current;
+      const chunks = [...voiceRecordedChunksRef.current];
+      voiceRecordedChunksRef.current = [];
+      voiceDiscardStopRef.current = false;
+      voiceHasSpeechRef.current = false;
+      voiceManualCommitRef.current = false;
+
+      if (voiceClosedRef.current || voiceMutedRef.current) {
+        return;
+      }
+      if (wasDiscarded && !hadSpeech) {
+        void beginVoiceListeningCapture();
+        return;
+      }
+
+      const blob = new Blob(chunks, { type: actualMimeType });
+      if (!hadSpeech || blob.size < 350) {
+        void beginVoiceListeningCapture();
+        return;
+      }
+
+      setCallState('thinking');
+      setCallAssistantCaption('');
+      setSpeechProgress(1);
+      setCallActiveTool({ label: t.agent.transcribing, status: 'running' });
+
+      const turnCtrl = new AbortController();
+      voiceTurnAbortRef.current = turnCtrl;
+
+      try {
+        const audioBase64: string = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const s = String(reader.result || '');
+            resolve(s.includes(',') ? s.split(',')[1] : s);
+          };
+          reader.onerror = () => reject(new Error('Audio read error'));
+          reader.readAsDataURL(blob);
+        });
+
+        if (voiceClosedRef.current || turnCtrl.signal.aborted) return;
+
+        setCallActiveTool({ label: t.agent.thinkingVoice, status: 'running' });
+        const historyPayload = messagesRef.current.map((m) => ({
+          role: m.role,
+          text: m.text,
+        }));
+
+        const res = await AIClient.sendAgentVoiceTurn({
+          audioBase64,
+          mimeType: actualMimeType,
+          history: historyPayload,
+          activeSessionId: effectiveSessionId,
+          language,
+          signal: turnCtrl.signal,
+        });
+
+        if (voiceClosedRef.current || turnCtrl.signal.aborted) return;
+
+        if (res.noSpeech) {
+          setCallActiveTool(null);
+          if (!voiceMutedRef.current) {
+            void beginVoiceListeningCapture();
+          }
+          return;
+        }
+
+        const spokenUserText = (res.transcript || '').trim();
+        const replyMarkdown = (res.replyText || '').trim();
+        const displaySpeech = (res.speechText || replyMarkdown).trim();
+
+        if (spokenUserText || replyMarkdown) {
+          const baseTs = Date.now();
+          const newTurns: ChatMessage[] = [];
+          if (spokenUserText) {
+            newTurns.push({
+              id: `msg-${baseTs}`,
+              role: 'user',
+              text: spokenUserText,
+              createdAt: baseTs,
+            });
+          }
+          if (replyMarkdown) {
+            newTurns.push({
+              id: `msg-${baseTs + 1}`,
+              role: 'assistant',
+              text: replyMarkdown,
+              steps: res.toolSteps,
+              artifacts: res.artifacts,
+              createdAt: baseTs + 1,
+            });
+          }
+          if (newTurns.length > 0) {
+            setMessages((prev) => [...prev, ...newTurns]);
+          }
+        }
+
+        setCallUserCaption(spokenUserText);
+        setCallAssistantCaption(displaySpeech);
+        setCallActiveTool(null);
+
+        if (res.audioBase64) {
+          setCallState('speaking');
+          await playVoiceWavAudio(res.audioBase64, res.audioMimeType);
+        } else if (displaySpeech) {
+          setCallState('speaking');
+          setSpeechProgress(1);
+          await new Promise<void>((r) => setTimeout(r, Math.min(4500, Math.max(1800, displaySpeech.length * 22))));
+        }
+
+        if (!voiceClosedRef.current && !voiceMutedRef.current) {
+          void beginVoiceListeningCapture();
+        } else if (!voiceClosedRef.current && voiceMutedRef.current) {
+          setCallState('muted');
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || turnCtrl.signal.aborted || voiceClosedRef.current) {
+          return;
+        }
+        setCallActiveTool(null);
+        setCallError(err?.serverMessage || err?.message || t.agent.callConnectionError);
+        setCallState('error');
+      } finally {
+        if (voiceTurnAbortRef.current === turnCtrl) {
+          voiceTurnAbortRef.current = null;
+        }
+      }
+    };
+
+    try {
+      recorder.start(200);
+    } catch {
+      recorder.start();
+    }
+  }, [
+    effectiveSessionId,
+    language,
+    playVoiceWavAudio,
+    stopVoiceCaptureOnly,
+    t.agent.callConnectionError,
+    t.agent.thinkingVoice,
+    t.agent.transcribing,
+    t.agent.voiceNoDevice,
+  ]);
+
+  const startVoiceCall = useCallback(async () => {
+    cleanupVoiceSession();
+    unlockVoicePlaybackSync();
+
+    voiceClosedRef.current = false;
+    setIsVoiceMode(true);
+    setCallState('connecting');
+    setCallError(null);
+    setCallMuted(false);
+    voiceMutedRef.current = false;
+    setCallUserCaption('');
+    setCallAssistantCaption('');
+    setSpeechProgress(1);
+    setCallActiveTool(null);
+
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setCallError(t.agent.voiceInsecureContext);
+      setCallState('error');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setCallError(t.agent.voiceUnsupported);
+      setCallState('error');
+      return;
+    }
+
+    try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -752,354 +1257,81 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           channelCount: 1,
         },
       });
-      if (liveCallClosedRef.current) {
+      if (voiceClosedRef.current) {
         stream.getTracks().forEach((tr) => tr.stop());
         return;
       }
-      liveMicStreamRef.current = stream;
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      liveAudioCtxRef.current = audioCtx;
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume();
-      }
-      const source = audioCtx.createMediaStreamSource(stream);
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      liveProcessorRef.current = processor;
-
-      processor.onaudioprocess = (ev) => {
-        if (liveCallClosedRef.current) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        if (liveMutedRef.current) {
-          setCallMicLevel(0);
-          return;
-        }
-        setCallMicLevel(computeAudioLevel(input));
-        const pcmBuf = downsampleFloat32To16kPcm16(input, audioCtx.sampleRate);
-        const b64 = int16ToBase64(new Int16Array(pcmBuf));
-        sendAudioBase64(b64);
-      };
-      source.connect(processor);
-      processor.connect(audioCtx.destination);
-    },
-    [t.agent.voiceUnsupported]
-  );
-
-  const connectDirectEphemeralVoice = useCallback(
-    async (tokenResp: LiveVoiceTokenResponse) => {
-      if (liveCallClosedRef.current) return;
-      const ws = new WebSocket(tokenResp.wsUrl);
-      liveWsRef.current = ws;
-
-      ws.onopen = () => {
-        if (liveCallClosedRef.current) {
-          ws.close();
-          return;
-        }
-        ws.send(
-          JSON.stringify({
-            setup: {
-              model: `models/${tokenResp.model}`,
-            },
-          })
-        );
-      };
-
-      ws.onmessage = async (event) => {
-        if (liveCallClosedRef.current) return;
-        let msg: any;
-        try {
-          const text = event.data instanceof Blob ? await event.data.text() : String(event.data);
-          msg = JSON.parse(text);
-        } catch {
-          return;
-        }
-
-        if (msg.setupComplete) {
-          setCallState('listening');
-          try {
-            await attachLiveMicCapture((b64) => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(
-                  JSON.stringify({
-                    realtimeInput: {
-                      mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }],
-                    },
-                  })
-                );
-              }
-            });
-          } catch (micErr: any) {
-            setCallError(micErr?.message || t.agent.micPermissionDenied);
-            setCallState('error');
-          }
-          return;
-        }
-
-        const sc = msg.serverContent;
-        if (sc?.inputTranscription?.text) {
-          setCallUserCaption(sc.inputTranscription.text);
-        }
-        if (sc?.outputTranscription?.text) {
-          setCallAssistantCaption((prev) =>
-            prev ? `${prev} ${sc.outputTranscription.text}`.trim() : sc.outputTranscription.text
-          );
-          setCallState('speaking');
-        }
-        for (const part of sc?.modelTurn?.parts || []) {
-          if (part?.inlineData?.data) {
-            setCallState('speaking');
-            enqueueLivePlayback(part.inlineData.data);
-          }
-        }
-        if (sc?.interrupted) {
-          liveNextPlayTimeRef.current = 0;
-          setCallOutputLevel(0);
-          setCallState(liveMutedRef.current ? 'muted' : 'listening');
-        }
-        if (sc?.turnComplete) {
-          setCallState(liveMutedRef.current ? 'muted' : 'listening');
-        }
-
-        const calls = msg.toolCall?.functionCalls || [];
-        for (const fc of calls) {
-          const toolName = fc?.name || 'tool';
-          setCallActiveTool({ label: toolName, status: 'running' });
-          setCallState('thinking');
-          try {
-            const toolRes = await AIClient.runLiveVoiceTool({
-              toolName,
-              args: fc?.args || {},
-              activeSessionId: effectiveSessionId,
-              language,
-            });
-            setCallActiveTool({
-              label: toolRes.label || toolName,
-              status: toolRes.ok ? 'done' : 'error',
-            });
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(
-                JSON.stringify({
-                  toolResponse: {
-                    functionResponses: [
-                      {
-                        id: fc.id,
-                        name: toolName,
-                        response: {
-                          ok: toolRes.ok,
-                          summary: toolRes.summary,
-                          ...(toolRes.error ? { error: toolRes.error } : {}),
-                          ...(toolRes.data !== undefined ? { data: toolRes.data } : {}),
-                        },
-                      },
-                    ],
-                  },
-                })
-              );
-            }
-          } catch {
-            setCallActiveTool({ label: toolName, status: 'error' });
-          }
-        }
-      };
-
-      ws.onerror = () => {
-        if (!liveCallClosedRef.current) {
-          setCallError(t.agent.callConnectionError);
-          setCallState('error');
-        }
-      };
-
-      ws.onclose = () => {
-        if (!liveCallClosedRef.current && callState !== 'error') {
-          setCallState((curr) => (curr === 'error' ? 'error' : 'idle'));
-          setIsVoiceMode(false);
-        }
-      };
-    },
-    [
-      attachLiveMicCapture,
-      callState,
-      effectiveSessionId,
-      enqueueLivePlayback,
-      language,
-      t.agent.callConnectionError,
-      t.agent.micPermissionDenied,
-    ]
-  );
-
-  const startVoiceCall = useCallback(async () => {
-    cleanupLiveVoice();
-    liveCallClosedRef.current = false;
-    setIsVoiceMode(true);
-    setCallState('connecting');
-    setCallError(null);
-    setCallMuted(false);
-    setCallElapsedSec(0);
-    setCallUserCaption('');
-    setCallAssistantCaption('');
-    setCallActiveTool(null);
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}${LIVE_WS_ENDPOINT}`;
-
-    let openedProxy = false;
-    let proxyReady = false;
-
-    const tryEphemeralFallback = async () => {
-      if (liveCallClosedRef.current) return;
-      try {
-        setCallState('reconnecting');
-        const tok = await AIClient.getLiveVoiceToken(effectiveSessionId, language);
-        await connectDirectEphemeralVoice(tok);
-      } catch (err: any) {
-        if (!liveCallClosedRef.current) {
-          setCallError(err?.serverMessage || err?.message || t.agent.callConnectionError);
-          setCallState('error');
-        }
-      }
-    };
-
-    try {
-      const ws = new WebSocket(wsUrl);
-      liveWsRef.current = ws;
-
-      const fallbackTimer = setTimeout(() => {
-        if (!proxyReady && !liveCallClosedRef.current) {
-          try {
-            ws.close();
-          } catch {
-            /* ignore */
-          }
-          void tryEphemeralFallback();
-        }
-      }, 4500);
-
-      ws.onopen = () => {
-        openedProxy = true;
-        if (liveCallClosedRef.current) {
-          clearTimeout(fallbackTimer);
-          ws.close();
-          return;
-        }
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            activeSessionId: effectiveSessionId,
-            language,
-          })
-        );
-      };
-
-      ws.onmessage = async (event) => {
-        if (liveCallClosedRef.current) return;
-        let msg: any;
-        try {
-          msg = JSON.parse(String(event.data));
-        } catch {
-          return;
-        }
-
-        if (msg.type === 'ready') {
-          proxyReady = true;
-          clearTimeout(fallbackTimer);
-          setCallState('listening');
-          try {
-            await attachLiveMicCapture((b64) => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'audio', data: b64 }));
-              }
-            });
-          } catch (micErr: any) {
-            setCallError(micErr?.message || t.agent.micPermissionDenied);
-            setCallState('error');
-          }
-          return;
-        }
-
-        if (msg.type === 'inputTranscript' && msg.text) {
-          setCallUserCaption(msg.text);
-        } else if (msg.type === 'outputTranscript' && msg.text) {
-          setCallAssistantCaption((prev) =>
-            prev ? `${prev} ${msg.text}`.trim() : msg.text
-          );
-          setCallState('speaking');
-        } else if (msg.type === 'audio' && msg.data) {
-          setCallState('speaking');
-          enqueueLivePlayback(msg.data);
-        } else if (msg.type === 'interrupted') {
-          liveNextPlayTimeRef.current = 0;
-          setCallOutputLevel(0);
-          setCallState(liveMutedRef.current ? 'muted' : 'listening');
-        } else if (msg.type === 'turnComplete') {
-          setCallState(liveMutedRef.current ? 'muted' : 'listening');
-        } else if (msg.type === 'tool') {
-          setCallActiveTool({
-            label: msg.label || msg.name || 'ORM',
-            status: msg.status || 'running',
-          });
-          if (msg.status === 'running') {
-            setCallState('thinking');
-          }
-        } else if (msg.type === 'error') {
-          clearTimeout(fallbackTimer);
-          if (!proxyReady && msg.code !== 'UNAUTHORIZED' && msg.code !== 'GEMINI_AUTH_FAILED') {
-            void tryEphemeralFallback();
-            return;
-          }
-          setCallError(msg.message || t.agent.callConnectionError);
-          setCallState('error');
-        } else if (msg.type === 'ended') {
-          cleanupLiveVoice();
-          setIsVoiceMode(false);
-          setCallState('idle');
-        }
-      };
-
-      ws.onerror = () => {
-        clearTimeout(fallbackTimer);
-        if (!proxyReady && !openedProxy) {
-          void tryEphemeralFallback();
-        }
-      };
-
-      ws.onclose = () => {
-        clearTimeout(fallbackTimer);
-        if (!proxyReady && !liveCallClosedRef.current) {
-          void tryEphemeralFallback();
-        }
-      };
-    } catch {
-      void tryEphemeralFallback();
+      voiceMicStreamRef.current = stream;
+      await beginVoiceListeningCapture();
+    } catch (micErr: any) {
+      const name = String(micErr?.name || '');
+      const msg =
+        name === 'NotAllowedError' || name === 'PermissionDeniedError'
+          ? t.agent.micPermissionDenied
+          : name === 'NotFoundError' || name === 'DevicesNotFoundError'
+          ? t.agent.voiceNoDevice
+          : name === 'NotReadableError' || name === 'TrackStartError'
+          ? t.agent.voiceDeviceBusy
+          : micErr?.message || t.agent.micPermissionDenied;
+      setCallError(msg);
+      setCallState('error');
     }
   }, [
-    attachLiveMicCapture,
-    cleanupLiveVoice,
-    connectDirectEphemeralVoice,
-    effectiveSessionId,
-    enqueueLivePlayback,
-    language,
-    t.agent.callConnectionError,
+    beginVoiceListeningCapture,
+    cleanupVoiceSession,
     t.agent.micPermissionDenied,
+    t.agent.voiceDeviceBusy,
+    t.agent.voiceInsecureContext,
+    t.agent.voiceNoDevice,
+    t.agent.voiceUnsupported,
+    unlockVoicePlaybackSync,
   ]);
 
   const endVoiceCall = useCallback(() => {
     setCallState('closing');
-    cleanupLiveVoice();
+    cleanupVoiceSession();
     setIsVoiceMode(false);
     setCallState('idle');
     setCallError(null);
-  }, [cleanupLiveVoice]);
+  }, [cleanupVoiceSession]);
+
+  const commitVoiceSpeechNow = useCallback(() => {
+    const rec = voiceRecorderRef.current;
+    if (rec && rec.state === 'recording') {
+      voiceManualCommitRef.current = true;
+      voiceHasSpeechRef.current = true;
+      try {
+        rec.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  const interruptVoiceSpeaking = useCallback(() => {
+    stopVoiceOutputPlayback();
+    if (!voiceClosedRef.current && !voiceMutedRef.current) {
+      void beginVoiceListeningCapture();
+    } else if (!voiceClosedRef.current && voiceMutedRef.current) {
+      setCallState('muted');
+    }
+  }, [beginVoiceListeningCapture, stopVoiceOutputPlayback]);
 
   const toggleCallMute = useCallback(() => {
     setCallMuted((prev) => {
       const next = !prev;
-      setCallState((curr) =>
-        next ? 'muted' : curr === 'muted' ? 'listening' : curr
-      );
+      voiceMutedRef.current = next;
+      if (next) {
+        stopVoiceCaptureOnly(true);
+        setCallState((curr) => (curr === 'speaking' || curr === 'thinking' ? curr : 'muted'));
+      } else {
+        if (!voiceClosedRef.current && callState !== 'speaking' && callState !== 'thinking') {
+          void beginVoiceListeningCapture();
+        }
+      }
       return next;
     });
-  }, []);
+  }, [beginVoiceListeningCapture, callState, stopVoiceCaptureOnly]);
 
   const handleNewChat = () => {
     const fresh = createEmptyConversation(effectiveSessionId);
@@ -1655,29 +1887,6 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Strictly Icon-Only Vocal Call Toggle */}
-          {isVoiceMode ? (
-            <button
-              type="button"
-              onClick={endVoiceCall}
-              className="w-9 h-9 rounded-xl bg-transparent border-0 hover:bg-red-600/15 text-red-400 hover:text-red-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-              title={t.agent.callHangupBtn}
-              aria-label={t.agent.callHangupBtn}
-            >
-              <PhoneOff className="w-4 h-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void startVoiceCall()}
-              className="w-9 h-9 rounded-xl bg-transparent border-0 hover:bg-white/10 text-slate-200 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-              title={t.agent.callStartTitle}
-              aria-label={t.agent.callStartTitle}
-            >
-              <Phone className="w-4 h-4" />
-            </button>
-          )}
-
           {/* New Chat Button (Compose / SquarePen) */}
           <button
             type="button"
@@ -1702,26 +1911,24 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         </div>
       </header>
 
-      {/* Main Content Area: Voice Call View OR Chat Thread */}
+      {/* Main Content Area: Ambient Voice Mode OR Chat Thread */}
       {isVoiceMode ? (
         <VoiceModeView
           callState={callState}
           callError={callError}
           callMuted={callMuted}
-          callElapsedSec={callElapsedSec}
           callMicLevel={callMicLevel}
           callOutputLevel={callOutputLevel}
           callUserCaption={callUserCaption}
           callAssistantCaption={callAssistantCaption}
+          speechProgress={speechProgress}
+          hasActiveCapture={hasActiveCapture}
           callActiveTool={callActiveTool}
-          formatCallDuration={(secs) => {
-            const m = Math.floor(secs / 60);
-            const s = secs % 60;
-            return `${m}:${s < 10 ? '0' : ''}${s}`;
-          }}
           onToggleMute={toggleCallMute}
           onEndCall={endVoiceCall}
           onRetryCall={() => void startVoiceCall()}
+          onCommitSpeech={commitVoiceSpeechNow}
+          onInterruptSpeaking={interruptVoiceSpeaking}
         />
       ) : (
         <>
@@ -1786,11 +1993,11 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                     >
                       {/* Attachments */}
                       {msg.attachments && msg.attachments.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mb-2">
+                        <div className="flex flex-wrap gap-2 mb-2">
                           {msg.attachments.map((att) => (
                             <div
                               key={att.id}
-                              className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-black/25 border border-white/15 text-[11px] text-white"
+                              className="inline-flex items-center gap-1.5 py-0.5 text-[11px] text-white/90"
                             >
                               {att.kind === 'image' ? (
                                 <ImageIcon className="w-3.5 h-3.5 text-red-300 shrink-0" />
@@ -1928,10 +2135,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                                     </span>
                                   </span>
                                   <span
-                                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                                    className={`text-[11px] font-semibold shrink-0 ${
                                       prop.status === 'Suitable'
-                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                        : 'bg-red-500/15 text-red-300 border border-red-500/30'
+                                        ? 'text-emerald-400'
+                                        : 'text-red-400'
                                     }`}
                                   >
                                     {prop.status}
@@ -2160,11 +2367,11 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             )}
 
             {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mb-2">
+              <div className="flex flex-wrap gap-2 mb-2 px-1">
                 {attachments.map((att) => (
                   <div
                     key={att.id}
-                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-slate-200"
+                    className="inline-flex items-center gap-1.5 py-0.5 text-xs text-slate-200"
                   >
                     {att.kind === 'image' ? (
                       <ImageIcon className="w-3.5 h-3.5 text-red-400 shrink-0" />
@@ -2251,22 +2458,31 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                 <button
                   type="button"
                   onClick={handleStopStreaming}
-                  className="w-9 h-9 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/50 text-red-200 flex items-center justify-center transition-colors shrink-0"
+                  className="w-9 h-9 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/50 text-red-200 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
                   title={t.agent.stopLabel}
                   aria-label={t.agent.stopLabel}
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                 </button>
-              ) : (
+              ) : inputText.trim() || attachments.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => void sendMessage()}
-                  disabled={!inputText.trim() && attachments.length === 0}
-                  className="w-9 h-9 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:hover:bg-red-600 text-white flex items-center justify-center transition-colors shrink-0 shadow-md shadow-red-600/25"
+                  className="w-9 h-9 rounded-xl bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-colors shrink-0 shadow-md shadow-red-600/25 cursor-pointer"
                   title={t.agent.sendLabel}
                   aria-label={t.agent.sendLabel}
                 >
                   <Send className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void startVoiceCall()}
+                  className="w-9 h-9 rounded-xl bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-colors shrink-0 shadow-md shadow-red-600/25 cursor-pointer"
+                  title={t.agent.voiceChatLabel}
+                  aria-label={t.agent.voiceChatLabel}
+                >
+                  <AudioLines className="w-4 h-4" />
                 </button>
               )}
             </div>
@@ -2289,7 +2505,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
   return (
     <>
-      {/* PC / Tablet Floating Launcher with Brand Red + Dark Drop Shadow (hidden on phones) */}
+      {/* PC / Tablet Floating Launcher with Brand Red + Dark Drop Shadow (hidden on mobile) */}
       {!isOpen && (
         <aside
           aria-label="ORM AI Chat Launcher"

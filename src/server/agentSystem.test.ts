@@ -1648,12 +1648,13 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         metaSrc.includes('"microphone"')
     );
     check(
-      'ORMAgentChat integrates real-time WebSocket phone call controls with zero forbidden tokens',
-      chatSrc.includes('/api/ai/agent/live') &&
-        chatSrc.includes('Phone') &&
-        chatSrc.includes('PhoneOff') &&
-        chatSrc.includes('LIVE_INPUT_SAMPLE_RATE') &&
-        chatSrc.includes('downsampleFloat32To16kPcm16') &&
+      'ORMAgentChat integrates real-time Voice Mode capture & playback controls with zero Phone icons or forbidden tokens',
+      chatSrc.includes('sendAgentVoiceTurn') &&
+        chatSrc.includes('AudioLines') &&
+        !chatSrc.includes('Phone') &&
+        !chatSrc.includes('PhoneOff') &&
+        chatSrc.includes('unlockVoicePlaybackSync') &&
+        chatSrc.includes('computeAudioLevel') &&
         !/Sparkles|gemini-|GEMINI_API_KEY|pink/i.test(chatSrc + mobileNavSrc)
     );
   }
@@ -1977,11 +1978,12 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
       'utf-8'
     );
     check(
-      'ORMAgentChat left-aligns suggestions inside max-w-2xl and avoids double bottom safe-area on open keyboard',
+      'ORMAgentChat left-aligns suggestions inside max-w-2xl, avoids double bottom safe-area on keyboard, and wires HTTP voice-turn',
       chatSrc.includes('items-start justify-start') &&
         chatSrc.includes("keyboardOffset > 0 ? 'pb-3'") &&
-        chatSrc.includes('getLiveVoiceToken') &&
-        aiClientSrc.includes('/agent/live-token') &&
+        chatSrc.includes('sendAgentVoiceTurn') &&
+        aiClientSrc.includes('/api/ai/agent/voice-turn') &&
+        aiClientSrc.includes('/agent/tts') &&
         cssSrc.includes('--orm-bg: #08080a;')
     );
     check(
@@ -2361,6 +2363,127 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         chatSrc.includes('snapScrollToBottomImmediate') &&
         chatSrc.includes("behavior: 'auto'") &&
         chatSrc.includes('el.scrollTop = el.scrollHeight')
+    );
+  }
+
+  // =========================================================================
+  // PART L: Overhauled Voice Mode (Gemini-Style, Rolling 3-Line Display, TTS Pipeline)
+  // =========================================================================
+  {
+    const {
+      TTS_GEMINI_MODEL,
+      formatReplyForSpeech,
+      synthesizeVoiceSpeech,
+    } = await import('./geminiService.ts');
+    const {
+      VOICE_CAPTION_MAX_LINES,
+      computeRollingVoiceLines,
+      sliceTextBySpeechProgress,
+    } = await import('../components/ai/VoiceModeView.tsx');
+
+    // 1. Speech text normalization from rich Markdown & tables
+    const richMd = [
+      '### Créneaux disponibles pour **B1D**',
+      '',
+      '| Date | Horaire | Enseignant |',
+      '| --- | --- | --- |',
+      '| 2026-12-03 | 18:00-20:00 | Prof. Amina |',
+      '| 2026-12-05 | 16:00-18:00 | Prof. Karim |',
+      '',
+      '- Priorité au créneau de **jeudi 18h** (`B1D-R`).',
+    ].join('\n');
+    const spoken = formatReplyForSpeech(richMd);
+    check(
+      'formatReplyForSpeech strips Markdown headings, table dividers, and inline markers cleanly',
+      spoken.includes('Créneaux disponibles pour B1D') &&
+        spoken.includes('2026-12-03, 18:00-20:00, Prof. Amina') &&
+        !spoken.includes('###') &&
+        !spoken.includes('---') &&
+        !spoken.includes('**') &&
+        !spoken.includes('`')
+    );
+
+    // 2. TTS synthesis uses gemini-3.8-flash-lite-tts & returns WAV base64
+    let seenTtsModel = '';
+    let seenVoice = '';
+    const ttsOut = await synthesizeVoiceSpeech(richMd, {
+      language: 'fr',
+      generateTts: async (args) => {
+        seenTtsModel = args.model;
+        seenVoice = args.voiceName;
+        return {
+          audioBase64: 'UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=',
+          mimeType: 'audio/wav',
+        };
+      },
+    });
+    check(
+      'synthesizeVoiceSpeech targets gemini-3.8-flash-lite-tts and returns clean WAV audio + speechText',
+      TTS_GEMINI_MODEL === 'gemini-3.8-flash-lite-tts' &&
+        seenTtsModel === 'gemini-3.8-flash-lite-tts' &&
+        seenVoice === 'Kore' &&
+        ttsOut.mimeType === 'audio/wav' &&
+        ttsOut.audioBase64.startsWith('UklGR') &&
+        ttsOut.speechText === spoken
+    );
+
+    // 3. Rolling 3-line display shifts old lines up and discards lines past line 3
+    const longSpeech =
+      'Première ligne expliquant les disponibilités du planning pour le groupe B1D cette semaine. ' +
+      'Deuxième partie confirmant que le créneau de jeudi à dix-huit heures avec Amina reste libre sans conflit. ' +
+      'Troisième phrase précisant les dernières places disponibles dans cette salle.';
+    const fullLines = computeRollingVoiceLines(longSpeech, VOICE_CAPTION_MAX_LINES, 34);
+    const midReveal = sliceTextBySpeechProgress(longSpeech, 0.35);
+    const midLines = computeRollingVoiceLines(midReveal, VOICE_CAPTION_MAX_LINES, 34);
+    check(
+      'computeRollingVoiceLines caps output strictly to 3 rolling lines and discards older lines past line 3',
+      VOICE_CAPTION_MAX_LINES === 3 &&
+        fullLines.length === 3 &&
+        midLines.length <= 3 &&
+        !fullLines[0].startsWith('Première ligne expliquant') &&
+        fullLines[2].includes('salle.')
+    );
+
+    // 4. UI & Pipeline audit: zero Phone/PhoneOff, zero Mode vocal/timer/pills/badges, AudioLines composer button, v1beta ttsAi
+    const voiceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/VoiceModeView.tsx'),
+      'utf-8'
+    );
+    const chatSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/ORMAgentChat.tsx'),
+      'utf-8'
+    );
+    const routesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/server/aiRoutes.ts'),
+      'utf-8'
+    );
+    const geminiSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/server/geminiService.ts'),
+      'utf-8'
+    );
+
+    check(
+      'Voice UI & chat remove ALL Phone icons, Mode vocal/timer/status pill badges, boxed caption cards, and disabled send buttons',
+      !voiceSrc.includes('Phone') &&
+        !voiceSrc.includes('voiceChatLabel') &&
+        !voiceSrc.includes('callElapsedSec') &&
+        !voiceSrc.includes('formatCallDuration') &&
+        !voiceSrc.includes('callLiveReadOnlyHint') &&
+        !voiceSrc.includes('rounded-2xl border border-white/12 bg-white/[0.04]') &&
+        voiceSrc.includes('orm-voice-rolling-lines') &&
+        !chatSrc.includes('Phone') &&
+        !chatSrc.includes('disabled={!inputText.trim() && attachments.length === 0}') &&
+        chatSrc.includes('<AudioLines') &&
+        !chatSrc.includes('bg-emerald-500/15 text-emerald-300 border')
+    );
+
+    check(
+      'Backend configures module-scoped v1beta ttsAi and end-to-end /agent/voice-turn & /agent/tts routes',
+      geminiSrc.includes("apiVersion: 'v1beta'") &&
+        geminiSrc.includes("'User-Agent': 'aistudio-build'") &&
+        geminiSrc.includes('TTS_GEMINI_MODEL') &&
+        routesSrc.includes("router.post('/agent/voice-turn'") &&
+        routesSrc.includes("router.post('/agent/tts'")
     );
   }
 

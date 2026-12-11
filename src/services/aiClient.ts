@@ -356,6 +356,45 @@ export class AIClient {
     });
   }
 
+  static async sendAgentVoiceTurn(params: {
+    audioBase64?: string;
+    mimeType?: string;
+    transcript?: string;
+    history: AgentHistoryItem[];
+    activeSessionId?: string;
+    language: 'fr' | 'en';
+    signal?: AbortSignal;
+  }): Promise<AgentVoiceTurnResponse> {
+    const res = await authorizedFetch('/api/ai/agent/voice-turn', {
+      method: 'POST',
+      signal: params.signal,
+      body: JSON.stringify({
+        audioBase64: params.audioBase64,
+        mimeType: params.mimeType,
+        transcript: params.transcript,
+        history: params.history,
+        activeSessionId: params.activeSessionId,
+        language: params.language,
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      const err = new Error((json as any)?.error || 'VOICE_TURN_FAILED');
+      (err as any).status = res.status;
+      (err as any).serverMessage = (json as any)?.message;
+      throw err;
+    }
+    return json as AgentVoiceTurnResponse;
+  }
+
+  static synthesizeAgentSpeech(params: {
+    text: string;
+    language?: 'fr' | 'en';
+    voiceName?: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+  }): Promise<AgentTtsResponse> {
+    return postAI<AgentTtsResponse>('/agent/tts', params);
+  }
+
   static getLiveVoiceToken(
     activeSessionId?: string,
     language: 'fr' | 'en' = 'fr'
@@ -405,6 +444,30 @@ export class AIClient {
     }
     return json as AgentChatHistoryResponse;
   }
+}
+
+export interface AgentVoiceTurnResponse {
+  success: boolean;
+  noSpeech?: boolean;
+  transcript: string;
+  transcribeModel?: string;
+  replyText: string;
+  speechText: string;
+  audioBase64: string | null;
+  audioMimeType: string | null;
+  ttsModel?: string | null;
+  ttsWarning?: string;
+  model?: string;
+  toolSteps: AgentToolStep[];
+  artifacts: AgentArtifactsView;
+}
+
+export interface AgentTtsResponse {
+  success: boolean;
+  audioBase64: string;
+  mimeType: string;
+  speechText: string;
+  model: string;
 }
 
 export interface LiveVoiceTokenResponse {

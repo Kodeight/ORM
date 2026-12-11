@@ -26,6 +26,7 @@ import { parseLessonQuery } from '../services/planningManage.ts';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const TRANSCRIBE_GEMINI_MODEL = 'gemini-3.5-transcribe';
+export const TTS_GEMINI_MODEL = 'gemini-3.8-flash-lite-tts';
 export const AI_SCHEMA_VERSION = 1;
 
 export function getGeminiModel(): string {
@@ -235,6 +236,26 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
       },
     },
   });
+}
+
+// speechMetadata and speechConfig require v1beta (SDK 3.x defaults to v1).
+let cachedTtsAi: { apiKey: string; client: GoogleGenAI } | null = null;
+export function getTtsAiClient(apiKey: string): GoogleGenAI {
+  if (!cachedTtsAi || cachedTtsAi.apiKey !== apiKey) {
+    cachedTtsAi = {
+      apiKey,
+      client: new GoogleGenAI({
+        apiKey,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      }),
+    };
+  }
+  return cachedTtsAi.client;
 }
 
 const FALLBACK_MODELS = [
@@ -1066,11 +1087,20 @@ function buildAgentSystemPrompt(args: {
   todayAlgiers: string;
   activeSessionId?: string;
   userName: string;
+  voiceMode?: boolean;
 }): string {
   const langInstruction =
     args.language === 'en'
       ? 'Respond clearly in English unless the coordinator explicitly writes in French.'
       : 'Réponds clairement en français (ou dans la langue utilisée par le coordinateur dans son dernier message).';
+
+  const voiceFormattingRule = args.voiceMode
+    ? `
+8. VOICE MODE DELIVERY:
+   - The user is speaking to you hands-free in Voice Mode, so your reply will be read aloud right after this response.
+   - Keep your response clear, warm, natural, and conversational (2 to 4 concise spoken sentences highlighting the key facts, dates, groups, and recommendations).
+   - Avoid wide Markdown tables or long raw internal IDs unless the user specifically asks for a full table; summarize options cleanly so it sounds great when spoken aloud.`
+    : '';
 
   return `You are the official ODAK Rattrapage Manager (ORM) Operations Assistant helping coordinator "${args.userName}".
 Today in Algeria (Africa/Algiers): ${args.todayAlgiers}. Active session ID: ${args.activeSessionId || 'not selected'}.
@@ -1095,7 +1125,7 @@ STRICT GROUNDING & ACCURACY RULES:
    - Always format replies in clean, scannable GitHub-Flavored Markdown (GFM) with real line breaks and blank lines between blocks — NEVER compress multi-point information, schedules, requests, or options into a single wall-of-text paragraph.
    - Organize explanations with clear section headings (\`### ...\`), concise bullet points (\`- ...\`), and **bold** highlights for key operational terms (student names, group codes like **A1D**, dates, times, teachers, and statuses).
    - Whenever listing, summarizing, or comparing 2 or more student requests, missed lessons, Planning sessions, schedules, or make-up slot options, render a clean Markdown table (\`| Col 1 | Col 2 | ... |\` + separator row \`| --- | --- | ... |\`) with concise prose around it.
-   - Exception: if \`search_planning\` returns \`totalMatches: 0\` with \`exactMatch: true\` under rule 2, still output ONLY the exact empty-result message without nearby substitutes.`;
+   - Exception: if \`search_planning\` returns \`totalMatches: 0\` with \`exactMatch: true\` under rule 2, still output ONLY the exact empty-result message without nearby substitutes.${voiceFormattingRule}`;
 }
 
 function makeAbortError(): Error {
@@ -1232,6 +1262,7 @@ export async function runORMAgentTurn(params: {
   agentGenerate?: AgentProviderStepFn;
   timeoutMs?: number;
   signal?: AbortSignal;
+  voiceMode?: boolean;
 }): Promise<AgentTurnResponse> {
   const userMessage = (params.message || '').trim().slice(0, 4000);
   const attachments = params.attachments || [];
@@ -1259,6 +1290,7 @@ export async function runORMAgentTurn(params: {
     todayAlgiers: params.todayAlgiers,
     activeSessionId: params.toolContext.activeSessionId,
     userName: params.toolContext.user.name || params.toolContext.user.email,
+    voiceMode: params.voiceMode,
   });
 
   const safeHistory = (params.history || [])
@@ -1568,6 +1600,201 @@ export async function transcribeVoiceAudio(
     if (String(err?.message).includes('gemini-timeout-aborted')) {
       throw new GeminiError('GEMINI_TIMEOUT', 'Délai de transcription vocale dépassé.', true);
     }
+    throw classifyProviderError(err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Voice Speech Synthesis (gemini-3.8-flash-lite-tts via v1beta ttsAi)
+// ---------------------------------------------------------------------------
+
+export type VoiceTtsPrebuiltName = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+
+export type VoiceTtsGenerateFn = (args: {
+  model: string;
+  speechText: string;
+  voiceName: VoiceTtsPrebuiltName;
+  style: string;
+  timeoutMs: number;
+}) => Promise<{ audioBase64: string; mimeType: string }>;
+
+/**
+ * Converts Markdown-formatted ORM replies into clean, natural plain spoken prose
+ * suitable for TTS synthesis and rolling 3-line voice captions.
+ */
+export function formatReplyForSpeech(markdownText: string, maxChars = 900): string {
+  const raw = String(markdownText || '').trim();
+  if (!raw) return '';
+
+  // Remove fenced code blocks cleanly
+  let text = raw.replace(/```[\s\S]*?```/g, ' ');
+
+  // Convert Markdown table separator lines & pipes into crisp comma-separated clauses
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      // Drop pure Markdown table divider lines like | --- | :---: |
+      if (/^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line)) return false;
+      return true;
+    })
+    .map((line) => {
+      if (line.startsWith('|') && line.endsWith('|')) {
+        return line
+          .slice(1, -1)
+          .split('|')
+          .map((cell) => cell.trim())
+          .filter(Boolean)
+          .join(', ');
+      }
+      return line;
+    });
+
+  text = lines
+    .map((line) =>
+      line
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^[-*•+]\s+/, '')
+        .replace(/^\d+\.\s+/, '')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/\*([^*]+)\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/_([^_]+)_/g, '$1')
+        .replace(/^>\s*/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter(Boolean)
+    .map((line) => (/[.!?…:;]$/.test(line) ? line : `${line}.`))
+    .join(' ');
+
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length <= maxChars) return text;
+
+  const sliced = text.slice(0, maxChars);
+  const lastBreak = Math.max(sliced.lastIndexOf('. '), sliced.lastIndexOf('! '), sliced.lastIndexOf('? '));
+  if (lastBreak > Math.floor(maxChars * 0.45)) {
+    return sliced.slice(0, lastBreak + 1).trim();
+  }
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
+}
+
+export async function synthesizeVoiceSpeech(
+  text: string,
+  opts?: {
+    language?: 'fr' | 'en';
+    voiceName?: VoiceTtsPrebuiltName;
+    generateTts?: VoiceTtsGenerateFn;
+    timeoutMs?: number;
+  }
+): Promise<{ audioBase64: string; mimeType: string; speechText: string; model: string }> {
+  const speechText = formatReplyForSpeech(text);
+  if (!speechText) {
+    throw new GeminiError('GEMINI_BAD_RESPONSE', 'Aucun texte à synthétiser en audio.', false);
+  }
+  if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generateTts) {
+    throw new GeminiError(
+      'GEMINI_NOT_CONFIGURED',
+      'Synthèse vocale indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      false
+    );
+  }
+
+  const lang = opts?.language === 'en' ? 'en' : 'fr';
+  const voiceName: VoiceTtsPrebuiltName = opts?.voiceName || 'Kore';
+  const style =
+    lang === 'en'
+      ? 'Clear, warm, concise academic coordinator assistant'
+      : 'Voix chaleureuse, claire et naturelle d’assistant académique';
+  const timeoutMs =
+    typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 25000;
+
+  if (opts?.generateTts) {
+    const out = await opts.generateTts({
+      model: TTS_GEMINI_MODEL,
+      speechText,
+      voiceName,
+      style,
+      timeoutMs,
+    });
+    const cleanB64 = String(out?.audioBase64 || '').trim();
+    if (!cleanB64) {
+      throw new GeminiError('GEMINI_BAD_RESPONSE', 'Réponse audio TTS vide.', true);
+    }
+    return {
+      audioBase64: cleanB64,
+      mimeType: out.mimeType || 'audio/wav',
+      speechText,
+      model: TTS_GEMINI_MODEL,
+    };
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
+  const ttsAi = getTtsAiClient(apiKey);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const task = ttsAi.models.generateContent({
+      model: TTS_GEMINI_MODEL,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: speechText,
+              speechMetadata: {
+                style,
+              },
+            } as any,
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      } as any,
+    });
+
+    const result =
+      timeoutMs > 0
+        ? await Promise.race([
+            task,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), timeoutMs);
+            }),
+          ])
+        : await task;
+
+    const parts: any[] = (result as any)?.candidates?.[0]?.content?.parts || [];
+    const audioPart = parts.find((p) => p?.inlineData?.data);
+    const audioBase64 = String(audioPart?.inlineData?.data || '').trim();
+    const mimeType = String(audioPart?.inlineData?.mimeType || 'audio/wav').trim() || 'audio/wav';
+
+    if (!audioBase64) {
+      throw new GeminiError('GEMINI_BAD_RESPONSE', 'Réponse audio TTS vide.', true);
+    }
+
+    return {
+      audioBase64,
+      mimeType,
+      speechText,
+      model: TTS_GEMINI_MODEL,
+    };
+  } catch (err: any) {
+    if (err instanceof GeminiError) throw err;
+    if (String(err?.message).includes('gemini-timeout-aborted')) {
+      throw new GeminiError('GEMINI_TIMEOUT', 'Délai de synthèse vocale dépassé.', true);
+    }
+    console.warn('[gemini/tts] synthesis error:', String(err?.message || err || 'unknown'));
     throw classifyProviderError(err);
   } finally {
     if (timer) clearTimeout(timer);
