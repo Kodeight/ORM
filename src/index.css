@@ -601,19 +601,43 @@ html[data-theme="light"] .odak-modal-footer {
 @layer utilities {
   @media (display-mode: standalone) {
     .pwa-header-safe {
-      padding-top: max(0.75rem, env(safe-area-inset-top));
+      padding-top: max(1.75rem, calc(env(safe-area-inset-top) + 0.5rem));
     }
     .odak-mobile-capsule {
       bottom: max(0.4375rem, calc(env(safe-area-inset-bottom) - 1.0625rem));
     }
   }
-  /* Extra top breathing space only on shorter phones (e.g. iPhone SE, mini, 12/13/14,
-     and iPhone 15/15 Pro at <= 410px x 880px) in standalone mode; leaves Pro Max,
-     XS Max (>= 414x896), normal browser, and desktop untouched without duplicating
-     env(safe-area-inset-top). */
-  @media (display-mode: standalone) and (max-width: 410px) and (max-height: 880px) {
+  /* Per-device-height standalone PWA top safe padding covering phone clock,
+     notch / Dynamic Island, network signal, and battery cleanly across
+     standard phone heights while keeping desktop (lg: >= 1024px) untouched. */
+  /* 1. Compact phones (iPhone SE, 6/7/8 Plus, small Android <= 749px height) */
+  @media (display-mode: standalone) and (max-width: 1023px) and (max-height: 749px) {
     .pwa-header-safe {
-      padding-top: calc(max(0.75rem, env(safe-area-inset-top)) + 0.75rem);
+      padding-top: max(2rem, calc(env(safe-area-inset-top) + 0.5rem));
+    }
+  }
+  /* 2. Notch iPhones (mini, X, XS, 11 Pro, 12/13/14, 16e: 750px–848px height) */
+  @media (display-mode: standalone) and (max-width: 1023px) and (min-height: 750px) and (max-height: 848px) {
+    .pwa-header-safe {
+      padding-top: max(3.5rem, calc(env(safe-area-inset-top) + 0.625rem));
+    }
+  }
+  /* 3. iPhone 15 / 15 Pro / 14 Pro / 16 / 16 Pro (849px–889px height, 59–62px Dynamic Island) */
+  @media (display-mode: standalone) and (max-width: 1023px) and (min-height: 849px) and (max-height: 889px) {
+    .pwa-header-safe {
+      padding-top: max(4.375rem, calc(env(safe-area-inset-top) + 0.6875rem));
+    }
+  }
+  /* 4. Large Notch / Plus / 12–13 Pro Max / 14 Plus (890px–927px height) */
+  @media (display-mode: standalone) and (max-width: 1023px) and (min-height: 890px) and (max-height: 927px) {
+    .pwa-header-safe {
+      padding-top: max(3.75rem, calc(env(safe-area-inset-top) + 0.6875rem));
+    }
+  }
+  /* 5. Pro Max Dynamic Island iPhones (14 Pro Max, 15 Plus, 15 Pro Max, 16 Plus, 16 Pro Max >= 928px height) */
+  @media (display-mode: standalone) and (max-width: 1023px) and (min-height: 928px) {
+    .pwa-header-safe {
+      padding-top: max(4.5rem, calc(env(safe-area-inset-top) + 0.75rem));
     }
   }
 }

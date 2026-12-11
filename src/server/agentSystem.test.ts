@@ -2343,6 +2343,25 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         chatSrc.includes('AIClient.getAgentHistory') &&
         chatSrc.includes('AIClient.saveAgentHistory')
     );
+
+    check(
+      'Assistant messages and streaming responses render unboxed directly on the chat surface while user messages keep distinct sent bubbles',
+      chatSrc.includes('orm-assistant-message flex-1') &&
+        chatSrc.includes('orm-user-bubble') &&
+        !chatSrc.includes('bg-[#141418]')
+    );
+
+    check(
+      'Closing and reopening ORM AI auto-opens a fresh New Chat and selecting an archived chat snaps immediately to the bottom',
+      chatSrc.includes('prevIsOpenRef') &&
+        chatSrc.includes('activeConvIdRef.current = fresh.id;') &&
+        chatSrc.includes('messagesRef.current = [];') &&
+        chatSrc.includes('userDraftActiveRef.current = true;') &&
+        chatSrc.includes('scrollToBottomOnOpenRef.current = true;') &&
+        chatSrc.includes('snapScrollToBottomImmediate') &&
+        chatSrc.includes("behavior: 'auto'") &&
+        chatSrc.includes('el.scrollTop = el.scrollHeight')
+    );
   }
 
   return { passed, failed, logs };

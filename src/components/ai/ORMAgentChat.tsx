@@ -51,7 +51,6 @@ import {
   ArchivedConversation,
   loadArchivedConversations,
   saveArchivedConversations,
-  loadActiveConversationId,
   saveActiveConversationId,
   createEmptyConversation,
   deriveConversationTitle,
@@ -250,6 +249,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const pendingDeletedIdsRef = useRef<Set<string>>(new Set());
   const lastServerFetchAtRef = useRef<number>(0);
   const historySaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevIsOpenRef = useRef<boolean>(false);
+  const scrollToBottomOnOpenRef = useRef<boolean>(false);
 
   conversationsRef.current = conversations;
   activeConvIdRef.current = activeConvId;
@@ -385,30 +386,62 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }
   }, [userEmailKey, effectiveSessionId, pushHistoryToServer]);
 
-  // Load cached archives on mount / account change, then hydrate unified history from server
+  // Load cached archives on mount / account change (starting on a fresh New Chat), then hydrate unified history
   useEffect(() => {
     const loaded = loadArchivedConversations(userEmailKey);
-    const savedActiveId = loadActiveConversationId(userEmailKey);
+    const fresh = createEmptyConversation(effectiveSessionId);
+    userDraftActiveRef.current = true;
     syncingFromServerRef.current = true;
-    if (loaded.length > 0) {
-      setConversations(loaded);
-      const target = loaded.find((c) => c.id === savedActiveId) || loaded[0];
-      setActiveConvId(target.id);
-      setMessages(target.messages || []);
-    } else {
-      const fresh = createEmptyConversation(effectiveSessionId);
-      setConversations([fresh]);
-      setActiveConvId(fresh.id);
-      setMessages([]);
-    }
+    activeConvIdRef.current = fresh.id;
+    messagesRef.current = [];
+    setConversations([fresh, ...loaded.filter((c) => c.messages.length > 0)]);
+    setActiveConvId(fresh.id);
+    setMessages([]);
+    saveActiveConversationId(fresh.id, userEmailKey);
     if (userEmailKey) {
       void hydrateHistoryFromServer();
     }
   }, [userEmailKey, effectiveSessionId, hydrateHistoryFromServer]);
 
-  // Re-sync from server whenever the chat opens or tab regains focus while open
+  // Auto-open a fresh New Chat every time ORM AI is opened/reopened, and sync server archive
   useEffect(() => {
-    if (!isOpen || !userEmailKey) return;
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+
+    if (!isOpen) {
+      if (wasOpen) {
+        setIsArchiveOpen(false);
+      }
+      return;
+    }
+
+    if (!wasOpen) {
+      setIsArchiveOpen(false);
+      if (!loadingRef.current) {
+        if (messagesRef.current.length === 0 && activeConvIdRef.current) {
+          userDraftActiveRef.current = true;
+        } else {
+          const fresh = createEmptyConversation(effectiveSessionId);
+          userDraftActiveRef.current = true;
+          syncingFromServerRef.current = true;
+          activeConvIdRef.current = fresh.id;
+          messagesRef.current = [];
+          setConversations((prev) => [
+            fresh,
+            ...prev.filter((c) => c.messages.length > 0),
+          ]);
+          setActiveConvId(fresh.id);
+          setMessages([]);
+          setInputText('');
+          setAttachments([]);
+          setAttachmentError(null);
+          setDictationError(null);
+          saveActiveConversationId(fresh.id, userEmailKey);
+        }
+      }
+    }
+
+    if (!userEmailKey) return;
     if (Date.now() - lastServerFetchAtRef.current > 1500) {
       void hydrateHistoryFromServer();
     }
@@ -424,7 +457,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [isOpen, userEmailKey, hydrateHistoryFromServer]);
+  }, [isOpen, userEmailKey, effectiveSessionId, hydrateHistoryFromServer]);
 
   // Save conversations locally and sync updates to the unified server store
   useEffect(() => {
@@ -517,7 +550,17 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     return () => clearInterval(timer);
   }, [isVoiceMode, callState]);
 
-  // Bottom scroll restoration on open/switch; auto-focus strictly on desktop/PC
+  const snapScrollToBottomImmediate = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+    }
+    el.scrollTop = el.scrollHeight;
+    setShowScrollBottom(false);
+  }, []);
+
+  // Immediate bottom scroll restoration on open/switch; auto-focus strictly on desktop/PC
   useLayoutEffect(() => {
     if (isOpen) {
       if (inputRef.current && shouldAutoFocusComposer()) {
@@ -525,11 +568,34 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       }
       if (scrollRef.current) {
         const el = scrollRef.current;
+        if (typeof el.scrollTo === 'function') {
+          el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+        }
         el.scrollTop = el.scrollHeight;
       }
       setShowScrollBottom(false);
+
+      if (scrollToBottomOnOpenRef.current) {
+        scrollToBottomOnOpenRef.current = false;
+        let rafId = 0;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        if (typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(() => {
+            snapScrollToBottomImmediate();
+            timerId = setTimeout(snapScrollToBottomImmediate, 60);
+          });
+        } else {
+          timerId = setTimeout(snapScrollToBottomImmediate, 60);
+        }
+        return () => {
+          if (rafId && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId);
+          }
+          if (timerId) clearTimeout(timerId);
+        };
+      }
     }
-  }, [isOpen, activeConvId]);
+  }, [isOpen, activeConvId, snapScrollToBottomImmediate]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -1039,6 +1105,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     const fresh = createEmptyConversation(effectiveSessionId);
     userDraftActiveRef.current = true;
     syncingFromServerRef.current = true;
+    activeConvIdRef.current = fresh.id;
+    messagesRef.current = [];
     setConversations((prev) => [fresh, ...prev]);
     setActiveConvId(fresh.id);
     setMessages([]);
@@ -1053,7 +1121,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const handleSelectConv = (id: string) => {
     const target = conversations.find((c) => c.id === id);
     if (target) {
+      const sameConv = target.id === activeConvId;
       userDraftActiveRef.current = false;
+      scrollToBottomOnOpenRef.current = true;
       syncingFromServerRef.current = true;
       setActiveConvId(target.id);
       setMessages(target.messages || []);
@@ -1061,6 +1131,17 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       setAttachments([]);
       saveActiveConversationId(target.id, userEmailKey);
       void pushHistoryToServer(conversations, target.id);
+      if (sameConv) {
+        scrollToBottomOnOpenRef.current = false;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            snapScrollToBottomImmediate();
+            setTimeout(snapScrollToBottomImmediate, 60);
+          });
+        } else {
+          snapScrollToBottomImmediate();
+        }
+      }
     }
   };
 
@@ -1509,10 +1590,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     const dim = size === 'lg' ? 'w-12 h-12' : size === 'md' ? 'w-8 h-8' : 'w-6 h-6';
     const box =
       size === 'lg'
-        ? 'w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/10'
+        ? 'w-12 h-12 bg-transparent border-0'
         : size === 'md'
-        ? 'w-9 h-9 rounded-xl bg-white/[0.04] border border-white/10'
-        : 'w-7 h-7 rounded-xl bg-white/[0.05] border border-white/10 mt-0.5';
+        ? 'w-8 h-8 bg-transparent border-0'
+        : 'w-6 h-6 bg-transparent border-0 mt-0.5';
     return (
       <div className={`${box} flex items-center justify-center shrink-0 overflow-hidden`}>
         {/* ORM Assistant avatar */}
@@ -1526,7 +1607,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   };
 
   const headerBtnClass =
-    'w-9 h-9 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 hover:text-white flex items-center justify-center transition-colors shrink-0';
+    'w-9 h-9 rounded-xl bg-transparent border-0 hover:bg-white/10 text-slate-200 hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer';
 
   const panelInner = (
     <div className="flex flex-col h-full bg-[#08080A] text-slate-100 relative overflow-hidden odak-agent-panel orm-chat-surface">
@@ -1534,7 +1615,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       <AmbientField state={loading ? 'thinking' : messages.length === 0 ? 'welcome' : 'chat'} />
 
       {/* Header Bar */}
-      <header className="relative z-10 flex items-center justify-between gap-2 px-3.5 py-3 border-b border-white/10 bg-[#0B0B0D]/95 backdrop-blur-md shrink-0">
+      <header className="pwa-header-safe odak-header-surface relative z-10 flex items-center justify-between gap-2 px-3.5 py-3 border-b border-white/10 bg-[#0B0B0D]/95 backdrop-blur-md shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           {/* 3-bar History Menu Drawer Button */}
           <button
@@ -1579,7 +1660,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             <button
               type="button"
               onClick={endVoiceCall}
-              className="w-9 h-9 rounded-xl bg-red-600/25 hover:bg-red-600/35 border border-red-500/50 text-red-200 flex items-center justify-center transition-colors shrink-0"
+              className="w-9 h-9 rounded-xl bg-transparent border-0 hover:bg-red-600/15 text-red-400 hover:text-red-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
               title={t.agent.callHangupBtn}
               aria-label={t.agent.callHangupBtn}
             >
@@ -1589,7 +1670,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             <button
               type="button"
               onClick={() => void startVoiceCall()}
-              className="w-9 h-9 rounded-xl bg-white/[0.06] hover:bg-red-600/20 border border-white/10 hover:border-red-500/40 text-slate-200 hover:text-red-300 flex items-center justify-center transition-colors shrink-0"
+              className="w-9 h-9 rounded-xl bg-transparent border-0 hover:bg-white/10 text-slate-200 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
               title={t.agent.callStartTitle}
               aria-label={t.agent.callStartTitle}
             >
@@ -1696,10 +1777,11 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
                     {msg.role === 'assistant' && renderBotAvatar('sm')}
 
                     <div
+                      data-message-role={msg.role}
                       className={`min-w-0 ${
                         msg.role === 'user'
                           ? 'max-w-[84%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-sm leading-relaxed border orm-user-bubble shadow-sm'
-                          : 'flex-1 max-w-[90%] rounded-2xl rounded-tl-sm px-3.5 py-3 text-sm leading-relaxed bg-[#141418] border border-white/10 text-slate-100 shadow-sm'
+                          : 'orm-assistant-message flex-1 pt-0.5 text-sm leading-relaxed text-slate-100'
                       }`}
                     >
                       {/* Attachments */}
@@ -1968,7 +2050,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
                       {/* Subtle Copy Action on Assistant Replies */}
                       {msg.role === 'assistant' && msg.text && !msg.error && (
-                        <div className="mt-2 pt-1.5 border-t border-white/[0.06] flex items-center justify-end">
+                        <div className="mt-2.5 flex items-center justify-start">
                           <button
                             type="button"
                             onClick={() => handleCopyMessage(msg.id, msg.text)}
@@ -2001,7 +2083,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             {loading && (
               <div className="flex items-start gap-2.5">
                 {renderBotAvatar('sm')}
-                <div className="flex-1 max-w-[90%] rounded-2xl rounded-tl-sm px-3.5 py-3 bg-[#141418] border border-white/10 text-slate-200 space-y-2">
+                <div className="orm-assistant-message flex-1 min-w-0 pt-0.5 text-sm leading-relaxed text-slate-200 space-y-2">
                   <div className="flex items-center gap-2 text-xs">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin text-red-400 shrink-0" />
                     <span className="text-slate-300 font-medium">
@@ -2217,13 +2299,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             type="button"
             onClick={onOpen}
             aria-label={t.agent.openLabel}
-            className="group relative flex items-center justify-center p-2 rounded-full bg-transparent transition-all duration-300 hover:scale-105 active:scale-95 focus:outline-none cursor-pointer"
+            className="group relative flex items-center justify-center p-2 rounded-full bg-transparent border-0 transition-all duration-300 hover:scale-105 active:scale-95 focus:outline-none cursor-pointer"
             style={{
               filter:
                 'drop-shadow(0 14px 28px rgba(0,0,0,0.78)) drop-shadow(0 4px 14px rgba(220,38,38,0.34))',
             }}
           >
-            <span className="absolute inset-1.5 rounded-full bg-black/65 backdrop-blur-md -z-10 shadow-2xl ring-1 ring-white/10 transition-shadow duration-300 group-hover:shadow-[0_0_24px_rgba(220,38,38,0.42)]" />
             {/* ORM Assistant avatar */}
             <img
               src="/chatbot.png"

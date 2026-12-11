@@ -268,7 +268,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
           onClick={() => onEndCall()}
           aria-label={t.agent.callBackToChat}
           title={t.agent.callBackToChat}
-          className="w-9 h-9 rounded-full border border-white/10 bg-white/[0.06] hover:bg-white/[0.14] text-slate-200 hover:text-white flex items-center justify-center transition-colors"
+          className="w-9 h-9 rounded-full border-0 bg-transparent hover:bg-white/10 text-slate-200 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>

@@ -45,17 +45,30 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   const mobileNav = readRel('components/layout/MobileNav.tsx');
   const more = readRel('components/layout/MorePage.tsx');
 
-  // 1. Safe area applied once, in a layer that beats utilities, standalone only.
+  const chatArchive = readRel('components/ai/ChatArchiveSidebar.tsx');
+  const voiceMode = readRel('components/ai/VoiceModeView.tsx');
+
+  // 1. Safe area applied once, in a layer that beats utilities, standalone only,
+  // with dedicated device-height tiers (SE, Notch, iPhone 15, Large Notch, Pro Max).
   check(
-    'Safe-area rule lives in utilities layer for standalone only (with short-device <=410x880px top padding)',
+    'Safe-area rule lives in utilities layer for standalone mobile PWAs with dedicated device-height tiers (including iPhone 15 and Pro Max)',
     css.includes('@layer utilities') &&
       css.includes('@media (display-mode: standalone)') &&
-      css.includes('@media (display-mode: standalone) and (max-width: 410px) and (max-height: 880px)') &&
+      css.includes('and (max-width: 1023px) and (max-height: 749px)') &&
+      css.includes('and (min-height: 750px) and (max-height: 848px)') &&
+      css.includes('and (min-height: 849px) and (max-height: 889px)') &&
+      css.includes('and (min-height: 890px) and (max-height: 927px)') &&
+      css.includes('and (min-height: 928px)') &&
       css.includes('.pwa-header-safe') &&
       css.includes('env(safe-area-inset-top)'),
-    'pwa-header-safe rule missing or misplaced'
+    'pwa-header-safe device-height rules missing or misplaced'
   );
-  check('Header carries the safe-area class', header.includes('pwa-header-safe'));
+  check(
+    'Header, ORM chat header, and archive drawer header carry pwa-header-safe',
+    header.includes('pwa-header-safe') &&
+      readRel('components/ai/ORMAgentChat.tsx').includes('pwa-header-safe') &&
+      chatArchive.includes('pwa-header-safe')
+  );
 
   // 2. Mobile two-row header; desktop row intact.
   check('Mobile second header row exists below sm', header.includes('sm:hidden'));
@@ -76,6 +89,26 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
   );
 
   const agentChat = readRel('components/ai/ORMAgentChat.tsx');
+  const botAvatarSlice = agentChat.slice(
+    agentChat.indexOf('const renderBotAvatar'),
+    agentChat.indexOf('const headerBtnClass')
+  );
+  const chatHeaderSlice = agentChat.slice(
+    agentChat.indexOf('{/* Header Bar */}'),
+    agentChat.indexOf('{/* Main Content Area:')
+  );
+  check(
+    'ORM chat header buttons and ORM icon have no resting background fill or border',
+    agentChat.includes("const headerBtnClass =\n    'w-9 h-9 rounded-xl bg-transparent border-0") &&
+      botAvatarSlice.includes("'w-12 h-12 bg-transparent border-0'") &&
+      botAvatarSlice.includes("'w-8 h-8 bg-transparent border-0'") &&
+      !botAvatarSlice.includes('bg-white/') &&
+      !botAvatarSlice.includes('border border-white') &&
+      !chatHeaderSlice.includes('bg-white/[0.06]') &&
+      !chatHeaderSlice.includes('bg-red-600/25') &&
+      !agentChat.includes('ring-1 ring-white/10') &&
+      voiceMode.includes('border-0 bg-transparent')
+  );
   check(
     'Bottom nav is a fixed rounded capsule with minimal bottom offset, gradient backdrop, chatbot.png, and MorePage link',
     mobileNav.includes('h-14') &&

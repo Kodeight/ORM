@@ -127,7 +127,7 @@ export const ChatArchiveSidebar: React.FC<ChatArchiveSidebarProps> = ({
         aria-label={t.agent.archiveTitle}
         className="relative z-10 w-[280px] max-w-[85%] h-full bg-[#0B0B0D]/95 backdrop-blur-xl border-r border-white/10 flex flex-col shadow-2xl orm-archive-drawer"
       >
-        <div className="flex items-center justify-between gap-2 px-3.5 py-3 border-b border-white/10 shrink-0">
+        <div className="pwa-header-safe flex items-center justify-between gap-2 px-3.5 py-3 border-b border-white/10 shrink-0">
           <div className="text-xs font-semibold text-white tracking-tight truncate">
             {t.agent.archiveTitle}
           </div>
