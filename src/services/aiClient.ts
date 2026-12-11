@@ -374,6 +374,37 @@ export class AIClient {
   }): Promise<LiveVoiceToolResponse> {
     return postAI<LiveVoiceToolResponse>('/agent/live-tool', params);
   }
+
+  static async getAgentHistory(): Promise<AgentChatHistoryResponse> {
+    const res = await authorizedFetch('/api/ai/agent/history', { method: 'GET' });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      const err = new Error((json as any)?.error || 'AGENT_HISTORY_READ_FAILED');
+      (err as any).status = res.status;
+      (err as any).serverMessage = (json as any)?.message;
+      throw err;
+    }
+    return json as AgentChatHistoryResponse;
+  }
+
+  static async saveAgentHistory(payload: {
+    conversations?: unknown[];
+    activeConversationId?: string | null;
+    deletedIds?: string[];
+  }): Promise<AgentChatHistoryResponse> {
+    const res = await authorizedFetch('/api/ai/agent/history', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json) {
+      const err = new Error((json as any)?.error || 'AGENT_HISTORY_WRITE_FAILED');
+      (err as any).status = res.status;
+      (err as any).serverMessage = (json as any)?.message;
+      throw err;
+    }
+    return json as AgentChatHistoryResponse;
+  }
 }
 
 export interface LiveVoiceTokenResponse {
@@ -524,4 +555,34 @@ export interface AgentConfirmResponse {
   updatedRequests?: MakeUpRequest[];
   updatedSlots?: MakeUpSlot[];
   updatedLesson?: import('../types/index.ts').TimetableSlot;
+}
+
+export interface AgentChatHistoryResponse {
+  success: boolean;
+  conversations: Array<{
+    id: string;
+    title: string;
+    sessionId?: string;
+    createdAt: number;
+    updatedAt: number;
+    messages: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      text: string;
+      attachments?: Array<{
+        id: string;
+        name: string;
+        mimeType: string;
+        sizeBytes: number;
+        kind: 'image' | 'pdf' | 'text';
+      }>;
+      steps?: AgentToolStep[];
+      artifacts?: AgentArtifactsView;
+      error?: string;
+      createdAt: number;
+    }>;
+  }>;
+  activeConversationId: string | null;
+  deletedIds?: string[];
+  updatedAt?: string;
 }

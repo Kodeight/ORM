@@ -37,6 +37,8 @@ import {
 } from './geminiService.ts';
 import { AuthenticatedUser } from './auth.ts';
 import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { getUserChatHistoryAsync, syncUserChatHistoryAsync } from './agentChatStore.ts';
+import { apiRateLimit } from './rateLimit.ts';
 import {
   createLiveVoiceEphemeralToken,
   executeLiveVoiceReadTool,
@@ -139,9 +141,91 @@ export function buildRuleBasedSummary(
 export function createAIRouter(requireAuth: express.RequestHandler): express.Router {
   const router = express.Router();
 
+  const historySyncLimit = apiRateLimit({ windowMs: 60 * 1000, max: 180, keyPrefix: 'ai-history' });
+
   /** GET /api/ai/status — readiness probe, never leaks the key. */
   router.get('/status', requireAuth, (_req, res) => {
     res.json({ ...getGeminiConfigState(), scope: 'request-analysis' });
+  });
+
+  /**
+   * GET /api/ai/agent/history — Reads unified chat threads for the signed-in user
+   * so PC and mobile share one consistent conversation archive.
+   */
+  router.get('/agent/history', requireAuth, async (req, res) => {
+    const email = String((req as any).user?.email || '').trim();
+    if (!email) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Utilisateur authentifié requis.' });
+    }
+    try {
+      const history = await getUserChatHistoryAsync(email);
+      return res.json({
+        success: true,
+        conversations: history.conversations,
+        activeConversationId: history.activeConversationId,
+        deletedIds: history.deletedConversations.map((d) => d.id),
+        updatedAt: history.updatedAt,
+      });
+    } catch (err: any) {
+      console.error('[ai/agent/history] GET failed:', err?.message);
+      return res.status(500).json({
+        error: 'HISTORY_READ_FAILED',
+        message: 'Impossible de charger l’historique de conversation.',
+      });
+    }
+  });
+
+  /**
+   * PUT /api/ai/agent/history — Merges & persists unified chat threads for the
+   * signed-in user across PC and mobile without splitting by viewport/device.
+   */
+  router.put('/agent/history', requireAuth, historySyncLimit, async (req, res) => {
+    const email = String((req as any).user?.email || '').trim();
+    if (!email) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Utilisateur authentifié requis.' });
+    }
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'INVALID_PAYLOAD', message: 'Corps de requête invalide.' });
+    }
+    if (body.conversations !== undefined && (!Array.isArray(body.conversations) || body.conversations.length > 100)) {
+      return res.status(400).json({ error: 'INVALID_CONVERSATIONS', message: 'Liste de conversations invalide.' });
+    }
+    if (
+      body.deletedIds !== undefined &&
+      (!Array.isArray(body.deletedIds) ||
+        body.deletedIds.length > 100 ||
+        body.deletedIds.some((id: unknown) => typeof id !== 'string'))
+    ) {
+      return res.status(400).json({ error: 'INVALID_DELETED_IDS', message: 'Identifiants supprimés invalides.' });
+    }
+    if (
+      body.activeConversationId !== undefined &&
+      body.activeConversationId !== null &&
+      (typeof body.activeConversationId !== 'string' || body.activeConversationId.length > 128)
+    ) {
+      return res.status(400).json({ error: 'INVALID_ACTIVE_ID', message: 'Identifiant actif invalide.' });
+    }
+    try {
+      const saved = await syncUserChatHistoryAsync(email, {
+        conversations: body.conversations,
+        activeConversationId: body.activeConversationId,
+        deletedIds: body.deletedIds,
+      });
+      return res.json({
+        success: true,
+        conversations: saved.conversations,
+        activeConversationId: saved.activeConversationId,
+        deletedIds: saved.deletedConversations.map((d) => d.id),
+        updatedAt: saved.updatedAt,
+      });
+    } catch (err: any) {
+      console.error('[ai/agent/history] PUT failed:', err?.message);
+      return res.status(500).json({
+        error: 'HISTORY_WRITE_FAILED',
+        message: 'Impossible d’enregistrer l’historique de conversation.',
+      });
+    }
   });
 
   /** POST /api/ai/analyze — analyze one persisted request. */

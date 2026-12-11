@@ -27,7 +27,7 @@ if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/rls.ts is server-only and must never be loaded in browser bundles.');
 }
 
-export const RLS_TABLES = ['app_data', 'users', 'user_sessions', 'admin_credentials'] as const;
+export const RLS_TABLES = ['app_data', 'users', 'user_sessions', 'admin_credentials', 'agent_chat_history'] as const;
 export const RLS_POLICY_NAME = 'orm_app_full_access';
 
 /** Pure SQL builder (statement list per table). Exported for tests. */

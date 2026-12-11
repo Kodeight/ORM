@@ -426,5 +426,83 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     }
   });
 
+  check('Details modal keeps AI header permanently as "Traiter avec l’IA" even in EN locale or FAILED/PARTIALLY_TREATED states while rendering status/retry in body', () => {
+    const failedReq = req({
+      id: 'REQ-AI-FAILED-HDR',
+      studentName: 'Failed Header Check',
+      aiTreatmentState: {
+        status: 'FAILED',
+        totalMissedCount: 1,
+        assignedCount: 0,
+        unresolvedCount: 1,
+        retryable: true,
+        completedAt: '2026-12-09T10:00:00Z',
+        summary: 'Aucune séance compatible trouvée pour le moment.',
+      },
+      unresolvedLessons: [
+        {
+          missedIndex: 0,
+          missedDate: '2026-12-06',
+          missedLessonTitle: 'Lektion 3',
+          reasonCode: 'NO_ELIGIBLE_SLOT',
+          reason: 'Aucun créneau disponible sans conflit.',
+        },
+      ],
+    });
+    const hadLocalStorage = 'localStorage' in globalThis;
+    const prevStorage = (globalThis as any).localStorage;
+    const prevLang = hadLocalStorage && prevStorage ? prevStorage.getItem('odak_language') : null;
+    try {
+      if (!hadLocalStorage || !prevStorage) {
+        const map = new Map<string, string>([['odak_language', 'en']]);
+        (globalThis as any).localStorage = {
+          getItem: (k: string) => map.get(k) ?? null,
+          setItem: (k: string, v: string) => map.set(k, v),
+          removeItem: (k: string) => map.delete(k),
+        };
+      } else {
+        prevStorage.setItem('odak_language', 'en');
+      }
+      const htmlFailed = render(
+        React.createElement(RequestsView, {
+          ...baseProps,
+          requests: [failedReq],
+          initialSelectedRequest: failedReq,
+        })
+      ).replace(/<!-- -->/g, '');
+      const aiIdx = htmlFailed.indexOf('data-ai-collapsible="true"');
+      const cardSlice = htmlFailed.slice(aiIdx, aiIdx + 8000);
+      const headerEnd = cardSlice.indexOf('<div class="px-3.5 pb-3.5');
+      const headerOnly = headerEnd > 0 ? cardSlice.slice(0, headerEnd) : cardSlice;
+      const bodyOnly = headerEnd > 0 ? cardSlice.slice(headerEnd) : '';
+
+      if (
+        !headerOnly.includes('Traiter avec l’IA') ||
+        headerOnly.includes('Treat with AI') ||
+        headerOnly.includes('Réessayer avec l’IA') ||
+        headerOnly.includes('Retry with AI')
+      ) {
+        throw new Error('AI container header must permanently remain "Traiter avec l’IA" in all states and locales');
+      }
+      if (!headerOnly.includes('lucide-chevron-down') || !headerOnly.includes('rotate-180')) {
+        throw new Error('Expanded AI container header must retain far-right rotated chevron');
+      }
+      if (
+        !bodyOnly.includes('Aucune séance compatible trouvée') ||
+        !bodyOnly.includes('Aucun créneau disponible sans conflit') ||
+        !bodyOnly.includes('Retry with AI')
+      ) {
+        throw new Error('AI status summary, unresolved reasons, and retry button must live inside the container body');
+      }
+    } finally {
+      if (!hadLocalStorage) {
+        delete (globalThis as any).localStorage;
+      } else if (prevStorage) {
+        if (prevLang === null) prevStorage.removeItem('odak_language');
+        else prevStorage.setItem('odak_language', prevLang);
+      }
+    }
+  });
+
   return { passed, failed, logs };
 }

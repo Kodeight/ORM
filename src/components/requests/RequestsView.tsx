@@ -1894,11 +1894,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   aiError ||
                   aiDiagnostics
               );
-              const headerLabel = treatingAi
-                ? t.treatment.treatingWithAi
-                : (aiStatus === 'PARTIALLY_TREATED' || aiStatus === 'FAILED')
-                  ? t.treatment.retryWithAi
-                  : t.treatment.treatWithAi;
+              const headerLabel = 'Traiter avec l’IA';
 
               return (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 overflow-hidden" data-ai-collapsible="true">
@@ -1954,7 +1950,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       <button
                         type="button"
                         aria-expanded={aiDrawerOpen}
-                        aria-label={t.treatment.treatWithAi}
+                        aria-label="Traiter avec l’IA"
                         onClick={() => setAiDrawerOpen((open) => !open)}
                         className="px-3.5 py-2.5 flex items-center justify-center hover:bg-amber-500/15 text-amber-300 transition cursor-pointer shrink-0"
                       >
@@ -1970,9 +1966,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   {aiDrawerOpen && hasAiBody && (
                     <div className="px-3.5 pb-3.5 pt-2.5 space-y-3">
                       {treatingAi && (
-                        <div className="flex items-center gap-2 rounded-lg border border-amber-500/25 bg-black/30 px-2.5 py-2 text-xs font-semibold text-amber-200">
+                        <div
+                          data-ai-progress="true"
+                          className="flex items-center gap-2 rounded-lg border border-amber-500/25 bg-black/30 px-2.5 py-2 text-xs font-semibold text-amber-200"
+                        >
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
-                          <span>{t.treatment.treatingWithAi}</span>
+                          <span>Traitement avec l&apos;IA en cours...</span>
                         </div>
                       )}
 
@@ -2085,6 +2084,18 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                         <p className="text-[11px] font-semibold text-red-200 bg-red-500/15 border border-red-500/30 rounded-lg px-2.5 py-1.5">
                           {aiError}
                         </p>
+                      )}
+
+                      {!treatingAi && (aiStatus === 'PARTIALLY_TREATED' || aiStatus === 'FAILED') && (
+                        <div className="pt-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => void handleTreatWithAI(selectedRequest)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-200 text-xs font-bold transition cursor-pointer"
+                          >
+                            {t.treatment.retryWithAi}
+                          </button>
+                        </div>
                       )}
                     </div>
                   )}

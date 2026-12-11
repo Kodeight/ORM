@@ -36,6 +36,11 @@ export const CHAT_CONVERSATIONS_STORAGE_KEY = 'orm_ai_conversations_v1';
 export const CHAT_ACTIVE_ID_STORAGE_KEY = 'orm_ai_active_conv_v1';
 const MAX_ARCHIVED_CONVERSATIONS = 40;
 
+function scopedStorageKey(baseKey: string, userEmail?: string | null): string {
+  const clean = typeof userEmail === 'string' ? userEmail.trim().toLowerCase() : '';
+  return clean ? `${baseKey}:${clean}` : baseKey;
+}
+
 export function makeConversationId(): string {
   return `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -75,11 +80,46 @@ export function stripEphemeralAttachmentsForStorage(messages: ChatMessage[]): Ch
   });
 }
 
-export function loadArchivedConversations(): ArchivedConversation[] {
-  if (typeof window === 'undefined' || !window.localStorage) return [];
+export function mergeArchivedConversations(
+  serverConversations: ArchivedConversation[],
+  localConversations: ArchivedConversation[],
+  deletedIds: string[] = []
+): ArchivedConversation[] {
+  const deletedSet = new Set(deletedIds.filter((id) => typeof id === 'string' && id.trim()));
+  const byId = new Map<string, ArchivedConversation>();
+
+  const absorb = (list: ArchivedConversation[]) => {
+    for (const conv of list) {
+      if (!conv || typeof conv.id !== 'string' || !Array.isArray(conv.messages)) continue;
+      if (conv.messages.length === 0) continue;
+      if (deletedSet.has(conv.id)) continue;
+      const sanitized: ArchivedConversation = {
+        ...conv,
+        messages: stripEphemeralAttachmentsForStorage(conv.messages),
+      };
+      const prev = byId.get(conv.id);
+      if (!prev) {
+        byId.set(conv.id, sanitized);
+      } else if (
+        sanitized.updatedAt > prev.updatedAt ||
+        (sanitized.updatedAt === prev.updatedAt && sanitized.messages.length > prev.messages.length)
+      ) {
+        byId.set(conv.id, sanitized);
+      }
+    }
+  };
+
+  absorb(serverConversations);
+  absorb(localConversations);
+
+  return [...byId.values()]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_ARCHIVED_CONVERSATIONS);
+}
+
+function parseConversationList(raw: string | null): ArchivedConversation[] {
+  if (!raw) return [];
   try {
-    const raw = window.localStorage.getItem(CHAT_CONVERSATIONS_STORAGE_KEY);
-    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
@@ -99,7 +139,25 @@ export function loadArchivedConversations(): ArchivedConversation[] {
   }
 }
 
-export function saveArchivedConversations(conversations: ArchivedConversation[]): void {
+export function loadArchivedConversations(userEmail?: string | null): ArchivedConversation[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const primaryKey = scopedStorageKey(CHAT_CONVERSATIONS_STORAGE_KEY, userEmail);
+    const primary = parseConversationList(window.localStorage.getItem(primaryKey));
+    if (primary.length > 0) return primary;
+    if (primaryKey !== CHAT_CONVERSATIONS_STORAGE_KEY) {
+      return parseConversationList(window.localStorage.getItem(CHAT_CONVERSATIONS_STORAGE_KEY));
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveArchivedConversations(
+  conversations: ArchivedConversation[],
+  userEmail?: string | null
+): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     const sanitized = conversations
@@ -110,29 +168,34 @@ export function saveArchivedConversations(conversations: ArchivedConversation[])
         ...c,
         messages: stripEphemeralAttachmentsForStorage(c.messages),
       }));
-    window.localStorage.setItem(CHAT_CONVERSATIONS_STORAGE_KEY, JSON.stringify(sanitized));
+    const key = scopedStorageKey(CHAT_CONVERSATIONS_STORAGE_KEY, userEmail);
+    window.localStorage.setItem(key, JSON.stringify(sanitized));
   } catch {
     /* ignore storage quota or sandbox denial */
   }
 }
 
-export function loadActiveConversationId(): string | null {
+export function loadActiveConversationId(userEmail?: string | null): string | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const val = window.localStorage.getItem(CHAT_ACTIVE_ID_STORAGE_KEY);
+    const key = scopedStorageKey(CHAT_ACTIVE_ID_STORAGE_KEY, userEmail);
+    const val =
+      window.localStorage.getItem(key) ||
+      (key !== CHAT_ACTIVE_ID_STORAGE_KEY ? window.localStorage.getItem(CHAT_ACTIVE_ID_STORAGE_KEY) : null);
     return val && val.trim() ? val : null;
   } catch {
     return null;
   }
 }
 
-export function saveActiveConversationId(id: string | null): void {
+export function saveActiveConversationId(id: string | null, userEmail?: string | null): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
+    const key = scopedStorageKey(CHAT_ACTIVE_ID_STORAGE_KEY, userEmail);
     if (id) {
-      window.localStorage.setItem(CHAT_ACTIVE_ID_STORAGE_KEY, id);
+      window.localStorage.setItem(key, id);
     } else {
-      window.localStorage.removeItem(CHAT_ACTIVE_ID_STORAGE_KEY);
+      window.localStorage.removeItem(key);
     }
   } catch {
     /* ignore storage errors */

@@ -2092,5 +2092,258 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
     );
   }
 
+  // =========================================================================
+  // PART J: Structured Markdown Output & Docked Brand-Red Chat UI Regression
+  // =========================================================================
+  {
+    const geminiSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/server/geminiService.ts'),
+      'utf-8'
+    );
+    const chatSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/ORMAgentChat.tsx'),
+      'utf-8'
+    );
+    const appSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/App.tsx'),
+      'utf-8'
+    );
+    const cssSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/index.css'),
+      'utf-8'
+    );
+
+    check(
+      'ORM system prompt enforces structured Markdown (headings, bullets, bold, tables, no wall of text)',
+      geminiSrc.includes('RESPONSE FORMATTING (STRUCTURED, SCANNABLE MARKDOWN)') &&
+        geminiSrc.includes('### ...') &&
+        geminiSrc.includes('Markdown table') &&
+        geminiSrc.includes('wall-of-text')
+    );
+
+    check(
+      'ORMAgentChat renders as docked desktop side panel (lg:static) beside App workspace rather than centered modal',
+      chatSrc.includes('lg:static') &&
+        chatSrc.includes('lg:shrink-0') &&
+        chatSrc.includes('h-dvh') &&
+        !chatSrc.includes('lg:max-w-5xl') &&
+        !chatSrc.includes('bg-black/70') &&
+        appSrc.includes('currentUser={currentUser}')
+    );
+
+    check(
+      'ORMAgentChat enforces ODAK brand red theme (zero amber/yellow), custom /chatbot.png & user avatar, and clean header icons',
+      !/\bamber-|\byellow-|245,\s*158,\s*11/.test(chatSrc) &&
+        chatSrc.includes('bg-red-600') &&
+        chatSrc.includes('orm-user-bubble') &&
+        chatSrc.includes('currentUser?.avatarUrl') &&
+        chatSrc.includes('/chatbot.png') &&
+        chatSrc.includes('SquarePen') &&
+        !chatSrc.includes('<Bot') &&
+        !chatSrc.includes('<User') &&
+        !chatSrc.includes('<History') &&
+        !chatSrc.includes('<Plus') &&
+        !/>Vocal<|>Raccrocher</.test(chatSrc)
+    );
+
+    check(
+      'GFM Markdown tables, headings, and lists are styled for dark and light modes',
+      chatSrc.includes('odak-agent-markdown') &&
+        chatSrc.includes('odak-agent-md-table-wrap') &&
+        cssSrc.includes('.odak-agent-markdown h3') &&
+        cssSrc.includes('.odak-agent-md-table-wrap th') &&
+        cssSrc.includes('html[data-theme="light"] .odak-agent-panel .orm-user-bubble')
+    );
+  }
+
+  // =========================================================================
+  // PART K: PC-Only Auto-Focus & Unified Cross-Device Chat History Sync
+  // =========================================================================
+  {
+    const os = await import('os');
+    const { shouldAutoFocusComposer } = await import('../components/ai/ORMAgentChat.tsx');
+    const { mergeArchivedConversations } = await import('../components/ai/chatArchive.ts');
+    const {
+      getUserChatHistoryAsync,
+      syncUserChatHistoryAsync,
+      mergeUserChatHistory,
+    } = await import('./agentChatStore.ts');
+
+    const chatSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ai/ORMAgentChat.tsx'),
+      'utf-8'
+    );
+    const routesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/server/aiRoutes.ts'),
+      'utf-8'
+    );
+    const aiClientSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/aiClient.ts'),
+      'utf-8'
+    );
+
+    // 1. Mobile vs Desktop auto-focus behavior
+    const prevWindow = (globalThis as any).window;
+    let ssrFocus = true;
+    let mobileFocus = true;
+    let coarseTabletFocus = true;
+    let desktopFocus = false;
+    try {
+      delete (globalThis as any).window;
+      ssrFocus = shouldAutoFocusComposer();
+
+      (globalThis as any).window = {
+        innerWidth: 390,
+        matchMedia: (q: string) => ({
+          matches: q.includes('pointer: coarse') || q.includes('max-width: 1023px'),
+        }),
+      };
+      mobileFocus = shouldAutoFocusComposer();
+
+      (globalThis as any).window = {
+        innerWidth: 1180,
+        matchMedia: (q: string) => ({
+          matches: q.includes('pointer: coarse') || q.includes('min-width: 1024px'),
+        }),
+      };
+      coarseTabletFocus = shouldAutoFocusComposer();
+
+      (globalThis as any).window = {
+        innerWidth: 1440,
+        matchMedia: (q: string) => ({
+          matches: q.includes('min-width: 1024px'),
+        }),
+      };
+      desktopFocus = shouldAutoFocusComposer();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = prevWindow;
+    }
+    check(
+      'shouldAutoFocusComposer disables auto-focus on SSR, mobile, and touch tablets while keeping it on desktop PC',
+      ssrFocus === false &&
+        mobileFocus === false &&
+        coarseTabletFocus === false &&
+        desktopFocus === true &&
+        !chatSrc.includes('if (inputRef.current) {\n        inputRef.current.focus()') &&
+        !chatSrc.includes('if (inputRef.current) inputRef.current.focus()')
+    );
+
+    // 2. Unified per-user disk store (PC & Mobile share exact same backend threads)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odak-chat-sync-'));
+    const diskPath = path.join(tmpDir, 'chat-history.json');
+    try {
+      await syncUserChatHistoryAsync(
+        'CoOrd@ODAK.dz',
+        {
+          conversations: [
+            {
+              id: 'conv-pc-1',
+              title: 'Demandes A1A',
+              createdAt: 1000,
+              updatedAt: 2000,
+              messages: [
+                {
+                  id: 'm1',
+                  role: 'user',
+                  text: 'Analyse A1A',
+                  createdAt: 1000,
+                  attachments: [
+                    {
+                      id: 'att-1',
+                      name: 'capture.png',
+                      mimeType: 'image/png',
+                      sizeBytes: 42,
+                      kind: 'image',
+                      base64: 'SHOULD_STRIP',
+                      dataUrl: 'data:image/png;base64,SHOULD_STRIP',
+                    },
+                  ],
+                },
+                { id: 'm2', role: 'assistant', text: 'Voici le bilan A1A.', createdAt: 2000 },
+              ],
+            },
+          ],
+          activeConversationId: 'conv-pc-1',
+        },
+        { diskPath, usePg: false }
+      );
+
+      // Mobile logs into same account (lowercase email) -> sees exact same thread without blobs
+      const mobileRead = await getUserChatHistoryAsync('coord@odak.dz', { diskPath, usePg: false });
+      const anotherUserRead = await getUserChatHistoryAsync('other@odak.dz', { diskPath, usePg: false });
+
+      // Mobile appends a message to conv-pc-1 AND creates conv-mob-2
+      const afterMobile = await syncUserChatHistoryAsync(
+        'coord@odak.dz',
+        {
+          conversations: [
+            {
+              id: 'conv-pc-1',
+              title: 'Demandes A1A',
+              createdAt: 1000,
+              updatedAt: 3500,
+              messages: [
+                { id: 'm1', role: 'user', text: 'Analyse A1A', createdAt: 1000 },
+                { id: 'm2', role: 'assistant', text: 'Voici le bilan A1A.', createdAt: 2000 },
+                { id: 'm3', role: 'user', text: 'Et A1B ?', createdAt: 3500 },
+              ],
+            },
+            {
+              id: 'conv-mob-2',
+              title: 'Créneau Jeudi',
+              createdAt: 4000,
+              updatedAt: 4000,
+              messages: [{ id: 'm4', role: 'user', text: 'Créneaux jeudi', createdAt: 4000 }],
+            },
+          ],
+          activeConversationId: 'conv-mob-2',
+        },
+        { diskPath, usePg: false }
+      );
+
+      // Deleting conv-pc-1 creates tombstone so stale PC cache cannot resurrect it
+      const afterDelete = mergeUserChatHistory(
+        afterMobile,
+        {
+          conversations: afterMobile.conversations,
+          deletedIds: ['conv-pc-1'],
+        },
+        5000
+      );
+      const clientMerged = mergeArchivedConversations(
+        afterDelete.conversations as any,
+        afterMobile.conversations as any,
+        ['conv-pc-1']
+      );
+
+      check(
+        'Unified per-user chat store shares exact history between PC & mobile, strips base64 blobs, isolates accounts, and respects delete tombstones',
+        mobileRead.conversations.length === 1 &&
+          mobileRead.conversations[0].id === 'conv-pc-1' &&
+          mobileRead.conversations[0].messages.length === 2 &&
+          !('base64' in (mobileRead.conversations[0].messages[0].attachments?.[0] || {})) &&
+          anotherUserRead.conversations.length === 0 &&
+          afterMobile.conversations.length === 2 &&
+          afterMobile.conversations[0].id === 'conv-mob-2' &&
+          afterDelete.conversations.length === 1 &&
+          afterDelete.conversations[0].id === 'conv-mob-2' &&
+          clientMerged.length === 1 &&
+          clientMerged[0].id === 'conv-mob-2'
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    check(
+      'Authenticated /api/ai/agent/history routes & client sync wire PC and mobile to unified store',
+      routesSrc.includes("router.get('/agent/history', requireAuth") &&
+        routesSrc.includes("router.put('/agent/history', requireAuth") &&
+        aiClientSrc.includes('/api/ai/agent/history') &&
+        chatSrc.includes('AIClient.getAgentHistory') &&
+        chatSrc.includes('AIClient.saveAgentHistory')
+    );
+  }
+
   return { passed, failed, logs };
 }

@@ -1413,12 +1413,13 @@ export default function App() {
         onToggleAgent={() => setIsAgentOpen((v) => !v)}
       />
 
-      {/* Unified ORM Operations AI Assistant (shared state across desktop panel & mobile drawer) */}
+      {/* Unified ORM Operations AI Assistant (docked desktop side panel & mobile drawer) */}
       <ORMAgentChat
         isOpen={isAgentOpen}
         onOpen={() => setIsAgentOpen(true)}
         onClose={() => setIsAgentOpen(false)}
         activeSession={activeSession}
+        currentUser={currentUser}
         onMutationsCommitted={handleAgentMutationsCommitted}
       />
 
