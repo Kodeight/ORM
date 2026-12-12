@@ -78,7 +78,11 @@ import type {
 
 export interface AITreatmentStore {
   get: (opId?: string) => Promise<AppDataPayload>;
-  save: (patch: Partial<AppDataPayload>, opId?: string) => Promise<AppDataPayload>;
+  save: (
+    patch: Partial<AppDataPayload>,
+    opId?: string,
+    options?: { baseData?: AppDataPayload }
+  ) => Promise<AppDataPayload>;
 }
 
 export type AIChooseMultiLessonFn = (
@@ -936,8 +940,11 @@ function buildEligibleCandidatesForUnit(args: {
 function defaultStore(): AITreatmentStore {
   return {
     get: (opId?: string) => getAppDataAsync(opId || `aitr-${Date.now().toString(36)}`),
-    save: (patch: Partial<AppDataPayload>, opId?: string) =>
-      saveAppDataAsync(patch, opId || `aitr-save-${Date.now().toString(36)}`),
+    save: (
+      patch: Partial<AppDataPayload>,
+      opId?: string,
+      options?: { baseData?: AppDataPayload }
+    ) => saveAppDataAsync(patch, opId || `aitr-save-${Date.now().toString(36)}`, options),
   };
 }
 
@@ -1341,30 +1348,34 @@ export async function treatRequestAutomatically(
       }
     }
 
-    // Re-read fresh store immediately before saving, apply newly booked slot deltas,
-    // and determine exact truth status based strictly on persisted assignments.
+    // Re-read fresh store immediately before saving only if async AI I/O ran,
+    // then apply newly booked slot deltas and determine exact truth status.
     const commitOp = `${opId}-c`;
     let freshData: AppDataPayload;
-    try {
-      freshData = await store.get(commitOp);
-    } catch (readErr: any) {
-      return {
-        success: false,
-        treated: false,
-        retryable: true,
-        action: 'FAILED',
-        status: 'FAILED',
-        totalMissedCount: allUnits.length,
-        assignedCount: previouslyPersisted.length,
-        unresolvedCount: allUnits.length - previouslyPersisted.length,
-        confirmedLessons: previouslyPersisted,
-        unresolvedLessons: target.unresolvedLessons || [],
-        reason:
-          readErr?.message ||
-          (lang === 'en' ? 'Database read failed before commit.' : 'Échec de lecture base avant enregistrement.'),
-        error: 'STORE_READ_FAILED',
-        request: target,
-      };
+    if (aiInputItems.length > 0) {
+      try {
+        freshData = await store.get(commitOp);
+      } catch (readErr: any) {
+        return {
+          success: false,
+          treated: false,
+          retryable: true,
+          action: 'FAILED',
+          status: 'FAILED',
+          totalMissedCount: allUnits.length,
+          assignedCount: previouslyPersisted.length,
+          unresolvedCount: allUnits.length - previouslyPersisted.length,
+          confirmedLessons: previouslyPersisted,
+          unresolvedLessons: target.unresolvedLessons || [],
+          reason:
+            readErr?.message ||
+            (lang === 'en' ? 'Database read failed before commit.' : 'Échec de lecture base avant enregistrement.'),
+          error: 'STORE_READ_FAILED',
+          request: target,
+        };
+      }
+    } else {
+      freshData = data;
     }
 
     const freshTarget = freshData.requests.find((r) => r.id === target.id) || target;
@@ -1604,7 +1615,8 @@ export async function treatRequestAutomatically(
           requests: freshData.requests.map((r) => (r.id === freshTarget.id ? updatedReq : r)),
           slots: nextSlots,
         },
-        commitOp
+        commitOp,
+        { baseData: freshData }
       );
       const persistedReq = saved.requests.find((r) => r.id === freshTarget.id) || updatedReq;
 
@@ -1683,7 +1695,7 @@ export async function treatBatchAutomatically(
     aiChooseMultiLesson?: AIChooseMultiLessonFn;
   }
 ): Promise<AIBatchTreatmentOutcome> {
-  const store = opts?.store || defaultStore();
+  const baseStore = opts?.store || defaultStore();
   const seen = new Set<string>();
   const uniqueIds = requestIds.filter((id) => {
     if (!id || seen.has(id)) return false;
@@ -1691,8 +1703,29 @@ export async function treatBatchAutomatically(
     return true;
   });
 
-  const initialData = await store.get('aibatch-init');
+  const initialData = await baseStore.get('aibatch-init');
   const sharedTracker = createVirtualTracker(initialData);
+  const initialSlotBooked = new Map(
+    initialData.slots.map((s) => [s.id, s.bookedCount || 0])
+  );
+  let workingData: AppDataPayload = {
+    ...initialData,
+    requests: [...initialData.requests],
+    slots: [...initialData.slots],
+  };
+  let dirty = false;
+
+  const batchStore: AITreatmentStore = {
+    get: async () => workingData,
+    save: async (patch) => {
+      workingData = {
+        ...workingData,
+        ...patch,
+      };
+      dirty = true;
+      return workingData;
+    },
+  };
 
   const results: AIBatchTreatmentOutcome['results'] = [];
   let requestsFullyTreated = 0;
@@ -1705,7 +1738,7 @@ export async function treatBatchAutomatically(
   for (const rid of uniqueIds) {
     const out = await treatRequestAutomatically(rid, {
       ...opts,
-      store,
+      store: batchStore,
       sharedTracker,
     });
     const studentName = out.request?.studentName || rid;
@@ -1724,7 +1757,39 @@ export async function treatBatchAutomatically(
     totalLessonsUnresolved += out.unresolvedCount;
   }
 
-  const finalSnapshot = await store.get('aibatch-done');
+  let finalSnapshot = initialData;
+  if (dirty) {
+    const latest = await baseStore.get('aibatch-commit');
+    const touchedIds = new Set(uniqueIds);
+    const updatedById = new Map(
+      workingData.requests
+        .filter((r) => touchedIds.has(r.id))
+        .map((r) => [r.id, r])
+    );
+    const slotDeltas = new Map<string, number>();
+    for (const s of workingData.slots) {
+      const delta = (s.bookedCount || 0) - (initialSlotBooked.get(s.id) || 0);
+      if (delta !== 0) {
+        slotDeltas.set(s.id, delta);
+      }
+    }
+    finalSnapshot = await baseStore.save(
+      {
+        requests: latest.requests.map((r) => updatedById.get(r.id) || r),
+        slots:
+          slotDeltas.size > 0
+            ? latest.slots.map((s) =>
+                slotDeltas.has(s.id)
+                  ? { ...s, bookedCount: Math.max(0, (s.bookedCount || 0) + (slotDeltas.get(s.id) || 0)) }
+                  : s
+              )
+            : latest.slots,
+      },
+      'aibatch-commit',
+      { baseData: latest }
+    );
+  }
+
   return {
     success: requestsFailed === 0,
     requestsProcessed: uniqueIds.length,

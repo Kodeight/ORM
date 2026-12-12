@@ -108,6 +108,8 @@ export interface AgentToolContext {
   referenceDate?: Date;
   /** Mutable bag populated with structured artifacts for the UI response. */
   artifacts: AgentArtifacts;
+  /** Optional per-turn memoized read loader to eliminate repeated reads across multi-tool turns. */
+  getTurnData?: () => Promise<AppDataPayload>;
 }
 
 export interface ToolExecutionResult {
@@ -497,7 +499,11 @@ export async function executeAgentTool(
   ctx: AgentToolContext,
   dataOverride?: AppDataPayload
 ): Promise<ToolExecutionResult> {
-  const data = dataOverride || (await getAppDataAsync(`agent-tool-${toolName}`));
+  const data =
+    dataOverride ||
+    (ctx.getTurnData
+      ? await ctx.getTurnData()
+      : await getAppDataAsync(`agent-tool-${toolName}`));
   const todayISO = getTodayInAlgiers(ctx.referenceDate);
 
   switch (toolName) {
@@ -1875,21 +1881,28 @@ export async function executePendingAgentAction(
     if (action.payload.kind === 'SYNC_SHEETS') {
       const liveData = await loadStore(`agt-sync-${Date.now().toString(36)}`);
       const runSync = opts?.syncRunner || syncSessionFromSheet;
+      const collector: { lastData?: AppDataPayload } = { lastData: liveData };
       const syncResults = [];
       for (const sid of action.payload.sessionIds) {
         const s = liveData.schoolSessions.find((sess) => sess.id === sid);
         if (!s || !s.spreadsheetId) continue;
         syncResults.push(
-          await runSync({
-            id: s.id,
-            shortCode: s.shortCode,
-            spreadsheetId: s.spreadsheetId,
-            worksheetName: '',
-          })
+          await runSync(
+            {
+              id: s.id,
+              shortCode: s.shortCode,
+              spreadsheetId: s.spreadsheetId,
+              worksheetName: '',
+            },
+            !opts?.syncRunner ? { deferStamp: true, collector } : undefined
+          )
         );
       }
       if (syncResults.length > 0 && !opts?.syncRunner) {
-        await stampSyncStatus(syncResults);
+        await stampSyncStatus(syncResults, {
+          appendHistory: true,
+          baseData: collector.lastData,
+        });
       }
       action.status = 'EXECUTED';
       return {

@@ -509,14 +509,18 @@ export async function executeLiveVoiceReadTool(opts: {
     };
   }
 
+  let snapPromise: Promise<import('./dataStore.ts').AppDataPayload> | null = null;
+  const getTurnData = () =>
+    (snapPromise ??= getAppDataAsync(`live-tool-${Date.now().toString(36)}`));
+
   let activeSessionCode: string | undefined;
   if (opts.activeSessionId) {
     try {
-      const snap = await getAppDataAsync(`live-tool-${Date.now().toString(36)}`);
+      const snap = await getTurnData();
       activeSessionCode =
         snap.schoolSessions.find((s) => s.id === opts.activeSessionId)?.shortCode || undefined;
     } catch {
-      /* ignore lookup fallback */
+      snapPromise = null;
     }
   }
 
@@ -526,6 +530,7 @@ export async function executeLiveVoiceReadTool(opts: {
     activeSessionCode,
     language: opts.language,
     artifacts: {},
+    getTurnData,
   };
 
   try {
@@ -643,10 +648,24 @@ export function attachLiveVoiceWebSocketServer(
           return;
         }
 
+        let cachedSnap: { at: number; promise: Promise<import('./dataStore.ts').AppDataPayload> } | null = null;
+        const getLiveTurnData = () => {
+          const now = Date.now();
+          if (cachedSnap && now - cachedSnap.at < 10_000) {
+            return cachedSnap.promise;
+          }
+          const promise = getAppDataAsync(`live-sess-${now.toString(36)}`).catch((err) => {
+            if (cachedSnap?.promise === promise) cachedSnap = null;
+            throw err;
+          });
+          cachedSnap = { at: now, promise };
+          return promise;
+        };
+
         let activeSessionCode: string | undefined;
         if (opts.activeSessionId) {
           try {
-            const snap = await getAppDataAsync(`live-sess-${Date.now().toString(36)}`);
+            const snap = await getLiveTurnData();
             activeSessionCode =
               snap.schoolSessions.find((s) => s.id === opts.activeSessionId)?.shortCode || undefined;
           } catch {
@@ -668,6 +687,7 @@ export function attachLiveVoiceWebSocketServer(
           activeSessionCode,
           language: opts.language,
           artifacts: {},
+          getTurnData: getLiveTurnData,
         };
 
         const handleLiveMessage = (message: LiveServerMessage) => {

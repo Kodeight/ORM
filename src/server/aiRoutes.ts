@@ -38,8 +38,12 @@ import {
   ValidatedProposalInput,
 } from './geminiService.ts';
 import { AuthenticatedUser } from './auth.ts';
-import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
-import { getUserChatHistoryAsync, syncUserChatHistoryAsync } from './agentChatStore.ts';
+import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import {
+  getUserChatHistoryAsync,
+  getUserChatHistoryVersionAsync,
+  syncUserChatHistoryAsync,
+} from './agentChatStore.ts';
 import { apiRateLimit } from './rateLimit.ts';
 import {
   createLiveVoiceEphemeralToken,
@@ -160,7 +164,25 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Utilisateur authentifié requis.' });
     }
     try {
+      const ifNoneMatch =
+        typeof req.headers['if-none-match'] === 'string'
+          ? req.headers['if-none-match'].trim()
+          : '';
+      if (ifNoneMatch) {
+        const version = await getUserChatHistoryVersionAsync(email);
+        if (version) {
+          const currentEtag = `"orm-chat-${version}"`;
+          const tags = ifNoneMatch.split(',').map((t) => t.trim());
+          if (tags.includes(currentEtag) || tags.includes(`W/${currentEtag}`) || tags.includes('*')) {
+            res.setHeader('ETag', currentEtag);
+            res.setHeader('Cache-Control', 'no-cache');
+            return res.status(304).end();
+          }
+        }
+      }
       const history = await getUserChatHistoryAsync(email);
+      res.setHeader('ETag', `"orm-chat-${history.updatedAt}"`);
+      res.setHeader('Cache-Control', 'no-cache');
       return res.json({
         success: true,
         conversations: history.conversations,
@@ -214,6 +236,8 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         activeConversationId: body.activeConversationId,
         deletedIds: body.deletedIds,
       });
+      res.setHeader('ETag', `"orm-chat-${saved.updatedAt}"`);
+      res.setHeader('Cache-Control', 'no-cache');
       return res.json({
         success: true,
         conversations: saved.conversations,
@@ -275,7 +299,8 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         };
         const updated = await saveAppDataAsync(
           { requests: data.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: analysis } : r)) },
-          opId
+          opId,
+          { baseData: data }
         );
         const saved = updated.requests.find((r) => r.id === target.id)!;
         console.log(`[ai:${opId}] analyzed ${target.id} with ${model}`);
@@ -285,7 +310,8 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         const failure = failedAnalysis(target, model, code, code === 'GEMINI_NOT_CONFIGURED');
         await saveAppDataAsync(
           { requests: data.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: failure } : r)) },
-          opId
+          opId,
+          { baseData: data }
         );
         console.warn(`[ai:${opId}] analysis failed for ${target.id}: ${code}`);
         return res.status(code === 'GEMINI_NOT_CONFIGURED' ? 503 : 502).json({
@@ -327,7 +353,8 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       candidates = candidates.slice(0, cap);
       const model = getGeminiModel();
       const results: Array<{ requestId: string; ok: boolean; cached?: boolean; error?: string }> = [];
-      // Sequential: protects quota, avoids duplicate-call stampedes.
+      const analysisUpdates = new Map<string, RequestAIAnalysis>();
+      // Sequential: protects quota, avoids duplicate-call stampedes, commits once at end.
       for (const target of candidates) {
         try {
           if (target.aiAnalysis?.status === 'AVAILABLE' && target.aiAnalysis.sourceHash === computeRequestSourceHash(target)) {
@@ -346,32 +373,36 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
             ...validated,
             retryCount: target.aiAnalysis?.retryCount || 0,
           };
-          const current = await getAppDataAsync(`${opId}:${target.id}`);
-          await saveAppDataAsync(
-            { requests: current.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: analysis } : r)) },
-            `${opId}:${target.id}`
-          );
+          analysisUpdates.set(target.id, analysis);
           results.push({ requestId: target.id, ok: true });
         } catch (aiErr: any) {
           const code = aiErr instanceof GeminiError ? aiErr.code : 'GEMINI_UNAVAILABLE';
-          try {
-            const current = await getAppDataAsync(`${opId}:${target.id}`);
-            const existing = current.requests.find((r) => r.id === target.id);
-            if (existing) {
-              await saveAppDataAsync(
-                { requests: current.requests.map((r) => (r.id === target.id ? { ...r, aiAnalysis: failedAnalysis(existing, model, code, code === 'GEMINI_NOT_CONFIGURED') } : r)) },
-                `${opId}:${target.id}`
-              );
-            }
-          } catch { /* request retained untouched */ }
+          analysisUpdates.set(
+            target.id,
+            failedAnalysis(target, model, code, code === 'GEMINI_NOT_CONFIGURED')
+          );
           results.push({ requestId: target.id, ok: false, error: code });
           // Stop the batch on config/auth failures — retrying is pointless.
           if (code === 'GEMINI_NOT_CONFIGURED' || code === 'GEMINI_AUTH_FAILED' || code === 'GEMINI_QUOTA_EXHAUSTED') break;
         }
       }
-      const fresh = await getAppDataAsync(`${opId}:done`);
+      let finalRequests = data.requests;
+      if (analysisUpdates.size > 0) {
+        const current = await getAppDataAsync(`${opId}:commit`);
+        const saved = await saveAppDataAsync(
+          {
+            requests: current.requests.map((r) => {
+              const nextAnalysis = analysisUpdates.get(r.id);
+              return nextAnalysis ? { ...r, aiAnalysis: nextAnalysis } : r;
+            }),
+          },
+          `${opId}:commit`,
+          { baseData: current }
+        );
+        finalRequests = saved.requests;
+      }
       console.log(`[ai:${opId}] batch done: ${results.filter((r) => r.ok).length}/${results.length} ok`);
-      return res.json({ success: true, results, requests: fresh.requests });
+      return res.json({ success: true, results, requests: finalRequests });
     } catch (err: any) {
       console.error('[ai/analyze-batch] failed:', err?.message);
       return res.status(500).json({ error: 'AI_BATCH_FAILED', message: 'Échec de l’analyse par lot.' });
@@ -575,12 +606,15 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         (t) => !target.level || !t.level || levelsCompatible(t.level, target.level)
       );
       const candidates = distinctGroups(levelScoped.length > 0 ? levelScoped : scopedTimetable);
-      const persist = async (suggestion: NonNullable<MakeUpRequest['groupMatchSuggestion']>) => {
-        const current = await getAppDataAsync(`${opId}:save`);
+      const persist = async (
+        suggestion: NonNullable<MakeUpRequest['groupMatchSuggestion']>,
+        reRead: boolean
+      ) => {
+        const current = reRead ? await getAppDataAsync(`${opId}:save`) : data;
         const merged = current.requests.map((r) =>
           r.id === target.id ? { ...r, groupMatchSuggestion: suggestion } : r
         );
-        await saveAppDataAsync({ requests: merged }, `${opId}:save`);
+        await saveAppDataAsync({ requests: merged }, `${opId}:save`, { baseData: current });
         return merged.find((r) => r.id === target.id)!;
       };
       if (det.state === 'exact' || det.state === 'normalized') {
@@ -591,7 +625,7 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
           suggestedAt: new Date().toISOString(),
           source: 'deterministic' as const,
         };
-        const saved = await persist(suggestion);
+        const saved = await persist(suggestion, false);
         return res.json({ success: true, aiGenerated: false, suggestion, request: saved });
       }
       // AI fallback (validated; low confidence or failure keeps review state).
@@ -620,7 +654,7 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
           suggestedAt: new Date().toISOString(),
           source: 'ai' as const,
         };
-        const saved = await persist(suggestion);
+        const saved = await persist(suggestion, true);
         console.log(`[ai:${opId}] group suggestion for ${target.id}: ${ai.candidate}`);
         return res.json({ success: true, aiGenerated: true, suggestion, request: saved });
       } catch (aiErr: any) {
@@ -683,13 +717,15 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
 
     const artifacts: AgentArtifacts = {};
     const requestedSessionId = typeof activeSessionId === 'string' && activeSessionId.trim() ? activeSessionId.trim() : undefined;
+    let turnDataPromise: Promise<AppDataPayload> | null = null;
+    const getTurnData = () => (turnDataPromise ??= getAppDataAsync(`ag-turn-${Date.now().toString(36)}`));
     let activeSessionCode: string | undefined;
     if (requestedSessionId) {
       try {
-        const snap = await getAppDataAsync(`ag-sess-${Date.now().toString(36)}`);
+        const snap = await getTurnData();
         activeSessionCode = snap.schoolSessions.find((s) => s.id === requestedSessionId)?.shortCode || undefined;
       } catch {
-        /* fallback cleanly without session short code */
+        turnDataPromise = null;
       }
     }
     const ctx: AgentToolContext = {
@@ -698,6 +734,7 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       activeSessionCode,
       language: lang,
       artifacts,
+      getTurnData,
     };
 
     const wantsStream = stream !== false;
@@ -1015,13 +1052,15 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       const artifacts: AgentArtifacts = {};
       const requestedSessionId =
         typeof activeSessionId === 'string' && activeSessionId.trim() ? activeSessionId.trim() : undefined;
+      let turnDataPromise: Promise<AppDataPayload> | null = null;
+      const getTurnData = () => (turnDataPromise ??= getAppDataAsync(`agv-turn-${Date.now().toString(36)}`));
       let activeSessionCode: string | undefined;
       if (requestedSessionId) {
         try {
-          const snap = await getAppDataAsync(`agv-sess-${Date.now().toString(36)}`);
+          const snap = await getTurnData();
           activeSessionCode = snap.schoolSessions.find((s) => s.id === requestedSessionId)?.shortCode || undefined;
         } catch {
-          /* fallback cleanly without session short code */
+          turnDataPromise = null;
         }
       }
 
@@ -1031,6 +1070,7 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         activeSessionCode,
         language: lang,
         artifacts,
+        getTurnData,
       };
 
       const agentRes = await runORMAgentTurn({

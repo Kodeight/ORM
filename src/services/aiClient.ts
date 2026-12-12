@@ -3,9 +3,14 @@
  * Frontend client for the server-side Gemini intelligence layer.
  * No keys, no secrets — all AI calls go through authenticated /api/ai routes.
  */
-import { authorizedFetch } from './apiClient.ts';
+import { authorizedFetch, registerCacheClearListener } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import { RequestIntelligenceCounts } from './aiAnalysisUtils.ts';
+
+let lastAgentHistoryCache: { etag: string; data: AgentChatHistoryResponse } | null = null;
+registerCacheClearListener(() => {
+  lastAgentHistoryCache = null;
+});
 
 async function postAI<T>(path: string, body: unknown): Promise<T> {
   const res = await authorizedFetch(`/api/ai${path}`, {
@@ -415,7 +420,14 @@ export class AIClient {
   }
 
   static async getAgentHistory(): Promise<AgentChatHistoryResponse> {
-    const res = await authorizedFetch('/api/ai/agent/history', { method: 'GET' });
+    const cached = lastAgentHistoryCache;
+    const res = await authorizedFetch('/api/ai/agent/history', {
+      method: 'GET',
+      ...(cached?.etag ? { headers: { 'If-None-Match': cached.etag } } : {}),
+    });
+    if (res.status === 304 && cached) {
+      return cached.data;
+    }
     const json = await res.json().catch(() => null);
     if (!res.ok || !json) {
       const err = new Error((json as any)?.error || 'AGENT_HISTORY_READ_FAILED');
@@ -423,7 +435,10 @@ export class AIClient {
       (err as any).serverMessage = (json as any)?.message;
       throw err;
     }
-    return json as AgentChatHistoryResponse;
+    const payload = json as AgentChatHistoryResponse;
+    const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
+    lastAgentHistoryCache = etag ? { etag, data: payload } : null;
+    return payload;
   }
 
   static async saveAgentHistory(payload: {
@@ -442,7 +457,10 @@ export class AIClient {
       (err as any).serverMessage = (json as any)?.message;
       throw err;
     }
-    return json as AgentChatHistoryResponse;
+    const saved = json as AgentChatHistoryResponse;
+    const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
+    lastAgentHistoryCache = etag ? { etag, data: saved } : null;
+    return saved;
   }
 }
 

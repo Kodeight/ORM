@@ -28,6 +28,7 @@ if (typeof window !== 'undefined') {
 }
 
 export const RLS_TABLES = ['app_data', 'users', 'user_sessions', 'admin_credentials', 'agent_chat_history'] as const;
+export type RlsTableName = (typeof RLS_TABLES)[number];
 export const RLS_POLICY_NAME = 'orm_app_full_access';
 
 /** Pure SQL builder (statement list per table). Exported for tests. */
@@ -48,16 +49,15 @@ export interface RlsOutcome {
 }
 
 /**
- * Applies the lockdown to every known table. Each statement is isolated in
- * its own try/catch: a missing table (fresh DB, lazily created stores) or
- * an under-privileged role only skips — the app keeps serving.
+ * Applies the lockdown to a chosen subset of known tables.
  */
-export async function applyRowLevelSecurity(
-  query: (sql: string) => Promise<unknown>
+export async function applyRowLevelSecurityForTables(
+  query: (sql: string) => Promise<unknown>,
+  tables: readonly RlsTableName[] = RLS_TABLES
 ): Promise<RlsOutcome> {
   const applied: string[] = [];
   const skipped: string[] = [];
-  for (const table of RLS_TABLES) {
+  for (const table of tables) {
     try {
       for (const sql of rlsStatements(table)) {
         try {
@@ -72,4 +72,15 @@ export async function applyRowLevelSecurity(
     }
   }
   return { applied, skipped };
+}
+
+/**
+ * Applies the lockdown to every known table. Each statement is isolated in
+ * its own try/catch: a missing table (fresh DB, lazily created stores) or
+ * an under-privileged role only skips — the app keeps serving.
+ */
+export async function applyRowLevelSecurity(
+  query: (sql: string) => Promise<unknown>
+): Promise<RlsOutcome> {
+  return applyRowLevelSecurityForTables(query, RLS_TABLES);
 }

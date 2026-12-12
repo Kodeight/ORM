@@ -25,8 +25,8 @@ import {
   repairFabricatedImportFields,
   restoreAutoReleasedRejections,
 } from '../services/planningManage.ts';
-import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
-import type { MakeUpRequest, SessionSyncHistoryEntry } from '../types/index.ts';
+import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import type { MakeUpRequest, SchoolSession, SessionSyncHistoryEntry } from '../types/index.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/sheetsSync.ts is server-only and must never be loaded in browser bundles.');
@@ -305,12 +305,47 @@ export function mergeSessionRequests(
   return collapseExactDuplicateIds([...otherRequests, ...nextRequests]);
 }
 
+export interface SyncExecutionOptions {
+  deferStamp?: boolean;
+  collector?: { lastData?: AppDataPayload };
+}
+
+function buildSyncHistoryEntry(result: SessionSyncResult): SessionSyncHistoryEntry {
+  return {
+    at: new Date().toISOString(),
+    tab: result.tab,
+    inspected: result.inspected,
+    fresh: result.fresh,
+    refreshed: result.refreshed,
+    conflicts: result.conflicts,
+    skipped: result.skippedRows,
+    outcome: result.outcome,
+    errorCode: result.errorCode,
+  };
+}
+
+function withAppendedHistory(
+  sessions: SchoolSession[],
+  result: SessionSyncResult,
+  entry: SessionSyncHistoryEntry
+): SchoolSession[] {
+  return sessions.map((s) => {
+    if (s.id !== result.sessionId) return s;
+    const history = appendSyncHistory(
+      ((s as { syncHistory?: SessionSyncHistoryEntry[] }).syncHistory) || [],
+      entry
+    );
+    return { ...s, syncHistory: history };
+  });
+}
+
 /**
  * Syncs one configured session. Never throws: failures are reported per
  * session so one broken spreadsheet cannot block the others.
  */
 export async function syncSessionFromSheet(
-  session: SyncSessionConfig
+  session: SyncSessionConfig,
+  options?: SyncExecutionOptions
 ): Promise<SessionSyncResult> {
   const base: SessionSyncResult = {
     sessionId: session.id,
@@ -396,6 +431,7 @@ export async function syncSessionFromSheet(
     const normalized = restoreAutoReleasedRejections(collapsed.requests);
     const currentRequests = normalized.requests;
     const scoped = currentRequests.filter((rq) => rq.schoolSessionId === session.id);
+    const prevExceptions = current.exceptions.filter((e) => e.schoolSessionId === session.id);
     const {
       nextRequests,
       nextExceptions,
@@ -403,11 +439,7 @@ export async function syncSessionFromSheet(
       conflictCount,
       refreshedCount,
       unchangedCount,
-    } = reconcileImport(
-      scoped,
-      incoming,
-      current.exceptions.filter((e) => e.schoolSessionId === session.id)
-    );
+    } = reconcileImport(scoped, incoming, prevExceptions);
 
     // The previous merge appended scoped records absent from the latest
     // fetch a SECOND time, so every sync duplicated them and new rows never
@@ -417,10 +449,18 @@ export async function syncSessionFromSheet(
     // Same audited legacy repair as the client load path.
     const repaired = repairFabricatedImportFields(merged.requests);
 
-    await saveAppDataAsync(
-      { requests: repaired.requests, exceptions: [...otherExceptions, ...nextExceptions] },
-      'sheets-sync:write'
-    );
+    const exceptionsChanged =
+      nextExceptions.length !== prevExceptions.length ||
+      JSON.stringify(nextExceptions) !== JSON.stringify(prevExceptions);
+    const dataChanged =
+      freshCount > 0 ||
+      refreshedCount > 0 ||
+      conflictCount > 0 ||
+      collapsed.collapsedCount > 0 ||
+      normalized.restoredCount > 0 ||
+      merged.collapsedCount > 0 ||
+      repaired.repairedCount > 0 ||
+      exceptionsChanged;
 
     const result: SessionSyncResult = {
       ...base,
@@ -435,7 +475,43 @@ export async function syncSessionFromSheet(
       tab: tabLabel,
       rejectedSample,
     };
-    await stampSyncHistory(result);
+
+    if (options?.deferStamp) {
+      if (dataChanged) {
+        const saved = await saveAppDataAsync(
+          {
+            requests: repaired.requests,
+            exceptions: [...otherExceptions, ...nextExceptions],
+          },
+          'sheets-sync:write',
+          { baseData: current }
+        );
+        if (options.collector) options.collector.lastData = saved;
+      } else if (options.collector) {
+        options.collector.lastData = current;
+      }
+      return result;
+    }
+
+    const stampedSessions = withAppendedHistory(
+      current.schoolSessions || [],
+      result,
+      buildSyncHistoryEntry(result)
+    );
+    const saved = await saveAppDataAsync(
+      {
+        ...(dataChanged
+          ? {
+              requests: repaired.requests,
+              exceptions: [...otherExceptions, ...nextExceptions],
+            }
+          : {}),
+        schoolSessions: stampedSessions,
+      },
+      'sheets-sync:write',
+      { baseData: current }
+    );
+    if (options?.collector) options.collector.lastData = saved;
     return result;
   } catch (err: any) {
     const failed: SessionSyncResult = {
@@ -443,7 +519,9 @@ export async function syncSessionFromSheet(
       outcome: 'failed',
       errorCode: err?.code || err?.message || 'SYNC_FAILED',
     };
-    await stampSyncHistory(failed);
+    if (!options?.deferStamp) {
+      await stampSyncHistory(failed);
+    }
     return failed;
   }
 }
@@ -464,26 +542,12 @@ export function appendSyncHistory(
 async function stampSyncHistory(result: SessionSyncResult): Promise<void> {
   try {
     const latest = await getAppDataAsync('sheets-sync:history');
-    const entry: SessionSyncHistoryEntry = {
-      at: new Date().toISOString(),
-      tab: result.tab,
-      inspected: result.inspected,
-      fresh: result.fresh,
-      refreshed: result.refreshed,
-      conflicts: result.conflicts,
-      skipped: result.skippedRows,
-      outcome: result.outcome,
-      errorCode: result.errorCode,
-    };
-    const stamped = (latest.schoolSessions || []).map((s) => {
-      if (s.id !== result.sessionId) return s;
-      const history = appendSyncHistory(
-        ((s as { syncHistory?: SessionSyncHistoryEntry[] }).syncHistory) || [],
-        entry
-      );
-      return { ...s, syncHistory: history };
-    });
-    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:history');
+    const stamped = withAppendedHistory(
+      latest.schoolSessions || [],
+      result,
+      buildSyncHistoryEntry(result)
+    );
+    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:history', { baseData: latest });
   } catch {
     // History stamping is best-effort; the synced records already persisted.
   }
@@ -503,17 +567,31 @@ export function formatSyncResultSummary(r: SessionSyncResult): string {
  * one selected session (manual header sync) or the inactive cron sweep.
  * Best-effort: a status write can never invalidate synced records.
  */
-export async function stampSyncStatus(results: SessionSyncResult[]): Promise<string> {
+export async function stampSyncStatus(
+  results: SessionSyncResult[],
+  options?: { appendHistory?: boolean; baseData?: AppDataPayload }
+): Promise<string> {
   const completedAt = new Date().toISOString();
   try {
-    const latest = await getAppDataAsync('sheets-sync:stamp');
+    const latest = options?.baseData ?? (await getAppDataAsync('sheets-sync:stamp'));
     const byId = new Map(results.map((r) => [r.sessionId, r]));
     const stamped = (latest.schoolSessions || []).map((s) => {
       const r = byId.get(s.id);
       if (!r) return s;
-      return { ...s, lastSyncedAt: completedAt, lastSyncResult: formatSyncResultSummary(r) };
+      const history = options?.appendHistory
+        ? appendSyncHistory(
+            ((s as { syncHistory?: SessionSyncHistoryEntry[] }).syncHistory) || [],
+            buildSyncHistoryEntry(r)
+          )
+        : (s as { syncHistory?: SessionSyncHistoryEntry[] }).syncHistory;
+      return {
+        ...s,
+        ...(history ? { syncHistory: history } : {}),
+        lastSyncedAt: completedAt,
+        lastSyncResult: formatSyncResultSummary(r),
+      };
     });
-    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:stamp');
+    await saveAppDataAsync({ schoolSessions: stamped }, 'sheets-sync:stamp', { baseData: latest });
   } catch {
     // Status stamping is best-effort; the record sync already persisted.
   }
@@ -527,17 +605,24 @@ export async function stampSyncStatus(results: SessionSyncResult[]): Promise<str
  */
 export async function syncAllSessionsFromSheets(): Promise<SheetsSyncSummary> {
   const data = await getAppDataAsync('sheets-sync:list');
+  const collector: { lastData?: AppDataPayload } = { lastData: data };
   const sessions: SessionSyncResult[] = [];
   for (const s of data.schoolSessions || []) {
     sessions.push(
-      await syncSessionFromSheet({
-        id: s.id,
-        shortCode: s.shortCode,
-        spreadsheetId: (s as { spreadsheetId?: string }).spreadsheetId,
-        worksheetName: '',
-      })
+      await syncSessionFromSheet(
+        {
+          id: s.id,
+          shortCode: s.shortCode,
+          spreadsheetId: (s as { spreadsheetId?: string }).spreadsheetId,
+          worksheetName: '',
+        },
+        { deferStamp: true, collector }
+      )
     );
   }
-  const completedAt = await stampSyncStatus(sessions);
+  const completedAt = await stampSyncStatus(sessions, {
+    appendHistory: true,
+    baseData: collector.lastData,
+  });
   return { completedAt, sessions };
 }

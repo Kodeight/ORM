@@ -251,6 +251,19 @@ export function getLocalizedAuthErrorMessage(
 // focus-refresh callers share one network request instead of stampeding
 // the API. Entries are cleared on settle and on explicit auth boundaries.
 const inflight = new Map<string, Promise<unknown>>();
+let lastAppDataCache: { etag: string; data: AppDataPayload } | null = null;
+const cacheClearListeners = new Set<() => void>();
+
+export function registerCacheClearListener(listener: () => void): () => void {
+  cacheClearListeners.add(listener);
+  return () => {
+    cacheClearListeners.delete(listener);
+  };
+}
+
+function invalidateAppDataCache(): void {
+  lastAppDataCache = null;
+}
 
 function shareInflight<T>(key: string, run: () => Promise<T>): Promise<T> {
   const existing = inflight.get(key) as Promise<T> | undefined;
@@ -264,6 +277,14 @@ function shareInflight<T>(key: string, run: () => Promise<T>): Promise<T> {
 
 export function clearInflight(): void {
   inflight.clear();
+  lastAppDataCache = null;
+  for (const listener of Array.from(cacheClearListeners)) {
+    try {
+      listener();
+    } catch {
+      /* ignore listener errors */
+    }
+  }
 }
 
 function fetchWithTimeout(
@@ -593,16 +614,24 @@ export class ApiClient {
    */
   static getAppData(): Promise<AppDataPayload> {
     return shareInflight('data', async (): Promise<AppDataPayload> => {
+      const cached = lastAppDataCache;
       let res: Response;
       try {
         res = await authorizedFetch(
           '/api/data',
-          { method: 'GET' },
+          {
+            method: 'GET',
+            ...(cached?.etag ? { headers: { 'If-None-Match': cached.etag } } : {}),
+          },
           { timeoutMs: 18000 }
         );
       } catch (err: unknown) {
         if (isUnauthorizedError(err)) throw err;
         throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
+      }
+
+      if (res.status === 304 && cached) {
+        return cached.data;
       }
 
       const json = await res.json().catch(() => null);
@@ -614,7 +643,10 @@ export class ApiClient {
         throw err;
       }
 
-      return json as AppDataPayload;
+      const payload = json as AppDataPayload;
+      const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
+      lastAppDataCache = etag ? { etag, data: payload } : null;
+      return payload;
     });
   }
 
@@ -649,6 +681,7 @@ export class ApiClient {
       (err as any).serverMessage = (json as any)?.message;
       throw err;
     }
+    invalidateAppDataCache();
     return ((json as any).data as AppDataPayload) || (json as AppDataPayload);
   }
 
@@ -664,6 +697,7 @@ export class ApiClient {
       throw new Error('Échec du chargement des fixtures de développement.');
     }
 
+    invalidateAppDataCache();
     const json = await res.json();
     return json.data;
   }
@@ -680,6 +714,7 @@ export class ApiClient {
       throw new Error('Échec de la réinitialisation des données.');
     }
 
+    invalidateAppDataCache();
     const json = await res.json();
     return json.data;
   }

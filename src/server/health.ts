@@ -11,7 +11,7 @@
  * The response never contains secrets, keys, URLs, tokens, student rows, or
  * personal data. Safe to expose without authentication (like /api/auth/status).
  */
-import pg from 'pg';
+import { getDatabaseUrl, getPgPool } from './db.ts';
 import {
   getSheetsConfigurationState,
   probeSpreadsheet,
@@ -66,35 +66,37 @@ function classifyNeonError(err: unknown): string {
 }
 
 async function checkNeon(): Promise<NeonHealth> {
-  const rawUrl = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
-  if (!rawUrl) {
+  const rawUrl = getDatabaseUrl();
+  const pool = getPgPool();
+  if (!rawUrl || !pool) {
     return { configured: false, connected: null, readOk: null, appDataPresent: null, errorCode: null };
   }
-  let pool: pg.Pool | null = null;
   try {
-    pool = new pg.Pool({
-      connectionString: rawUrl,
-      ssl: rawUrl.includes('localhost') ? false : { rejectUnauthorized: false },
-      max: 1,
-      connectionTimeoutMillis: 8000,
-    });
-    await pool.query('SELECT 1');
-    let appDataPresent: boolean | null = null;
-    let readOk = true;
-    try {
-      const res = await pool.query(`SELECT EXISTS (SELECT 1 FROM app_data WHERE id = 'main') AS present`);
-      appDataPresent = res.rows?.[0]?.present === true;
-    } catch {
-      // Table may not exist yet — connectivity itself succeeded.
-      appDataPresent = false;
+    const res = await pool.query(`SELECT EXISTS (SELECT 1 FROM app_data WHERE id = 'main') AS present`);
+    return {
+      configured: true,
+      connected: true,
+      readOk: true,
+      appDataPresent: res.rows?.[0]?.present === true,
+      errorCode: null,
+    };
+  } catch (err: any) {
+    const code = classifyNeonError(err);
+    if (code === 'NEON_SCHEMA_MISSING') {
+      try {
+        await pool.query('SELECT 1');
+        return { configured: true, connected: true, readOk: true, appDataPresent: false, errorCode: null };
+      } catch (pingErr) {
+        return {
+          configured: true,
+          connected: false,
+          readOk: false,
+          appDataPresent: null,
+          errorCode: classifyNeonError(pingErr),
+        };
+      }
     }
-    return { configured: true, connected: true, readOk, appDataPresent, errorCode: null };
-  } catch (err) {
-    return { configured: true, connected: false, readOk: false, appDataPresent: null, errorCode: classifyNeonError(err) };
-  } finally {
-    if (pool) {
-      await pool.end().catch(() => {});
-    }
+    return { configured: true, connected: false, readOk: false, appDataPresent: null, errorCode: code };
   }
 }
 

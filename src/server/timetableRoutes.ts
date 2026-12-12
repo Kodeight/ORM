@@ -50,7 +50,7 @@ export function createTimetableRouter(requireAuth: express.RequestHandler): expr
           patch: patch as Record<string, unknown>,
           performedBy,
         });
-        const saved = await saveAppDataAsync({ timetable: out.timetable }, opId);
+        const saved = await saveAppDataAsync({ timetable: out.timetable }, opId, { baseData: data });
         lesson = saved.timetable.find((s) => s.id === lessonId) || out.lesson;
       } catch (coreErr: any) {
         if (coreErr instanceof LessonUpdateError) {

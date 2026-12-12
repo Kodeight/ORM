@@ -32,7 +32,9 @@ import {
 import {
   clearAllDataAsync,
   clearRequestsAsync,
+  computeAppDataEtag,
   getAppDataAsync,
+  getAppDataVersionAsync,
   loadDevFixtureAsync,
   saveAppDataAsync,
 } from './src/server/dataStore.ts';
@@ -51,6 +53,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 // Planning imports persist ~1200 lessons per PUT (~0.5MB); the Express
@@ -352,10 +355,48 @@ app.patch('/api/profile', requireAuth, async (req, res) => {
  * Retrieves persisted school administration records (Neon PostgreSQL first).
  * STRICTLY PROTECTED by requireAuth.
  */
+app.get('/api/data/version', requireAuth, async (req, res) => {
+  try {
+    const updatedAt = await getAppDataVersionAsync();
+    const etag = updatedAt ? computeAppDataEtag(updatedAt) : null;
+    if (etag) {
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+    res.json({ updatedAt, etag });
+  } catch (err: any) {
+    console.error('[api/data/version] GET failed:', err);
+    res.status(500).json({
+      error: 'VERSION_READ_FAILED',
+      message: 'Impossible de vérifier la version des données.',
+    });
+  }
+});
+
 app.get('/api/data', requireAuth, async (req, res) => {
   try {
     const opId = `get-${Date.now().toString(36)}`;
+    const ifNoneMatch =
+      typeof req.headers['if-none-match'] === 'string'
+        ? req.headers['if-none-match'].trim()
+        : '';
+    if (ifNoneMatch) {
+      const version = await getAppDataVersionAsync();
+      if (version) {
+        const currentEtag = computeAppDataEtag(version);
+        const tags = ifNoneMatch.split(',').map((t) => t.trim());
+        if (tags.includes(currentEtag) || tags.includes(`W/${currentEtag}`) || tags.includes('*')) {
+          res.setHeader('ETag', currentEtag);
+          res.setHeader('Cache-Control', 'no-cache');
+          return res.status(304).end();
+        }
+      }
+    }
     const data = await getAppDataAsync(opId);
+    if (data.updatedAt) {
+      res.setHeader('ETag', computeAppDataEtag(data.updatedAt));
+      res.setHeader('Cache-Control', 'no-cache');
+    }
     res.json(data);
   } catch (err: any) {
     console.error('[api/data] GET failed:', err);
@@ -410,6 +451,12 @@ app.put('/api/data', requireAuth, dataWriteLimit(), async (req, res) => {
  */
 app.post('/api/dev/load-fixture', requireAuth, devLimit(), async (req, res) => {
   try {
+    if (!canManageUsers((req as any).user?.role)) {
+      return res.status(403).json({
+        error: 'ADMIN_ONLY',
+        message: 'Action réservée à l’administrateur.',
+      });
+    }
     const fixture = await loadDevFixtureAsync();
     res.json({
       success: true,
@@ -432,6 +479,12 @@ app.post('/api/dev/load-fixture', requireAuth, devLimit(), async (req, res) => {
  */
 app.post('/api/dev/clear-data', requireAuth, devLimit(), async (req, res) => {
   try {
+    if (!canManageUsers((req as any).user?.role)) {
+      return res.status(403).json({
+        error: 'ADMIN_ONLY',
+        message: 'Action réservée à l’administrateur.',
+      });
+    }
     const cleared = await clearAllDataAsync();
     res.json({
       success: true,

@@ -928,5 +928,42 @@ export async function runAiTreatmentEngineTests(): Promise<AITreatmentEngineTest
     );
   }
 
+  // =========================================================================
+  // 11. Batch AI treatment consolidates DB writes into 1 commit across N requests
+  // =========================================================================
+  {
+    let saveCalls = 0;
+    const baseStore = createMemoryStore({
+      timetable: [
+        makeLesson({ id: 'mb-1', groupId: 'B1A-DEC26', groupName: 'B1A-DEC26', date: '2026-11-28', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        makeLesson({ id: 'mb-2', groupId: 'B1B-DEC26', groupName: 'B1B-DEC26', date: '2026-11-29', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        makeLesson({ id: 'mb-c', groupId: 'B1C-DEC26', groupName: 'B1C-DEC26', date: '2026-12-08', startTime: '14:00', endTime: '16:00', teacherId: 'tch-c', teacherName: 'Prof C', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+        makeLesson({ id: 'mb-d', groupId: 'B1D-DEC26', groupName: 'B1D-DEC26', date: '2026-12-09', startTime: '14:00', endTime: '16:00', teacherId: 'tch-d', teacherName: 'Prof D', lessonTitle: 'Lektion 4 : Perfekt', lessonNumber: 4 }),
+      ],
+      requests: [
+        makeReq({ id: 'rb-1', studentId: 'sb-1', studentName: 'S1', studentPhone: '0551', studentEmail: 's1@test', regularGroupId: 'B1A-DEC26', submittedGroup: 'B1A', missedDate: '2026-11-28', missedDateRaw: '28/11/2026', missedDates: ['2026-11-28'] }),
+        makeReq({ id: 'rb-2', studentId: 'sb-2', studentName: 'S2', studentPhone: '0552', studentEmail: 's2@test', regularGroupId: 'B1B-DEC26', submittedGroup: 'B1B', missedDate: '2026-11-29', missedDateRaw: '29/11/2026', missedDates: ['2026-11-29'] }),
+      ],
+    });
+    const countedStore: AITreatmentStore = {
+      get: (opId?: string) => baseStore.get(opId),
+      save: async (patch, opId, options) => {
+        saveCalls += 1;
+        return baseStore.save(patch, opId, options);
+      },
+    };
+    const batchRes = await treatBatchAutomatically(['rb-1', 'rb-2'], {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store: countedStore,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    check(
+      'Batch AI treatment consolidates N request updates into a single store commit',
+      batchRes.requestsFullyTreated === 2 && saveCalls === 1,
+      `treated=${batchRes.requestsFullyTreated}, saveCalls=${saveCalls}`
+    );
+  }
+
   return { passed, failed, logs };
 }

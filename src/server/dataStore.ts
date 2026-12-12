@@ -7,7 +7,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import pg from 'pg';
+import { ensureRlsOnce, getPgPool, runInitOnce } from './db.ts';
 import {
   ExceptionItem,
   MakeUpRequest,
@@ -26,8 +26,7 @@ import {
   INITIAL_TEACHERS,
   INITIAL_TIMETABLE,
 } from '../services/mockData.ts';
-import { enrichSessionsWithComputedStatus } from '../services/sessionService.ts';
-import { applyRowLevelSecurity } from './rls.ts';
+import { enrichSessionsWithComputedStatus, getTodayInAlgiers } from '../services/sessionService.ts';
 import { isPlaceholderSpreadsheetId } from './googleSheets.ts';
 import { DEFAULT_SCHEDULING_CONFIG, SchedulingRuleConfig } from '../services/schedulingEngine.ts';
 
@@ -46,30 +45,27 @@ export interface AppDataPayload {
   updatedAt: string;
 }
 
-// PostgreSQL Pool if DATABASE_URL is provided
-let pgPool: pg.Pool | null = null;
-const rawDbUrlData = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
-if (rawDbUrlData) {
-  try {
-    pgPool = new pg.Pool({
-      connectionString: rawDbUrlData,
-      ssl: rawDbUrlData.includes('localhost') ? false : { rejectUnauthorized: false },
-    });
-    pgPool.query(`
+// Shared PostgreSQL Pool if DATABASE_URL is provided
+const pgPool = getPgPool();
+
+async function ensureAppDataTable(): Promise<void> {
+  if (!pgPool) return;
+  await runInitOnce('app_data_table', async (pool) => {
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS app_data (
         id VARCHAR(50) PRIMARY KEY,
         payload TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-    `).then(() => {
-      // Row Level Security lockdown (best-effort, never blocks boot).
-      applyRowLevelSecurity((sql) => pgPool!.query(sql)).catch(() => {});
-    }).catch(err => {
-      console.error('Failed to initialize app_data table in PostgreSQL:', err);
-    });
-  } catch (err) {
-    console.error('Failed to initialize PostgreSQL pool in dataStore.ts:', err);
-  }
+    `);
+    await ensureRlsOnce(['app_data']);
+  }).catch((err) => {
+    console.error('Failed to initialize app_data table in PostgreSQL:', err);
+  });
+}
+
+if (pgPool) {
+  void ensureAppDataTable();
 }
 
 /**
@@ -145,6 +141,33 @@ export function getAppData(): AppDataPayload {
   return applyEnvMigrationAndStatus(loadedData);
 }
 
+export function computeAppDataEtag(updatedAt: string): string {
+  return `"odak-${updatedAt}-${getTodayInAlgiers()}"`;
+}
+
+/**
+ * Lightweight version check: retrieves ONLY `updated_at` (~30 bytes)
+ * without transferring the monolithic JSON `payload` from Neon.
+ */
+export async function getAppDataVersionAsync(): Promise<string | null> {
+  if (pgPool) {
+    try {
+      await ensureAppDataTable();
+      const res = await pgPool.query(
+        `SELECT updated_at FROM app_data WHERE id = 'main' LIMIT 1`
+      );
+      if (res.rows.length > 0 && res.rows[0].updated_at) {
+        return String(res.rows[0].updated_at);
+      }
+      return null;
+    } catch {
+      /* fallback to disk */
+    }
+  }
+  const disk = readDiskData();
+  return disk?.updatedAt || null;
+}
+
 /**
  * Authoritative async read: Neon PostgreSQL first, disk fallback, empty last.
  * Never returns mock data. Enriches chronological session status.
@@ -153,14 +176,18 @@ export async function getAppDataAsync(opId = 'read'): Promise<AppDataPayload> {
   // 1. PostgreSQL (source of truth when DATABASE_URL is set)
   if (pgPool) {
     try {
+      await ensureAppDataTable();
       const res = await pgPool.query(
-        `SELECT payload FROM app_data WHERE id = 'main' LIMIT 1`
+        `SELECT payload, updated_at FROM app_data WHERE id = 'main' LIMIT 1`
       );
       if (res.rows.length > 0 && res.rows[0].payload) {
         const raw = res.rows[0].payload;
         const parsed: AppDataPayload =
           typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (parsed && Array.isArray(parsed.schoolSessions)) {
+          if (!parsed.updatedAt && res.rows[0].updated_at) {
+            parsed.updatedAt = String(res.rows[0].updated_at);
+          }
           console.log(
             `[dataStore:${opId}] READ ok from PostgreSQL (${parsed.schoolSessions.length} sessions)`
           );
@@ -227,14 +254,15 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
  */
 export async function saveAppDataAsync(
   data: Partial<AppDataPayload>,
-  opId = 'write'
+  opId = 'write',
+  options?: { baseData?: AppDataPayload }
 ): Promise<AppDataPayload> {
   // Validate incoming sessions before touching storage
   if (data.schoolSessions !== undefined && !Array.isArray(data.schoolSessions)) {
     throw new Error('INVALID_SESSIONS_PAYLOAD');
   }
 
-  const current = await getAppDataAsync(`${opId}:base`);
+  const current = options?.baseData ?? (await getAppDataAsync(`${opId}:base`));
 
   const normalizedData = { ...data };
   if (Array.isArray(normalizedData.schoolSessions)) {
@@ -283,6 +311,7 @@ export async function saveAppDataAsync(
   // returned after the commit resolves.
   if (pgPool) {
     try {
+      await ensureAppDataTable();
       await pgPool.query(
         `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
          ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
@@ -385,5 +414,5 @@ export function clearRequests(): AppDataPayload {
 /** Async wipe of all requests (awaits PG commit). */
 export async function clearRequestsAsync(): Promise<AppDataPayload> {
   const current = await getAppDataAsync('clear-requests:base');
-  return saveAppDataAsync({ ...clearRequestsData(current) }, 'clear-requests');
+  return saveAppDataAsync({ ...clearRequestsData(current) }, 'clear-requests', { baseData: current });
 }

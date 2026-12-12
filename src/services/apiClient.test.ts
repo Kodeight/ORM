@@ -745,5 +745,84 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
     );
   }
 
+  // 27. ETag conditional fetching sends If-None-Match, reuses cached payload on 304, and invalidates after saveAppData
+  {
+    const seenIfNoneMatch: Array<string | undefined> = [];
+    let callCount = 0;
+    const prev = (globalThis as Record<string, unknown>).fetch;
+    (globalThis as Record<string, unknown>).fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/api/data') && (init?.method || 'GET') === 'PUT') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              schoolSessions: [{ id: 's-v2' }],
+              teachers: [],
+              students: [],
+              timetable: [],
+              slots: [],
+              requests: [],
+              exceptions: [],
+              updatedAt: 'v2',
+            },
+          }),
+        } as unknown as Response;
+      }
+      callCount += 1;
+      const headers = (init?.headers || {}) as Record<string, string>;
+      seenIfNoneMatch.push(headers['If-None-Match']);
+      if (callCount === 2) {
+        return {
+          status: 304,
+          ok: false,
+          headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? '"odak-v1"' : null) },
+          json: async () => {
+            throw new Error('304 has no body');
+          },
+        } as unknown as Response;
+      }
+      const ver = callCount === 1 ? 'v1' : 'v2';
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? `"odak-${ver}"` : null) },
+        json: async () => ({
+          schoolSessions: [{ id: `s-${ver}` }],
+          teachers: [],
+          students: [],
+          timetable: [],
+          slots: [],
+          requests: [],
+          exceptions: [],
+          updatedAt: ver,
+        }),
+      } as unknown as Response;
+    };
+
+    try {
+      clearInflight();
+      const first = await ApiClient.getAppData();
+      const second = await ApiClient.getAppData();
+      await ApiClient.saveAppData({ activeSessionId: 's-v2' });
+      const third = await ApiClient.getAppData();
+      check(
+        'ETag conditional fetch sends If-None-Match, reuses cached payload on 304, and invalidates after write',
+        seenIfNoneMatch[0] === undefined &&
+          seenIfNoneMatch[1] === '"odak-v1"' &&
+          seenIfNoneMatch[2] === undefined &&
+          first.updatedAt === 'v1' &&
+          second === first &&
+          third.updatedAt === 'v2',
+        `headers=${JSON.stringify(seenIfNoneMatch)}, v1=${first.updatedAt}, v2=${second.updatedAt}, v3=${third.updatedAt}`
+      );
+    } finally {
+      clearInflight();
+      (globalThis as Record<string, unknown>).fetch = prev;
+    }
+  }
+
   return { passed, failed, logs };
 }

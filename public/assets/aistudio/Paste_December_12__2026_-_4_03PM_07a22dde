@@ -1,0 +1,664 @@
+MASTER ENGINEERING PROMPT
+ODAK — Database Network Optimization, Architecture Refactoring & PostgreSQL RLS Integration
+You are acting as a Senior Software Architect, Senior Full-Stack Engineer, PostgreSQL Performance Engineer, and Application Security Engineer.
+Your task is to comprehensively audit, optimize, refactor, and improve the existing ODAK application while preserving its current functionality, user experience, business logic, and operational stability.
+Repository: https://github.com/Kodeight/ORM
+Technology stack (verify against the actual repository before making assumptions):
+	•	React 19
+	•	Vite 8
+	•	Express 4
+	•	PostgreSQL
+	•	Neon database
+	•	Node.js with TypeScript / TSX
+	•	pg (node-postgres)
+	•	WebSockets
+	•	Google Sheets integration
+ 
+⸻
+ 
+1. NON-NEGOTIABLE PRIORITY: APPLICATION STABILITY
+The existing application is operational and must remain operational.
+Your first responsibility is to protect it.
+The following rules are mandatory:
+	1.	Never redesign, replace, or unnecessarily modify the existing frontend.
+	2.	Never change the application’s visual identity, layout, styling, navigation, components, or interactions unless a change is strictly necessary for performance and does not alter the user experience.
+	3.	Never remove existing functionality.
+	4.	Never change business rules, workflows, permissions, or application behavior without explicit technical justification.
+	5.	Never perform a complete rewrite of the backend or frontend.
+	6.	Never replace the current database architecture simply because another architecture seems more convenient.
+	7.	Never introduce unnecessary dependencies.
+	8.	Never remove existing integrations or API endpoints.
+	9.	Never modify database schemas destructively.
+	10.	Never execute migrations that could result in data loss.
+	11.	Never introduce breaking API changes without a compatible migration strategy.
+	12.	Never assume that an optimization is safe without testing its impact.
+The goal is to improve the existing application, not build a different application.
+All modifications must be incremental, reversible, and compatible with the current implementation.
+If a proposed optimization introduces a meaningful risk to existing functionality, do not implement it immediately. Document the risk, investigate alternatives, and present the safest approach.
+ 
+⸻
+ 
+2. PHASE ONE — COMPLETE APPLICATION AUDIT
+Before modifying anything, inspect the entire repository.
+Do not start coding immediately.
+Understand the existing architecture, dependencies, data flows, and relationships between frontend and backend.
+2.1 Frontend audit
+Inspect:
+	•	React application structure.
+	•	All API requests.
+	•	Data fetching and caching mechanisms.
+	•	Polling intervals.
+	•	Automatic refresh mechanisms.
+	•	Window focus and visibility listeners.
+	•	WebSocket usage.
+	•	State management.
+	•	Component lifecycle and unnecessary rerenders.
+	•	Repeated requests triggered by mounting or navigation.
+	•	Requests triggered by user interactions.
+	•	Large API responses.
+	•	Duplicate data fetching.
+	•	Unnecessary full application reloads.
+	•	Any background requests that may consume database resources indirectly.
+Identify every location where the frontend retrieves or refreshes application data.
+Determine whether multiple components independently request the same information.
+Determine whether the application downloads significantly more information than the current screen actually needs.
+Do not assume that polling, caching, or data fetching works in a particular way. Verify the implementation in the source code.
+2.2 Backend audit
+Inspect:
+	•	server.ts
+	•	src/server/dataStore.ts
+	•	src/server/auth.ts
+	•	src/server/sessionHttp.ts
+	•	src/server/sheetsRoutes.ts
+	•	All API routers.
+	•	Database connection management.
+	•	SQL queries.
+	•	PostgreSQL transactions.
+	•	Database indexes.
+	•	Authentication and authorization.
+	•	WebSocket events.
+	•	Google Sheets synchronization.
+	•	Data serialization and response construction.
+	•	Error handling.
+	•	Logging and monitoring.
+Identify:
+	•	Full-database reads.
+	•	Full-database writes.
+	•	Repeated database queries.
+	•	N+1 query patterns.
+	•	Unnecessary queries.
+	•	Inefficient SQL statements.
+	•	Large JSON payloads.
+	•	Duplicate serialization.
+	•	Unnecessary database round trips.
+	•	Queries without appropriate indexes.
+	•	Excessive database connection usage.
+	•	Inefficient transactions.
+	•	Unnecessary data returned by API endpoints.
+2.3 Database architecture audit
+Inspect the actual PostgreSQL schema.
+Identify:
+	•	Tables and relationships.
+	•	Existing JSON/JSONB structures.
+	•	Primary keys.
+	•	Foreign keys.
+	•	Indexes.
+	•	Unique constraints.
+	•	Existing data access patterns.
+	•	Database connection role.
+	•	Existing security policies.
+	•	Data ownership and authorization relationships.
+Determine whether the application stores substantial amounts of information inside a single JSON/JSONB record or uses normalized relational tables.
+Do not assume the database architecture from API response structures alone.
+Document the actual architecture and its implications.
+2.4 Audit deliverable
+Produce a technical report containing:
+Area	What to investigate
+Frontend	Unnecessary requests, polling, duplicated fetching
+Backend	Inefficient endpoints, full reads/writes
+Database	Expensive queries, indexes, schema
+Google Sheets	Import strategy and synchronization
+Network	Data transfer consumption
+Security	Authentication, authorization, RLS readiness
+Architecture	Refactoring opportunities
+For every identified issue, include:
+	•	Exact file path.
+	•	Relevant function or endpoint.
+	•	Explanation of the problem.
+	•	Evidence from the existing implementation.
+	•	Expected performance impact.
+	•	Risk level.
+	•	Proposed solution.
+Clearly distinguish verified problems from potential problems.
+Do not invent measurements or claim that an issue exists without evidence.
+ 
+⸻
+ 
+3. PHASE TWO — NEON NETWORK / DATA TRANSFER OPTIMIZATION
+This is the highest-priority technical objective.
+The application has experienced substantial Neon network/data transfer consumption.
+The objective is to reduce unnecessary database-related network traffic as much as technically possible while preserving all existing functionality.
+Do not confuse storage optimization with data transfer optimization.
+Deleting historical database records does not recover network transfer already consumed during a billing period.
+Focus on preventing unnecessary future transfers.
+3.1 Eliminate unnecessary full-data transfers
+Investigate the existing /api/data GET and PUT endpoints.
+Determine whether they retrieve or transmit the entire application dataset when only a small portion is needed.
+If the architecture currently requires transferring the entire dataset for ordinary operations, identify a safe incremental optimization strategy.
+Prioritize:
+	•	Returning only the information required by the requested operation.
+	•	Avoiding unnecessary full-dataset responses.
+	•	Avoiding full-dataset database writes for small modifications.
+	•	Returning compact operation results.
+	•	Avoiding repeated serialization of unchanged information.
+	•	Avoiding unnecessary database-to-server data retrieval.
+	•	Avoiding unnecessary server-to-browser data transfer.
+However, do not simply replace existing endpoints or response formats.
+If introducing specialized endpoints, preserve existing endpoints for compatibility until all existing consumers have been migrated and tested.
+3.2 Implement efficient data fetching
+Investigate whether the application can safely use:
+	•	Server-side pagination.
+	•	Selective field retrieval.
+	•	Filtering at the database level.
+	•	Incremental synchronization.
+	•	Delta-based API responses.
+	•	Conditional requests.
+	•	ETags or version-based validation.
+	•	Appropriate client-side caching.
+	•	Shared request deduplication.
+	•	Cache invalidation after mutations.
+Choose only mechanisms that fit the actual architecture.
+Do not introduce caching that can cause users to see outdated information.
+All mutations must invalidate or update the appropriate cached information.
+Authentication boundaries must be respected. Never share cached user-specific data between unauthorized users.
+3.3 Optimize API response sizes
+Inspect every high-traffic endpoint.
+Remove unnecessary fields from responses where safe.
+Avoid returning large historical collections when the frontend does not need them.
+Use pagination for large collections while preserving existing sorting, filtering, and navigation behavior.
+Ensure that the frontend continues receiving every field it actually depends on.
+Do not remove data simply because it appears unused in one component. Verify all consumers first.
+3.4 Optimize database operations
+Review all database queries.
+Where appropriate:
+	•	Replace repeated queries with efficient batched queries.
+	•	Use parameterized SQL.
+	•	Avoid retrieving entire records when only a few columns are required.
+	•	Use bulk operations instead of repeated round trips.
+	•	Use transactions for logically related operations.
+	•	Avoid unnecessary SELECT statements before UPDATE or INSERT operations.
+	•	Use UPSERT where appropriate.
+	•	Add indexes based on actual query patterns.
+	•	Avoid expensive queries caused by missing indexes.
+	•	Prevent N+1 query patterns.
+Do not add indexes indiscriminately. Evaluate their impact on writes and storage.
+Do not introduce unnecessary database queries merely to implement caching or synchronization.
+3.5 Database connection management
+Inspect the existing pg Pool configuration.
+Verify:
+	•	Connection pooling.
+	•	Maximum connections.
+	•	Idle connections.
+	•	Connection lifecycle.
+	•	Connection leaks.
+	•	Transaction handling.
+	•	Neon connection configuration.
+	•	Appropriate timeout settings.
+Do not increase the connection pool size blindly.
+Use a configuration appropriate for the actual deployment environment.
+3.6 Measure the improvement
+Establish a baseline before optimization.
+Measure where possible:
+	•	Number of database queries.
+	•	Number of database round trips.
+	•	Database rows retrieved.
+	•	Approximate response sizes.
+	•	Number of full-data API requests.
+	•	Number of unnecessary refreshes.
+	•	Database query duration.
+	•	Frontend request frequency.
+After implementation, compare the results.
+Do not claim that Neon data transfer has been reduced by a particular percentage unless the measurement supports that claim.
+ 
+⸻
+ 
+4. PHASE THREE — GOOGLE SHEETS SYNCHRONIZATION OPTIMIZATION
+Google Sheets synchronization is an important part of ODAK.
+The application currently has two active sessions, and the number of requests can become substantial.
+Each request may contain approximately six or seven rows of source data.
+The synchronization is manually triggered by the user.
+The intended behavior is to add new records and update existing records, rather than unnecessarily reimporting everything.
+You must inspect the actual implementation before confirming how it works.
+4.1 Audit the current synchronization process
+Inspect src/server/sheetsRoutes.ts and every helper it calls.
+Determine:
+	1.	Does each synchronization download the entire spreadsheet?
+	2.	Does it fetch only newly added rows?
+	3.	Does it retrieve all existing database records for comparison?
+	4.	Does it track a last-synchronized row, timestamp, or identifier?
+	5.	How are duplicates detected?
+	6.	How are existing records updated?
+	7.	Are database operations performed individually or in batches?
+	8.	Does synchronization trigger a full application data reload?
+	9.	Does it return the entire application dataset?
+	10.	Are unchanged records unnecessarily rewritten?
+Explain the actual behavior with code references.
+Do not assume that incremental database writes mean incremental Google Sheets downloads.
+These are separate operations and must be evaluated independently.
+4.2 Optimize synchronization
+If the existing implementation downloads more spreadsheet data than necessary, investigate safe incremental retrieval.
+Possible mechanisms include:
+	•	Persistent synchronization checkpoints.
+	•	Stable source-row identifiers.
+	•	Last-synchronized timestamps.
+	•	Incremental range retrieval.
+	•	Batched database UPSERT operations.
+	•	Efficient duplicate detection.
+	•	Change detection before updating records.
+Choose a mechanism that is reliable for the actual Google Sheets structure.
+Important:
+	•	Do not assume row numbers are permanent identifiers.
+	•	Account for inserted, deleted, and reordered rows.
+	•	Do not lose records if synchronization fails midway.
+	•	Make synchronization safe to retry.
+	•	Avoid duplicate requests.
+	•	Preserve the existing synchronization workflow and user interface.
+If the source spreadsheet cannot reliably support incremental retrieval, explain why and propose the safest alternative.
+ 
+⸻
+ 
+5. PHASE FOUR — SAFE BACKEND REFACTORING
+After completing the audit and identifying the highest-impact optimizations, refactor the backend incrementally.
+Objectives:
+	•	Reduce unnecessary database interactions.
+	•	Reduce unnecessary network traffic.
+	•	Improve maintainability.
+	•	Improve error handling.
+	•	Improve transaction safety.
+	•	Improve query efficiency.
+	•	Maintain existing API compatibility.
+Organize responsibilities clearly where beneficial.
+Avoid introducing unnecessary architectural complexity.
+Do not replace the existing backend architecture with a completely different framework or ORM.
+Do not refactor unrelated code simply for stylistic consistency.
+Every refactoring change must have a clear purpose and measurable or testable benefit.
+Preserve:
+	•	Authentication behavior.
+	•	Session management.
+	•	Role permissions.
+	•	Existing business rules.
+	•	Google Sheets integration.
+	•	WebSocket functionality.
+	•	Existing API contracts.
+	•	Existing application workflows.
+ 
+⸻
+ 
+6. PHASE FIVE — POSTGRESQL RLS SECURITY ARCHITECTURE
+RLS means Row-Level Security.
+The objective is to introduce a properly designed PostgreSQL Row-Level Security architecture without compromising the existing authentication system or application functionality.
+RLS must be designed around the real database schema and the actual authorization model.
+Do not enable RLS blindly.
+6.1 First assess RLS compatibility
+Investigate:
+	•	Current database schema.
+	•	Existing user and role model.
+	•	How authenticated users are identified.
+	•	How ownership of records is represented.
+	•	Whether multiple organizations or tenants exist.
+	•	Whether the application uses a shared database connection.
+	•	Which PostgreSQL role the application uses.
+	•	Whether that role owns tables or has BYPASSRLS privileges.
+	•	Whether the current application uses one shared JSONB record.
+Important:
+If multiple users’ records are stored inside one JSONB document, PostgreSQL RLS cannot independently protect individual records inside that JSON document.
+If this is the current architecture, explain the limitation before proposing RLS policies.
+Do not claim that enabling RLS on the containing table automatically provides record-level isolation inside JSON.
+6.2 Design the authorization architecture
+Prepare a security architecture that considers:
+	•	Authenticated user identity.
+	•	Database-level user context.
+	•	Role-based access control.
+	•	Record ownership.
+	•	Organization or tenant isolation, if applicable.
+	•	Administrative privileges.
+	•	Accountant and collaborator permissions, if those roles exist.
+	•	Server-side authorization.
+	•	PostgreSQL policy enforcement.
+The application must not trust arbitrary user IDs or roles supplied by the frontend.
+The authenticated identity must be derived from a trusted authentication mechanism.
+6.3 Implement RLS safely
+Where the schema supports it:
+	1.	Enable RLS on the appropriate tables.
+	2.	Create explicit SELECT policies.
+	3.	Create appropriate INSERT policies.
+	4.	Create appropriate UPDATE policies.
+	5.	Create appropriate DELETE policies.
+	6.	Use WITH CHECK where necessary.
+	7.	Restrict database privileges using least privilege.
+	8.	Ensure the application database role does not bypass the intended policies.
+	9.	Test policies using different authenticated identities.
+	10.	Test administrative access separately.
+	11.	Verify that unauthorized cross-user and cross-organization access is denied.
+If using a shared PostgreSQL connection pool, ensure user context is transaction-scoped and cannot leak between pooled connections.
+Use safe transaction-local settings where appropriate.
+Never set user context globally on a pooled connection without reliable cleanup.
+6.4 Migration strategy
+RLS integration must be gradual.
+Use:
+	•	Versioned SQL migrations.
+	•	Reversible migration plans where possible.
+	•	Explicit rollback instructions.
+	•	Backup recommendations.
+	•	Staging tests.
+	•	Policy verification tests.
+Do not enable restrictive policies in production before verifying that the application can operate correctly under them.
+If RLS requires schema normalization first, present that as a separate architectural phase.
+Do not combine a major schema redesign and RLS activation into one risky deployment.
+ 
+⸻
+ 
+7. PHASE SIX — DATABASE NORMALIZATION (ONLY IF JUSTIFIED)
+Evaluate whether the existing database structure creates unnecessary transfer overhead or limits the effectiveness of RLS.
+If the application currently stores multiple business entities in a single JSONB payload, determine whether gradually introducing relational tables would provide meaningful benefits.
+Potential entities may include:
+	•	Students.
+	•	Sessions.
+	•	Requests.
+	•	Teachers.
+	•	Attendance.
+	•	Courses.
+	•	Treatments.
+	•	Other existing application entities.
+These are examples only. Use the actual application schema.
+Do not normalize everything automatically.
+Evaluate:
+	•	Performance.
+	•	Data consistency.
+	•	Query complexity.
+	•	Migration risks.
+	•	Existing data integrity.
+	•	Compatibility with the frontend.
+	•	RLS requirements.
+	•	Future scalability.
+If normalization is justified, propose a gradual migration:
+	1.	Design the target schema.
+	2.	Create new tables without removing existing data.
+	3.	Migrate existing data safely.
+	4.	Validate record counts and relationships.
+	5.	Introduce compatible data access functions.
+	6.	Migrate application operations gradually.
+	7.	Run old and new implementations in a controlled verification period if appropriate.
+	8.	Confirm data consistency.
+	9.	Remove legacy storage only after successful validation and explicit approval.
+Never perform an irreversible migration without explicit approval.
+ 
+⸻
+ 
+8. PHASE SEVEN — FRONTEND COMPATIBILITY
+Frontend stability is mandatory.
+The user must not notice any unintended change in the application’s design or functionality.
+Preserve:
+	•	Existing pages.
+	•	Existing components.
+	•	Existing navigation.
+	•	Existing responsive behavior.
+	•	Existing styling.
+	•	Existing forms.
+	•	Existing workflows.
+	•	Existing permissions and visibility rules.
+	•	Existing loading and error states.
+If backend endpoints become more efficient, update frontend data fetching carefully.
+Do not introduce stale data.
+Do not break real-time updates.
+Do not remove existing refresh capabilities unless their replacement has been tested.
+If pagination or incremental fetching is introduced, ensure that the user experience remains consistent.
+All frontend changes must be justified by a specific backend or performance requirement.
+ 
+⸻
+ 
+9. PHASE EIGHT — TESTING AND REGRESSION PROTECTION
+Testing is mandatory after every meaningful change.
+Before implementation, inspect the existing tests and establish a baseline.
+Do not assume the existing tests are comprehensive.
+9.1 Backend testing
+Test:
+	•	Authentication.
+	•	Login and logout.
+	•	Session validation.
+	•	API endpoints.
+	•	CRUD operations.
+	•	Database transactions.
+	•	Google Sheets synchronization.
+	•	WebSocket functionality.
+	•	Error handling.
+	•	Permissions.
+	•	RLS policies.
+	•	Database connection behavior.
+9.2 Frontend testing
+Verify:
+	•	All existing pages load.
+	•	Navigation works.
+	•	Forms submit correctly.
+	•	Existing actions work.
+	•	Data displays correctly.
+	•	Filtering and sorting work.
+	•	Refreshing works.
+	•	No unexpected loading loops occur.
+	•	No duplicate API requests are introduced.
+	•	Responsive layouts remain intact.
+9.3 Data integrity
+Before and after database migrations, compare:
+	•	Record counts.
+	•	Unique identifiers.
+	•	Relationships.
+	•	Important field values.
+	•	Duplicate records.
+	•	Missing records.
+Never consider a migration successful merely because it executed without errors.
+9.4 Build and regression checks
+Run the existing:
+	•	TypeScript checks, if configured.
+	•	Build scripts.
+	•	Test suite.
+	•	Linting scripts, if available.
+	•	Relevant integration tests.
+Fix regressions introduced by your changes.
+Do not silently modify existing tests to make failing implementations appear successful.
+ 
+⸻
+ 
+10. PHASE NINE — PERFORMANCE VERIFICATION
+Produce a before-and-after comparison.
+Include:
+Metric	Before	After
+Database queries per operation	Measured baseline	Measured result
+Full-data requests	Measured baseline	Measured result
+API response size	Measured baseline	Measured result
+Google Sheets rows fetched	Measured baseline	Measured result
+Database round trips	Measured baseline	Measured result
+Query execution time	Measured baseline	Measured result
+Unnecessary refreshes	Measured baseline	Measured result
+Where direct Neon measurements are unavailable, clearly state that.
+Do not fabricate data transfer measurements based on query counts alone.
+Distinguish between:
+	•	Database network transfer.
+	•	Browser/API network transfer.
+	•	Google Sheets API traffic.
+	•	Database storage.
+	•	Compute consumption.
+The objective is to reduce the actual Neon-related network consumption, not simply make the code look more efficient.
+ 
+⸻
+ 
+11. IMPLEMENTATION RULES AND EXECUTION ORDER
+Follow this exact order.
+Stage A — Audit
+Inspect the entire repository and understand the architecture.
+Do not modify files.
+Deliver the audit report and identify the highest-impact issues.
+Stage B — Optimization plan
+Present a prioritized implementation plan.
+Classify each change by:
+	•	Expected benefit.
+	•	Risk.
+	•	Complexity.
+	•	Files affected.
+	•	Compatibility requirements.
+Identify dependencies between changes.
+Stage C — Baseline
+Run the existing build and tests.
+Record measurable performance indicators where possible.
+Stage D — Low-risk optimization
+Start with changes that reduce unnecessary requests, queries, payload sizes, and repeated work without changing the database architecture.
+Stage E — Backend refactoring
+Refactor only the components necessary to support the optimizations.
+Preserve existing endpoints and compatibility wherever possible.
+Stage F — Database architecture
+Only introduce schema changes when justified by the audit.
+Use versioned migrations and validate data integrity.
+Stage G — RLS
+Implement the approved RLS architecture after verifying schema compatibility, database privileges, and authentication context.
+Stage H — Regression verification
+Run the full relevant test suite and verify existing workflows.
+Stage I — Final report
+Explain exactly what changed and what remains.
+Do not jump directly to Stage D or later.
+After completing the audit, present findings and the proposed plan before making high-risk architectural or database changes.
+You may proceed with clearly safe, reversible optimizations after the baseline and plan are established, but never perform destructive or high-risk changes without explicit approval.
+ 
+⸻
+ 
+12. STRICT PROHIBITIONS
+You must never:
+	•	Rewrite the entire application.
+	•	Replace React or Express.
+	•	Replace PostgreSQL with another database.
+	•	Introduce an ORM unnecessarily.
+	•	Delete existing production data.
+	•	Drop existing tables or columns without explicit approval.
+	•	Reset the database.
+	•	Disable authentication to simplify development.
+	•	Weaken authorization to make RLS easier.
+	•	Expose database credentials.
+	•	Trust frontend-supplied authorization claims.
+	•	Return to full-dataset transfers as a shortcut.
+	•	Introduce a cache that leaks user-specific data.
+	•	Break Google Sheets synchronization.
+	•	Break existing API consumers.
+	•	Remove existing application features.
+	•	Change the UI unnecessarily.
+	•	Claim performance improvements without evidence.
+	•	Mark a stage complete without verification.
+If a task cannot be completed safely, stop and explain the issue instead of improvising.
+ 
+⸻
+ 
+13. FINAL DELIVERABLE
+At the end, provide a comprehensive engineering report containing:
+	1.	Original architecture overview.
+	2.	Confirmed performance bottlenecks.
+	3.	Confirmed sources of excessive network transfer.
+	4.	Google Sheets synchronization findings.
+	5.	Implemented optimizations.
+	6.	Backend refactoring summary.
+	7.	Database changes and migration history.
+	8.	RLS architecture and policy summary.
+	9.	Security verification results.
+	10.	Frontend regression verification.
+	11.	Before-and-after performance measurements.
+	12.	Remaining risks and limitations.
+	13.	Rollback instructions.
+	14.	Recommendations for future scalability.
+For every modified file, explain why it was modified.
+For every database migration, explain what it changes and how to roll it back.
+Clearly separate completed work from proposed work.
+ 
+⸻
+ 
+FINAL DIRECTIVE
+Your primary objective is to make ODAK significantly more efficient in its use of Neon database network transfer while maintaining the application’s current behavior, reliability, security, and appearance.
+Performance optimization must never come at the expense of application stability.
+Security improvements must never come at the expense of existing authorization correctness.
+Refactoring must never become an excuse for rewriting working functionality.
+Audit first. Understand everything. Measure where possible. Plan carefully. Implement incrementally. Test continuously. Protect existing data.
+The existing application is the source of truth. Every improvement must respect it.
+
+
+GIT HISTORY & VERSION CONTROL PROTECTION — ABSOLUTE REQUIREMENT
+The existing Git repository and its entire commit history are valuable and must remain untouched.
+Preserving the existing Git history is a non-negotiable requirement.
+You are strictly prohibited from rewriting, deleting, replacing, or altering any existing Git commits or branches.
+1. Protected Git operations
+NEVER execute commands or operations that can rewrite or destroy existing Git history, including:
+	•	git reset --hard
+	•	git reset --soft
+	•	git reset --mixed
+	•	git rebase
+	•	git commit --amend
+	•	git push --force
+	•	git push --force-with-lease
+	•	git filter-branch
+	•	git filter-repo
+	•	git reflog expire
+	•	git gc --prune=now
+	•	Deleting existing branches.
+	•	Replacing the repository’s Git history.
+	•	Removing or modifying existing tags.
+	•	Squashing or rewriting existing commits.
+	•	Changing existing commit messages or authorship.
+	•	Any equivalent Git operation that modifies or removes existing historical commits.
+Do not use interactive rebase or history-rewriting tools.
+2. Existing commits must remain immutable
+All existing commits must remain exactly as they are.
+Preserve:
+	•	Existing commit hashes.
+	•	Existing commit messages.
+	•	Existing authors and timestamps.
+	•	Existing parent relationships.
+	•	Existing branches.
+	•	Existing tags.
+	•	Existing remote history.
+Never amend or replace an existing commit.
+All new work must be recorded through new commits.
+3. Safe development workflow
+Before making any changes:
+	1.	Inspect git status.
+	2.	Inspect the current branch.
+	3.	Inspect the latest commit.
+	4.	Record the current HEAD commit hash.
+	5.	Identify existing uncommitted changes.
+	6.	Never overwrite or discard existing user changes.
+Create a separate feature branch for the optimization work, for example:
+feature/odak-performance-optimization
+Do not work directly on the main production branch.
+If the branch already exists, inspect it before using it.
+All modifications must be committed as new commits on the feature branch.
+Do not merge into the main branch without explicit approval.
+4. Git backup and verification
+Before implementation, verify that the existing repository history is accessible.
+Record the original HEAD hash and existing branch references.
+If possible, create a separate backup reference or bundle of the repository history without modifying existing branches or commits.
+After implementation, verify:
+	•	The original HEAD commit still exists.
+	•	All original commits remain accessible.
+	•	Existing branches and tags have not been deleted or rewritten.
+	•	The original main branch history remains unchanged.
+	•	New work exists only in new commits on the designated feature branch.
+5. Prohibited cleanup operations
+Never attempt to clean up the repository by deleting Git history.
+Never remove commits simply because they contain old code, experimental changes, or previous implementations.
+Never force-push.
+Never automatically synchronize branches using destructive strategies.
+Never discard uncommitted changes to make the working tree clean.
+If Git conflicts or repository inconsistencies occur, stop and report the situation.
+6. Final Git report
+At the end of the task, report:
+	1.	Original HEAD commit hash.
+	2.	Current HEAD commit hash.
+	3.	Feature branch name.
+	4.	Number of new commits created.
+	5.	Confirmation that existing commits were not amended or rewritten.
+	6.	Confirmation that no existing branches or tags were deleted.
+	7.	Whether any changes remain uncommitted.
+FINAL RULE: You may add new commits, but you must never rewrite, delete, amend, or otherwise alter the repository’s pre-existing Git history. If an operation might violate this requirement, do not execute it.

@@ -21,9 +21,10 @@ import {
   probeSpreadsheet,
   testSheetsConnection,
 } from './googleSheets.ts';
-import { getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
 import { resolveManualSyncTargets, stampSyncStatus, syncSessionFromSheet } from './sheetsSync.ts';
 import { canManageUsers } from './auth.ts';
+import { resolveActiveSessionAsync } from './sessionHttp.ts';
 import { sheetsReadLimit, sheetsWriteLimit } from './rateLimit.ts';
 
 if (typeof window !== 'undefined') {
@@ -65,6 +66,13 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
     try {
       const id = typeof req.query.spreadsheetId === 'string' ? req.query.spreadsheetId : undefined;
       if (id) {
+        const { session } = await resolveActiveSessionAsync(req);
+        if (!session) {
+          return res.status(401).json({
+            error: 'UNAUTHORIZED',
+            message: 'Authentification requise pour tester un tableur spécifique.',
+          });
+        }
         res.json(await probeSpreadsheet(id));
       } else {
         res.json(await testSheetsConnection());
@@ -224,11 +232,15 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
         });
         return;
       }
+      const collector: { lastData?: AppDataPayload } = { lastData: data };
       const results = [];
       for (const target of resolved.sessions) {
-        results.push(await syncSessionFromSheet(target));
+        results.push(await syncSessionFromSheet(target, { deferStamp: true, collector }));
       }
-      const completedAt = await stampSyncStatus(results);
+      const completedAt = await stampSyncStatus(results, {
+        appendHistory: true,
+        baseData: collector.lastData,
+      });
       res.json({ success: true, completedAt, sessions: results });
     } catch {
       res.status(500).json({
@@ -325,7 +337,8 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
           requests: data.requests.filter((r) => !removedIds.has(r.id)),
           exceptions: prunedExceptions,
         },
-        `${opId}:clear`
+        `${opId}:clear`,
+        { baseData: data }
       );
 
       // Re-import the current sheet from the beginning.
@@ -397,7 +410,8 @@ export function createSheetsRouter(requireAuth: express.RequestHandler): express
       );
       const saved = await saveAppDataAsync(
         { requests: nextRequests, slots: nextSlots, schoolSessions: stamped },
-        `${opId}:restore`
+        `${opId}:restore`,
+        { baseData: after }
       );
 
       const duplicatesSkipped = Math.max(0, (syncResult.valid || 0) - syncResult.fresh - syncResult.conflicts - (syncResult.refreshed || 0));

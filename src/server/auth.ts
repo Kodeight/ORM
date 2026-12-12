@@ -11,9 +11,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import pg from 'pg';
 import bcrypt from 'bcryptjs';
-import { applyRowLevelSecurity } from './rls.ts';
+import { ensureRlsOnce, getDatabaseUrl, getPgPool, runInitOnce } from './db.ts';
 
 // Defensive check: prevent client-side execution
 if (typeof window !== 'undefined') {
@@ -91,33 +90,15 @@ function markSessionRevokedInMemory(sessionId: string | undefined): void {
 }
 
 // Secret key for HMAC token signing (env secret first, DB-derived deterministic key second, CSPRNG fallback third)
-const rawDbUrl = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
+const rawDbUrl = getDatabaseUrl();
 const SIGNING_SECRET =
   process.env.SESSION_SECRET?.trim() ||
   (rawDbUrl
     ? crypto.createHash('sha256').update(`${rawDbUrl}::odak-session-hmac-v1`).digest('hex')
     : crypto.randomBytes(32).toString('hex'));
 
-// PostgreSQL Pool for Neon
-let pgPool: pg.Pool | null = null;
-
-if (rawDbUrl) {
-  try {
-    pgPool = new pg.Pool({
-      connectionString: rawDbUrl,
-      ssl: rawDbUrl.includes('localhost') ? false : { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
-    });
-
-    pgPool.on('error', (err) => {
-      console.error('[auth] Unexpected error on idle PostgreSQL client:', err);
-    });
-  } catch (err) {
-    console.error('[auth] Failed to initialize PostgreSQL pool:', err);
-  }
-}
+// Shared PostgreSQL Pool for Neon
+const pgPool = getPgPool();
 
 let tablesInitialized = false;
 
@@ -127,8 +108,8 @@ let tablesInitialized = false;
 export async function ensureDatabaseTables(): Promise<void> {
   if (!pgPool || tablesInitialized) return;
 
-  try {
-    await pgPool.query(`
+  await runInitOnce('auth_tables', async (pool) => {
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT UNIQUE,
@@ -166,16 +147,18 @@ export async function ensureDatabaseTables(): Promise<void> {
       );
     `);
 
-    // Idempotent migrations (safe to re-run on every boot).
-    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`).catch(() => {});
-    await pgPool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`).catch(() => {});
-    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS session_id TEXT`).catch(() => {});
-    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_token TEXT`).catch(() => {});
-    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_expires_at BIGINT`).catch(() => {});
-    await pgPool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked BOOLEAN NOT NULL DEFAULT FALSE`).catch(() => {});
+    // Idempotent migrations & query indexes (safe to re-run on cold start).
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`).catch(() => {});
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`).catch(() => {});
+    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS session_id TEXT`).catch(() => {});
+    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_token TEXT`).catch(() => {});
+    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_expires_at BIGINT`).catch(() => {});
+    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked BOOLEAN NOT NULL DEFAULT FALSE`).catch(() => {});
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_sessions_refresh_token ON user_sessions (refresh_token)`).catch(() => {});
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_sessions_session_id ON user_sessions (session_id)`).catch(() => {});
 
-    // Row Level Security lockdown (best-effort, never blocks boot or login).
-    await applyRowLevelSecurity((sql) => pgPool.query(sql)).catch(() => {});
+    // Row Level Security lockdown (best-effort, once per process).
+    await ensureRlsOnce(['users', 'user_sessions', 'admin_credentials']).catch(() => {});
 
     // Synchronize configured administrator hash from store or environment into PostgreSQL
     let seedHash = process.env.ADMIN_PASSWORD_HASH || '';
@@ -200,7 +183,7 @@ export async function ensureDatabaseTables(): Promise<void> {
 
     if (seedHash && seedSalt) {
       const now = new Date().toISOString();
-      await pgPool.query(
+      await pool.query(
         `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
          ON CONFLICT (email) DO UPDATE SET
@@ -212,7 +195,7 @@ export async function ensureDatabaseTables(): Promise<void> {
         ['usr-admin-default', seedUsername, seedEmail, seedName, seedHash, seedSalt, DEFAULT_ADMIN_ROLE, now]
       ).catch(() => {});
 
-      await pgPool.query(
+      await pool.query(
         `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (email) DO UPDATE SET
@@ -223,9 +206,9 @@ export async function ensureDatabaseTables(): Promise<void> {
     }
 
     tablesInitialized = true;
-  } catch (err) {
+  }).catch((err) => {
     console.error('[auth] Failed to initialize database tables:', err);
-  }
+  });
 }
 
 // Kick off schema check

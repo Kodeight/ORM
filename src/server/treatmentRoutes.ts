@@ -1728,7 +1728,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             requests: data.requests.map((r) => (r.id === target.id ? updated : r)),
             slots: nextSlots,
           },
-          opId
+          opId,
+          { baseData: data }
         );
         return res.json({ success: true, duplicate: false, request: saved.requests.find((r) => r.id === target.id)! });
       }
@@ -1789,7 +1790,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             requests: data.requests.map((r) => (r.id === target.id ? updated : r)),
             slots: nextSlots,
           },
-          opId
+          opId,
+          { baseData: data }
         );
         return res.json({ success: true, duplicate: false, request: saved.requests.find((r) => r.id === target.id)! });
       }
@@ -1838,7 +1840,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
           requests: data.requests.map((r) => (r.id === target.id ? updated : r)),
           slots: nextSlots,
         },
-        opId
+        opId,
+        { baseData: data }
       );
       return res.json({ success: true, duplicate: false, request: saved.requests.find((r) => r.id === target.id)! });
     } catch (err: any) {
@@ -1896,7 +1899,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
       }
       const saved = await saveAppDataAsync(
         { requests: data.requests.map((r) => (r.id === target.id ? transition.updated! : r)), slots: transition.nextSlots || data.slots },
-        opId
+        opId,
+        { baseData: data }
       );
       return res.json({
         success: true,
@@ -1939,10 +1943,15 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     const performedBy = String((req as any).user?.email || 'coordinateur');
     const today = getTodayInAlgiers();
     const results: Array<{ requestId: string; ok: boolean; duplicate?: boolean; error?: string; message?: string }> = [];
-    const updatedRequests: MakeUpRequest[] = [];
-    let latestSlots: MakeUpSlot[] | undefined;
+    const updatedRequestIds: string[] = [];
     const seen = new Set<string>();
     try {
+      const batchOpId = `tbs-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(batchOpId);
+      let workingRequests = data.requests;
+      let workingSlots = data.slots;
+      let dirty = false;
+
       for (const rawId of requestIds) {
         const requestId = typeof rawId === 'string' ? rawId : '';
         if (!requestId) {
@@ -1955,9 +1964,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         }
         seen.add(requestId);
         try {
-          const opId = `tbs-${Date.now().toString(36)}-${results.length}`;
-          const data = await getAppDataAsync(opId);
-          const target = data.requests.find((r) => r.id === requestId);
+          const target = workingRequests.find((r) => r.id === requestId);
           if (!target) {
             results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
             continue;
@@ -1971,26 +1978,31 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             results.push({ requestId, ok: false, error: 'OUT_OF_SESSION', message: 'Date is outside the school session range.' });
             continue;
           }
-          const transition = computeStatusTransition(target, status, date, data.slots, today, `${performedBy} (bulk status)`);
+          const transition = computeStatusTransition(target, status, date, workingSlots, today, `${performedBy} (bulk status)`);
           if (transition.duplicate || !transition.updated) {
             results.push({ requestId, ok: true, duplicate: true });
             continue;
           }
-          const saved = await saveAppDataAsync(
-            {
-              requests: data.requests.map((r) => (r.id === target.id ? transition.updated! : r)),
-              slots: transition.nextSlots || data.slots,
-            },
-            opId
-          );
-          const persisted = saved.requests.find((r) => r.id === target.id)!;
-          updatedRequests.push(persisted);
-          latestSlots = saved.slots;
+          workingRequests = workingRequests.map((r) => (r.id === target.id ? transition.updated! : r));
+          workingSlots = transition.nextSlots || workingSlots;
+          dirty = true;
+          updatedRequestIds.push(target.id);
           results.push({ requestId, ok: true });
         } catch (err: any) {
           results.push({ requestId, ok: false, error: 'BULK_STATUS_ITEM_FAILED', message: err?.message || 'Status could not be saved.' });
         }
       }
+
+      const finalData = dirty
+        ? await saveAppDataAsync(
+            { requests: workingRequests, slots: workingSlots },
+            batchOpId,
+            { baseData: data }
+          )
+        : data;
+      const updatedSet = new Set(updatedRequestIds);
+      const updatedRequests = finalData.requests.filter((r) => updatedSet.has(r.id));
+      const latestSlots = dirty ? finalData.slots : undefined;
       const okCount = results.filter((r) => r.ok).length;
       return res.json({
         success: true,
@@ -2008,11 +2020,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
 
   /**
    * POST /api/treatment/bulk { items: [{ requestId, decision?, slotId?, lessonId?, scheduledDate? }] }
-   * Confirms many requests in ONE operation with per-request sequential
-   * commits: successes persist even when siblings fail; each result reported
-   * individually; retries skip already-confirmed identical decisions.
-   * Each item schedules either a dedicated slot (slotId) or a real Planning
-   * lesson (lessonId).
+   * Confirms many requests in ONE atomic batch commit after validating
+   * every item sequentially so sibling capacity/conflict updates apply across
+   * the batch while failed rows are skipped cleanly.
    */
   router.post('/bulk', requireAuth, treatmentBulkLimit(), async (req, res) => {
     const { items } = req.body || {};
@@ -2025,69 +2035,70 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
     const performedBy = String((req as any).user?.email || 'coordinateur');
     const results: Array<{ requestId: string; ok: boolean; duplicate?: boolean; error?: string; message?: string }> = [];
     try {
+      const batchOpId = `trb-${Date.now().toString(36)}`;
+      const data = await getAppDataAsync(batchOpId);
+      let workingRequests = data.requests;
+      let workingSlots = data.slots;
+      let dirty = false;
+      const today = getTodayInAlgiers();
+
       for (const raw of items) {
         const requestId = typeof raw?.requestId === 'string' ? raw.requestId : '';
-          const decision: ConfirmDecision =
-            raw?.decision === 'rejected'
-              ? 'rejected'
-              : raw?.decision === 'planned_today'
-                ? 'planned_today'
-                : raw?.decision === 'planned_other'
-                  ? 'planned_other'
-                  : 'scheduled';
-          const slotId = typeof raw?.slotId === 'string' ? raw.slotId : undefined;
-          const lessonId = typeof raw?.lessonId === 'string' ? raw.lessonId : undefined;
-          const scheduledDate = typeof raw?.scheduledDate === 'string' ? raw.scheduledDate : undefined;
-          if (!requestId) {
-            results.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
+        const decision: ConfirmDecision =
+          raw?.decision === 'rejected'
+            ? 'rejected'
+            : raw?.decision === 'planned_today'
+              ? 'planned_today'
+              : raw?.decision === 'planned_other'
+                ? 'planned_other'
+                : 'scheduled';
+        const slotId = typeof raw?.slotId === 'string' ? raw.slotId : undefined;
+        const lessonId = typeof raw?.lessonId === 'string' ? raw.lessonId : undefined;
+        const scheduledDate = typeof raw?.scheduledDate === 'string' ? raw.scheduledDate : undefined;
+        if (!requestId) {
+          results.push({ requestId: '', ok: false, error: 'MISSING_REQUEST_ID', message: 'Request identifier required.' });
+          continue;
+        }
+        try {
+          const target = workingRequests.find((r) => r.id === requestId);
+          if (!target) {
+            results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
             continue;
           }
-          try {
-            const opId = `trb-${Date.now().toString(36)}-${results.length}`;
-            const data = await getAppDataAsync(opId);
-            const target = data.requests.find((r) => r.id === requestId);
-            if (!target) {
-              results.push({ requestId, ok: false, error: 'REQUEST_NOT_FOUND', message: 'Request not found.' });
+          const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
+          if (decision === 'planned_today' || decision === 'planned_other') {
+            const transition = computeStatusTransition(
+              target,
+              decision === 'planned_today' ? 'PLANNED_TODAY' : 'PLANNED_OTHER',
+              undefined,
+              workingSlots,
+              today,
+              `${performedBy} (bulk)`
+            );
+            if (transition.duplicate || !transition.updated) {
+              results.push({ requestId, ok: true, duplicate: true });
               continue;
             }
-            const session = data.schoolSessions.find((s) => s.id === target.schoolSessionId) || null;
-            if (decision === 'planned_today' || decision === 'planned_other') {
-              const transition = computeStatusTransition(
-                target,
-                decision === 'planned_today' ? 'PLANNED_TODAY' : 'PLANNED_OTHER',
-                undefined,
-                data.slots,
-                getTodayInAlgiers(),
-                `${performedBy} (bulk)`
-              );
-              if (transition.duplicate || !transition.updated) {
-                results.push({ requestId, ok: true, duplicate: true });
-                continue;
-              }
-              await saveAppDataAsync(
-                {
-                  requests: data.requests.map((r) => (r.id === target.id ? transition.updated! : r)),
-                  slots: transition.nextSlots || data.slots,
-                },
-                opId
-              );
-              results.push({ requestId, ok: true });
+            workingRequests = workingRequests.map((r) => (r.id === target.id ? transition.updated! : r));
+            workingSlots = transition.nextSlots || workingSlots;
+            dirty = true;
+            results.push({ requestId, ok: true });
+            continue;
+          }
+          if (decision === 'rejected') {
+            const check = validateTreatmentConfirm(target, workingSlots, decision, slotId, scheduledDate);
+            if (!check.ok) {
+              results.push({ requestId, ok: false, error: check.error, message: check.message });
               continue;
             }
-            if (decision === 'rejected') {
-              const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate);
-              if (!check.ok) {
-                results.push({ requestId, ok: false, error: check.error, message: check.message });
-                continue;
-              }
             if (check.duplicate) {
               results.push({ requestId, ok: true, duplicate: true });
               continue;
             }
             const prevSlotId = target.confirmedSlotId;
             const nextSlots = prevSlotId
-              ? data.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
-              : data.slots;
+              ? workingSlots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+              : workingSlots;
             const updated: MakeUpRequest = {
               ...target,
               status: 'CANCELLED',
@@ -2096,10 +2107,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
               confirmedLesson: undefined,
               auditLog: [auditEntry('TREATMENT_DECISION', `${performedBy} (bulk)`, 'Request rejected by bulk decision.'), ...target.auditLog],
             };
-            await saveAppDataAsync(
-              { requests: data.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
-              opId
-            );
+            workingRequests = workingRequests.map((r) => (r.id === target.id ? updated : r));
+            workingSlots = nextSlots;
+            dirty = true;
             results.push({ requestId, ok: true });
             continue;
           }
@@ -2110,8 +2120,8 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             }
             const scopedTt = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
             const detGroup = resolveGroupAgainstPlanning(target, scopedTt, session);
-            const check = validatePlanningConfirm(target, data.timetable, lessonId, session, getTodayInAlgiers(), {
-              allRequests: data.requests,
+            const check = validatePlanningConfirm(target, data.timetable, lessonId, session, today, {
+              allRequests: workingRequests,
               resolvedGroups: detGroup.candidates,
             });
             if (!check.ok) {
@@ -2125,12 +2135,12 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             const lesson = data.timetable.find((l) => l.id === check.lessonId)!;
             const prevSlotId = target.confirmedSlotId;
             const nextSlots = prevSlotId
-              ? data.slots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
-              : data.slots;
+              ? workingSlots.map((s) => (s.id === prevSlotId ? { ...s, bookedCount: Math.max(0, s.bookedCount - 1) } : s))
+              : workingSlots;
             const updated: MakeUpRequest = {
               ...target,
               status: 'APPROVED',
-              sourceStatus: check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day',
+              sourceStatus: check.scheduledDate === today ? 'planned_today' : 'planned_other_day',
               scheduledDate: check.scheduledDate,
               proposedSlotId: undefined,
               confirmedSlotId: undefined,
@@ -2150,15 +2160,14 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
                 ...target.auditLog,
               ],
             };
-            await saveAppDataAsync(
-              { requests: data.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
-              opId
-            );
+            workingRequests = workingRequests.map((r) => (r.id === target.id ? updated : r));
+            workingSlots = nextSlots;
+            dirty = true;
             results.push({ requestId, ok: true });
             continue;
           }
-          const check = validateTreatmentConfirm(target, data.slots, decision, slotId, scheduledDate, getTodayInAlgiers(), {
-            allRequests: data.requests,
+          const check = validateTreatmentConfirm(target, workingSlots, decision, slotId, scheduledDate, today, {
+            allRequests: workingRequests,
           });
           if (!check.ok) {
             results.push({ requestId, ok: false, error: check.error, message: check.message });
@@ -2168,9 +2177,9 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
             results.push({ requestId, ok: true, duplicate: true });
             continue;
           }
-          const slot = data.slots.find((s) => s.id === check.slotId)!;
+          const slot = workingSlots.find((s) => s.id === check.slotId)!;
           const prevSlotId = target.confirmedSlotId;
-          const nextSlots = data.slots.map((s) => {
+          const nextSlots = workingSlots.map((s) => {
             if (s.id === slot.id && s.id !== prevSlotId) return { ...s, bookedCount: s.bookedCount + 1 };
             if (prevSlotId && s.id === prevSlotId) return { ...s, bookedCount: Math.max(0, s.bookedCount - 1) };
             return s;
@@ -2178,7 +2187,7 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
           const updated: MakeUpRequest = {
             ...target,
             status: 'APPROVED',
-            sourceStatus: check.scheduledDate === getTodayInAlgiers() ? 'planned_today' : 'planned_other_day',
+            sourceStatus: check.scheduledDate === today ? 'planned_today' : 'planned_other_day',
             scheduledDate: check.scheduledDate,
             proposedSlotId: slot.id,
             confirmedSlotId: slot.id,
@@ -2189,24 +2198,29 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
               ...target.auditLog,
             ],
           };
-          await saveAppDataAsync(
-            { requests: data.requests.map((r) => (r.id === target.id ? updated : r)), slots: nextSlots },
-            opId
-          );
+          workingRequests = workingRequests.map((r) => (r.id === target.id ? updated : r));
+          workingSlots = nextSlots;
+          dirty = true;
           results.push({ requestId, ok: true });
         } catch (itemErr: any) {
           // One problematic request never blocks its siblings.
           results.push({ requestId, ok: false, error: 'TREATMENT_CONFIRM_FAILED', message: 'Treatment could not be saved.' });
         }
       }
-      const fresh = await getAppDataAsync(`trb-done-${Date.now().toString(36)}`);
+      const finalData = dirty
+        ? await saveAppDataAsync(
+            { requests: workingRequests, slots: workingSlots },
+            batchOpId,
+            { baseData: data }
+          )
+        : data;
       const okCount = results.filter((r) => r.ok).length;
       return res.json({
         success: true,
         okCount,
         failCount: results.length - okCount,
         results,
-        requests: fresh.requests,
+        requests: finalData.requests,
       });
     } catch (err: any) {
       console.error('[treatment/bulk] failed:', err?.message);

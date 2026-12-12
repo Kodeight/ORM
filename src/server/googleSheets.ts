@@ -588,18 +588,14 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName:
   const range = buildWorksheetRange(targetTab);
 
   try {
-    const response = await sheets.spreadsheets.get({
+    const valuesRes = await sheets.spreadsheets.values.get({
       spreadsheetId: id,
-      includeGridData: true,
-      ranges: [range],
+      range,
     });
-
-    const sheetData = response.data.sheets?.[0]?.data?.[0];
-    const rowDataList = sheetData?.rowData || [];
+    const rawValues = valuesRes.data.values || [];
     // Echo the actually-read tab title so the UI can prove which worksheet
     // was retrieved (vs. which was merely configured).
-    const sheetTitle =
-      response.data.sheets?.[0]?.properties?.title ?? targetTab;
+    const sheetTitle = targetTab;
 
     const parsedRows: Array<{
       rowNumber: number;
@@ -609,15 +605,12 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName:
       sourceStatus: 'planned_other_day' | 'planned_today' | 'rejected' | 'untreated' | 'needs_review';
     }> = [];
 
-    for (let i = 0; i < rowDataList.length; i++) {
+    for (let i = 0; i < rawValues.length; i++) {
       const rowNumber = i + 1;
-      const rowEntry = rowDataList[i];
-      const cellDataList = rowEntry.values || [];
+      const values = (rawValues[i] || []).map((v) => (v == null ? '' : String(v)));
 
-      const values: string[] = cellDataList.map(cell => cell.formattedValue || cell.userEnteredValue?.stringValue || '');
-      
       // Skip completely empty rows
-      if (values.every(v => !v || v.trim() === '')) {
+      if (values.every((v) => !v || v.trim() === '')) {
         continue;
       }
 
@@ -633,33 +626,7 @@ export async function fetchSheetRowsWithColors(spreadsheetId: string, sheetName:
 
     return { sheetTitle, rows: parsedRows };
   } catch (err) {
-    // A genuinely invalid range/worksheet must surface as such — never mask
-    // it as an empty fallback dataset.
-    const classified = classifySheetsError(err);
-    if (
-      classified.code === 'SHEETS_INVALID_RANGE' ||
-      classified.code === 'SHEETS_NOT_FOUND' ||
-      classified.code === 'SHEETS_MISSING_WORKSHEET'
-    ) {
-      throw classified;
-    }
-    console.error('Failed to fetch grid data with colors, falling back to values.get:', classified.code);
-    try {
-      const valuesRes = await sheets.spreadsheets.values.get({
-        spreadsheetId: id,
-        range,
-      });
-      const rawValues = valuesRes.data.values || [];
-      const fallbackRows = rawValues.map((cols, idx) => ({
-        rowNumber: idx + 1,
-        values: cols.map(String),
-        isTreated: false,
-        sourceStatus: 'untreated' as const,
-      }));
-      return { sheetTitle: sheetName, rows: fallbackRows };
-    } catch (fallbackErr) {
-      throw classifySheetsError(fallbackErr);
-    }
+    throw classifySheetsError(err);
   }
 }
 

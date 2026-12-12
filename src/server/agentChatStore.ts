@@ -7,8 +7,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import pg from 'pg';
-import { applyRowLevelSecurity } from './rls.ts';
+import { ensureRlsOnce, getPgPool, runInitOnce } from './db.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/agentChatStore.ts is server-only and must never be loaded in browser bundles.');
@@ -65,31 +64,26 @@ export interface AgentChatStoreOptions {
   usePg?: boolean;
 }
 
-let pgPool: pg.Pool | null = null;
-const rawDbUrl = process.env.DATABASE_URL?.trim().replace(/^["'](.+)["']$/, '$1');
-if (rawDbUrl) {
-  try {
-    pgPool = new pg.Pool({
-      connectionString: rawDbUrl,
-      ssl: rawDbUrl.includes('localhost') ? false : { rejectUnauthorized: false },
-    });
-    pgPool
-      .query(`
-        CREATE TABLE IF NOT EXISTS agent_chat_history (
-          user_email VARCHAR(255) PRIMARY KEY,
-          payload TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-      `)
-      .then(() => {
-        applyRowLevelSecurity((sql) => pgPool!.query(sql)).catch(() => {});
-      })
-      .catch((err) => {
-        console.error('Failed to initialize agent_chat_history table in PostgreSQL:', err);
-      });
-  } catch (err) {
-    console.error('Failed to initialize PostgreSQL pool in agentChatStore.ts:', err);
-  }
+const pgPool = getPgPool();
+
+async function ensureAgentChatTable(): Promise<void> {
+  if (!pgPool) return;
+  await runInitOnce('agent_chat_history', async (pool) => {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS agent_chat_history (
+        user_email VARCHAR(255) PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    await ensureRlsOnce(['agent_chat_history']);
+  }).catch((err) => {
+    console.error('Failed to initialize agent_chat_history table in PostgreSQL:', err);
+  });
+}
+
+if (pgPool) {
+  void ensureAgentChatTable();
 }
 
 export function normalizeUserEmailKey(email: string): string {
@@ -337,6 +331,34 @@ function writeDiskMap(diskPath: string, map: Record<string, UserChatHistoryPaylo
   }
 }
 
+export async function getUserChatHistoryVersionAsync(
+  userEmail: string,
+  options?: AgentChatStoreOptions
+): Promise<string | null> {
+  const emailKey = normalizeUserEmailKey(userEmail);
+  const usePg = options?.usePg !== false && Boolean(pgPool);
+  const diskPath = options?.diskPath || DEFAULT_CHAT_DATA_FILE;
+
+  if (usePg && pgPool) {
+    try {
+      await ensureAgentChatTable();
+      const res = await pgPool.query(
+        `SELECT updated_at FROM agent_chat_history WHERE user_email = $1 LIMIT 1`,
+        [emailKey]
+      );
+      if (res.rows.length > 0 && res.rows[0].updated_at) {
+        return String(res.rows[0].updated_at);
+      }
+      return null;
+    } catch {
+      /* fallback to disk */
+    }
+  }
+
+  const diskMap = readDiskMap(diskPath);
+  return diskMap[emailKey]?.updatedAt || null;
+}
+
 export async function getUserChatHistoryAsync(
   userEmail: string,
   options?: AgentChatStoreOptions
@@ -347,6 +369,7 @@ export async function getUserChatHistoryAsync(
 
   if (usePg && pgPool) {
     try {
+      await ensureAgentChatTable();
       const res = await pgPool.query(
         `SELECT payload FROM agent_chat_history WHERE user_email = $1 LIMIT 1`,
         [emailKey]
@@ -382,6 +405,7 @@ export async function syncUserChatHistoryAsync(
 
   if (usePg && pgPool) {
     try {
+      await ensureAgentChatTable();
       await pgPool.query(
         `INSERT INTO agent_chat_history (user_email, payload, updated_at) VALUES ($1, $2, $3)
          ON CONFLICT (user_email) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,

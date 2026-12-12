@@ -359,6 +359,8 @@ export default function App() {
   // retries and resumes polling on success.
   const aliveRef = useRef(true);
   const loadFailuresRef = useRef(0);
+  const lastDataLoadAtRef = useRef(0);
+  const lastAppliedAppDataRef = useRef<unknown>(null);
   const [pollPaused, setPollPaused] = useState(false);
 
   useEffect(() => {
@@ -422,23 +424,44 @@ export default function App() {
     };
   }, [currentUser]);
 
-  // Background polling every 30 seconds & window focus refresh for live dashboard updates
+  // Background polling every 30 seconds (paused when tab is hidden) &
+  // debounced window focus / visibility refresh for live dashboard updates
   useEffect(() => {
     if (!currentUser || pollPaused || reauthRequired) return;
+    const POLL_FOCUS_COOLDOWN_MS = 15000;
+
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current || reauthRequiredRef.current) return;
       void loadPersistedData();
     }, 30000);
 
-    const handleFocus = () => {
+    const triggerForegroundRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current || reauthRequiredRef.current) return;
+      if (Date.now() - lastDataLoadAtRef.current < POLL_FOCUS_COOLDOWN_MS) return;
       void loadPersistedData();
     };
 
+    const handleFocus = () => {
+      triggerForegroundRefresh();
+    };
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerForegroundRefresh();
+      }
+    };
+
     window.addEventListener('focus', handleFocus);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
     };
   }, [currentUser, pollPaused, reauthRequired]);
 
@@ -494,6 +517,14 @@ export default function App() {
       if (!aliveRef.current || !currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current) {
         return false;
       }
+      lastDataLoadAtRef.current = Date.now();
+      if (lastAppliedAppDataRef.current === data) {
+        loadFailuresRef.current = 0;
+        if (pollPaused) setPollPaused(false);
+        setDataError(null);
+        return true;
+      }
+      lastAppliedAppDataRef.current = data;
       const rawSessions = data.schoolSessions || [];
       const enrichedSessions = enrichSessionsWithComputedStatus(rawSessions);
       setSchoolSessions(enrichedSessions);

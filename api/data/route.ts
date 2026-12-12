@@ -1,5 +1,5 @@
-import { validateSession } from '@/src/server/auth.ts';
-import { getAppData, saveAppData } from '@/src/server/dataStore.ts';
+import { validateSessionAsync } from '@/src/server/auth.ts';
+import { getAppDataAsync, saveAppDataAsync } from '@/src/server/dataStore.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +19,7 @@ function getSessionToken(req: Request): string | undefined {
  */
 export async function GET(req: Request) {
   const token = getSessionToken(req);
-  const session = validateSession(token);
+  const session = await validateSessionAsync(token);
 
   if (!session) {
     return Response.json(
@@ -28,13 +28,13 @@ export async function GET(req: Request) {
     );
   }
 
-  const data = getAppData();
+  const data = await getAppDataAsync(`route-get-${Date.now().toString(36)}`);
   return Response.json(data);
 }
 
 export async function PUT(req: Request) {
   const token = getSessionToken(req);
-  const session = validateSession(token);
+  const session = await validateSessionAsync(token);
 
   if (!session) {
     return Response.json(
@@ -44,6 +44,6 @@ export async function PUT(req: Request) {
   }
 
   const payload = await req.json();
-  const saved = saveAppData(payload);
+  const saved = await saveAppDataAsync(payload, `route-put-${Date.now().toString(36)}`);
   return Response.json({ success: true, data: saved });
 }
