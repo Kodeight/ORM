@@ -1190,6 +1190,20 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         setCallAssistantCaption(displaySpeech);
         setCallActiveTool(null);
 
+        const voiceUpdatedLesson = res.updatedLesson || res.artifacts?.updatedLesson;
+        const voiceUpdatedLessons = res.updatedLessons || res.artifacts?.updatedLessons;
+        const voiceMutations = res.appliedMutations || res.artifacts?.appliedMutations;
+        if (voiceUpdatedLesson || (voiceUpdatedLessons && voiceUpdatedLessons.length > 0)) {
+          onMutationsCommitted?.({
+            ok: true,
+            status: 200,
+            kind: 'PLANNING_LESSON_UPDATE',
+            message: voiceMutations?.[0]?.message || displaySpeech || '',
+            updatedLesson: voiceUpdatedLesson,
+            updatedLessons: voiceUpdatedLessons,
+          });
+        }
+
         if (res.audioBase64) {
           setCallState('speaking');
           await playVoiceWavAudio(res.audioBase64, res.audioMimeType);
@@ -1960,8 +1974,6 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
               <line x1="4" y1="17" x2="15" y2="17" />
             </svg>
           </button>
-
-          {renderBotAvatar('md')}
 
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-white tracking-tight truncate">

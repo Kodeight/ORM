@@ -99,7 +99,7 @@ export function resolveLiveAuthSession(
 
 export function buildLiveVoiceReadTools(): FunctionDeclaration[] {
   return ORM_AGENT_TOOL_DECLARATIONS.filter(
-    (decl) => decl.name && !String(decl.name).startsWith('propose_')
+    (decl) => decl.name && !String(decl.name).startsWith('propose_') && !String(decl.name).startsWith('update_')
   ).map((decl) => {
     const hasEmptyObjectParams =
       decl.parameters?.type === Type.OBJECT &&
@@ -501,7 +501,7 @@ export async function executeLiveVoiceReadTool(opts: {
   const toolName = String(opts.toolName || '').trim();
   const label = getReadToolLabel(toolName, opts.language);
 
-  if (!toolName || toolName.startsWith('propose_')) {
+  if (!toolName || toolName.startsWith('propose_') || toolName.startsWith('update_')) {
     return {
       ok: false,
       label,

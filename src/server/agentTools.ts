@@ -23,6 +23,7 @@ import {
   distinctGroups,
   distinctTeachers,
   filterPlanningLessons,
+  formatGroupWithLevel,
   isAwaitingTreatment,
   LessonUpdateError,
   levelsCompatible,
@@ -98,6 +99,14 @@ export interface AgentArtifacts {
     metrics: Array<{ label: string; value: string | number }>;
   };
   pendingConfirmations?: PendingConfirmationSummary[];
+  updatedLesson?: TimetableSlot;
+  updatedLessons?: TimetableSlot[];
+  appliedMutations?: Array<{
+    kind: 'PLANNING_LESSON_UPDATE' | 'ASSIGN_MAKEUPS';
+    message: string;
+    lessonId?: string;
+    requestIds?: string[];
+  }>;
 }
 
 export interface AgentToolContext {
@@ -106,10 +115,18 @@ export interface AgentToolContext {
   activeSessionCode?: string;
   language: 'fr' | 'en';
   referenceDate?: Date;
+  voiceMode?: boolean;
   /** Mutable bag populated with structured artifacts for the UI response. */
   artifacts: AgentArtifacts;
   /** Optional per-turn memoized read loader to eliminate repeated reads across multi-tool turns. */
   getTurnData?: () => Promise<AppDataPayload>;
+  /** Optional store override for tests or injected persistence adapters. */
+  store?: {
+    get: (opId: string) => Promise<AppDataPayload>;
+    save: (patch: Partial<AppDataPayload>, opId: string) => Promise<AppDataPayload>;
+  };
+  /** Called immediately after a direct mutation commits so same-turn reads observe fresh state. */
+  onDataMutated?: (freshData: AppDataPayload) => void;
 }
 
 export interface ToolExecutionResult {
@@ -423,6 +440,31 @@ export const ORM_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
+export const UPDATE_PLANNING_LESSON_DECLARATION: FunctionDeclaration = {
+  name: 'update_planning_lesson',
+  description:
+    'VOICE OPERATIONAL TOOL: Directly update and persist an existing Planning lesson (date YYYY-MM-DD, startTime 24h HH:MM, endTime 24h HH:MM, teacherName, lessonTitle, or category). Always call search_planning first to obtain the exact lessonId and schoolSessionId, then call update_planning_lesson to commit the change immediately.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      lessonId: { type: Type.STRING, description: 'Exact ID of the existing TimetableSlot lesson from search_planning.' },
+      schoolSessionId: { type: Type.STRING, description: 'School session ID owning the lesson.' },
+      date: { type: Type.STRING, description: 'New YYYY-MM-DD date (optional).' },
+      startTime: { type: Type.STRING, description: 'New 24-hour HH:MM start time (e.g. "19:00" for 7:00 PM) (optional).' },
+      endTime: { type: Type.STRING, description: 'New 24-hour HH:MM end time (optional).' },
+      teacherName: { type: Type.STRING, description: 'New teacher name (optional).' },
+      lessonTitle: { type: Type.STRING, description: 'New lesson title (optional).' },
+      category: { type: Type.STRING, description: 'New category (optional).' },
+    },
+    required: ['lessonId'],
+  },
+};
+
+export const ORM_VOICE_AGENT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  ...ORM_AGENT_TOOL_DECLARATIONS,
+  UPDATE_PLANNING_LESSON_DECLARATION,
+];
+
 // ---------------------------------------------------------------------------
 // Tool Handlers
 // ---------------------------------------------------------------------------
@@ -549,6 +591,17 @@ export async function executeAgentTool(
         sessionCode: session?.shortCode || '—',
         metrics,
       };
+      const allGroups = distinctGroups(scopedLessons);
+      const allTeachers = distinctTeachers(scopedLessons);
+      const groupLevelMap = new Map<string, string>();
+      for (const l of scopedLessons) {
+        if (l.groupName && l.level && !groupLevelMap.has(l.groupName)) {
+          groupLevelMap.set(l.groupName, l.level);
+        }
+      }
+      const planningGroupCodes = [
+        ...new Set(allGroups.map((g) => formatGroupWithLevel(g, groupLevelMap.get(g))).filter(Boolean)),
+      ];
       return {
         ok: true,
         summary: `Vue d'ensemble ${session?.shortCode || ''} : ${scopedReqs.length} demandes (${untreated} non traitées, ${needsReview} à vérifier).`,
@@ -568,12 +621,15 @@ export async function executeAgentTool(
             intel,
             byLevel,
             planningLessons: scopedLessons.length,
-            planningGroupCount: distinctGroups(scopedLessons).length,
-            planningGroups: distinctGroups(scopedLessons).slice(0, 40),
-            planningTeacherCount: distinctTeachers(scopedLessons).length,
-            planningTeachers: distinctTeachers(scopedLessons).slice(0, 40),
+            planningGroupCount: allGroups.length,
+            planningGroups: allGroups,
+            planningGroupCodes,
+            planningTeacherCount: allTeachers.length,
+            planningTeachers: allTeachers,
             makeupSlots: scopedSlots.length,
           },
+          planningGroups: allGroups,
+          planningGroupCodes,
         },
       };
     }
@@ -600,8 +656,9 @@ export async function executeAgentTool(
     }
 
     case 'search_planning': {
+      const hasExplicitSession = typeof rawArgs.sessionId === 'string' && rawArgs.sessionId.trim().length > 0;
       const { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
-      const limit = Math.min(Math.max(Number(rawArgs.limit) || 25, 1), 80);
+      const limit = Math.min(Math.max(Number(rawArgs.limit) || 50, 1), 200);
       const sessTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
       const defaultDateOpts = inferSessionDateOptions(sessTimetable, session, ctx.referenceDate);
 
@@ -612,9 +669,29 @@ export async function executeAgentTool(
           ? 'similar'
           : 'exact';
 
-      const applyNonQueryFilters = (sourceSlots: TimetableSlot[]) => {
+      const lessonMatchesGroupInput = (l: TimetableSlot, rawGroupArg: string): boolean => {
+        const gq = rawGroupArg.trim().toLowerCase();
+        const gNorm = normalizeGroupName(rawGroupArg).toLowerCase();
+        const gCore = stripSessionLabel(normalizeGroupName(rawGroupArg)).toLowerCase();
+        const gFlat = gCore.replace(/\s+/g, '');
+        const candidates = [l.groupName || '', formatGroupWithLevel(l.groupName, l.level)].filter(Boolean);
+        return candidates.some((cand) => {
+          const cl = cand.toLowerCase();
+          const cNorm = normalizeGroupName(cand).toLowerCase();
+          const cCore = stripSessionLabel(normalizeGroupName(cand)).toLowerCase();
+          const cFlat = cCore.replace(/\s+/g, '');
+          return (
+            cl.includes(gq) ||
+            (Boolean(gNorm) && cNorm === gNorm) ||
+            (Boolean(gCore) && cCore === gCore) ||
+            (Boolean(gFlat) && cFlat === gFlat)
+          );
+        });
+      };
+
+      const applyNonQueryFilters = (sourceSlots: TimetableSlot[], targetSessionId?: string) => {
         let filtered = filterPlanningLessons(sourceSlots, {
-          schoolSessionId: sessionId || undefined,
+          schoolSessionId: targetSessionId || undefined,
           level: typeof rawArgs.level === 'string' && rawArgs.level.trim() ? rawArgs.level.trim() : undefined,
           dateFrom: typeof rawArgs.dateFrom === 'string' && rawArgs.dateFrom.trim() ? rawArgs.dateFrom.trim() : undefined,
           dateTo: typeof rawArgs.dateTo === 'string' && rawArgs.dateTo.trim() ? rawArgs.dateTo.trim() : undefined,
@@ -635,13 +712,8 @@ export async function executeAgentTool(
         }
 
         if (typeof rawArgs.group === 'string' && rawArgs.group.trim()) {
-          const gq = rawArgs.group.trim().toLowerCase();
-          const gCore = stripSessionLabel(normalizeGroupName(rawArgs.group)).toLowerCase();
-          filtered = filtered.filter((l) => {
-            const ln = (l.groupName || '').toLowerCase();
-            const lCore = stripSessionLabel(normalizeGroupName(l.groupName || '')).toLowerCase();
-            return ln.includes(gq) || (Boolean(gCore) && lCore === gCore);
-          });
+          const rawGrp = rawArgs.group.trim();
+          filtered = filtered.filter((l) => lessonMatchesGroupInput(l, rawGrp));
         }
         if (typeof rawArgs.teacher === 'string' && rawArgs.teacher.trim()) {
           const tq = rawArgs.teacher.trim().toLowerCase();
@@ -654,8 +726,27 @@ export async function executeAgentTool(
         return filtered;
       };
 
-      const baseScoped = applyNonQueryFilters(data.timetable);
+      let baseScoped = applyNonQueryFilters(data.timetable, sessionId);
       let lessons = rawQuery ? filterPlanningLessons(baseScoped, { query: rawQuery }) : baseScoped;
+
+      // Cross-session recovery when no explicit sessionId was requested and the active
+      // session returned 0 matches for a requested group/teacher/query (prevents silent misses).
+      let searchedAllSessionsFallback = false;
+      const hasCriteria = Boolean(
+        (typeof rawArgs.group === 'string' && rawArgs.group.trim()) ||
+          rawQuery ||
+          (typeof rawArgs.teacher === 'string' && rawArgs.teacher.trim()) ||
+          (typeof rawArgs.level === 'string' && rawArgs.level.trim())
+      );
+      if (!hasExplicitSession && lessons.length === 0 && hasCriteria) {
+        const allBase = applyNonQueryFilters(data.timetable, undefined);
+        const allLessons = rawQuery ? filterPlanningLessons(allBase, { query: rawQuery }) : allBase;
+        if (allLessons.length > 0) {
+          baseScoped = allBase;
+          lessons = allLessons;
+          searchedAllSessionsFallback = true;
+        }
+      }
 
       let approximateMatches = false;
       let exactMatchesCount = lessons.length;
@@ -697,15 +788,18 @@ export async function executeAgentTool(
 
       const slice = lessons.slice(0, limit).map((l) => ({
         id: l.id,
+        schoolSessionId: l.schoolSessionId,
         date: l.date || '',
         dayName: l.dayName,
         startTime: l.startTime,
         endTime: l.endTime,
         groupName: l.groupName,
+        displayGroup: formatGroupWithLevel(l.groupName, l.level),
         level: l.level,
         teacherName: l.teacherName,
         lessonTitle: l.lessonTitle || '',
         category: l.category || '',
+        updatedAt: l.updatedAt || '',
         capacity:
           typeof l.currentCapacity === 'number' && typeof l.maxCapacity === 'number'
             ? `${l.currentCapacity}/${l.maxCapacity}`
@@ -726,6 +820,7 @@ export async function executeAgentTool(
           approximateMatches,
           exactMatchesCount: approximateMatches ? exactMatchesCount : lessons.length,
           exactQuery: parsedLesson.isLessonQuery ? parsedLesson.displayLabel : undefined,
+          searchedAllSessionsFallback,
           groupsStudied,
           lessons: slice,
         },
@@ -733,9 +828,10 @@ export async function executeAgentTool(
     }
 
     case 'find_makeup_slots_for_dates': {
-      const { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
-      const scopedTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
-      const scopedSlots = data.slots.filter((s) => (!sessionId || s.schoolSessionId === sessionId) && s.isActive);
+      const hasExplicitSession = typeof rawArgs.sessionId === 'string' && rawArgs.sessionId.trim().length > 0;
+      let { sessionId, session } = resolveSessionScope(data, rawArgs.sessionId, ctx.activeSessionId);
+      let scopedTimetable = data.timetable.filter((t) => !sessionId || t.schoolSessionId === sessionId);
+      let scopedSlots = data.slots.filter((s) => (!sessionId || s.schoolSessionId === sessionId) && s.isActive);
 
       const rawGroup = typeof rawArgs.groupName === 'string' ? rawArgs.groupName.trim() : '';
       const parsedGroup = rawGroup ? parseGroupCode(rawGroup, typeof rawArgs.level === 'string' ? rawArgs.level : undefined) : null;
@@ -745,21 +841,40 @@ export async function executeAgentTool(
         ''
       ).trim();
 
-      const groupMatch = rawGroup
-        ? resolveGroupAgainstPlanning(
-            { submittedGroup: rawGroup, level: inferredLevel || undefined },
-            scopedTimetable,
-            session
-          )
-        : { state: 'missing' as const, candidates: [] as string[], parsed: null, source: 'none' as const };
-
-      let resolvedGroups = [...(groupMatch.candidates || [])];
-      if (resolvedGroups.length === 0 && rawGroup) {
-        const targetCore = stripSessionLabel(normalizeGroupName(rawGroup));
-        const directMatches = distinctGroups(scopedTimetable).filter(
-          (g) => stripSessionLabel(normalizeGroupName(g)) === targetCore && targetCore.length > 0
+      const matchGroupsInSlots = (slotsPool: TimetableSlot[]): string[] => {
+        if (!rawGroup) return [];
+        const gm = resolveGroupAgainstPlanning(
+          { submittedGroup: rawGroup, level: inferredLevel || undefined },
+          slotsPool,
+          session
         );
-        if (directMatches.length > 0) resolvedGroups = directMatches;
+        if (gm.candidates && gm.candidates.length > 0) return [...gm.candidates];
+        const targetCore = stripSessionLabel(normalizeGroupName(rawGroup));
+        const targetFlat = targetCore.replace(/\s+/g, '');
+        const directMatches = distinctGroups(slotsPool).filter((g) => {
+          const sample = slotsPool.find((s) => s.groupName === g);
+          const disp = formatGroupWithLevel(g, sample?.level);
+          return [g, disp].some((cand) => {
+            const cCore = stripSessionLabel(normalizeGroupName(cand));
+            return (targetCore && cCore === targetCore) || (targetFlat && cCore.replace(/\s+/g, '') === targetFlat);
+          });
+        });
+        return directMatches;
+      };
+
+      let resolvedGroups = matchGroupsInSlots(scopedTimetable);
+      if (!hasExplicitSession && rawGroup && resolvedGroups.length === 0) {
+        const crossHits = matchGroupsInSlots(data.timetable);
+        if (crossHits.length > 0) {
+          const matchedSlot = data.timetable.find((s) => crossHits.includes(s.groupName));
+          if (matchedSlot?.schoolSessionId) {
+            sessionId = matchedSlot.schoolSessionId;
+            session = data.schoolSessions.find((s) => s.id === sessionId) || session;
+            scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === sessionId);
+            scopedSlots = data.slots.filter((s) => s.schoolSessionId === sessionId && s.isActive);
+            resolvedGroups = matchGroupsInSlots(scopedTimetable);
+          }
+        }
       }
 
       const ownGroupSet = new Set(resolvedGroups.map((g) => g.toLowerCase()));
@@ -1403,7 +1518,9 @@ export async function executeAgentTool(
       };
     }
 
+    case 'update_planning_lesson':
     case 'propose_planning_lesson_update': {
+      const directCommit = toolName === 'update_planning_lesson' || Boolean(ctx.voiceMode);
       const lessonId = typeof rawArgs.lessonId === 'string' ? rawArgs.lessonId.trim() : '';
       if (!lessonId) {
         return { ok: false, error: 'MISSING_LESSON_ID', summary: 'lessonId requis pour modifier un cours.' };
@@ -1417,10 +1534,31 @@ export async function executeAgentTool(
           ? rawArgs.schoolSessionId.trim()
           : existing.schoolSessionId;
 
+      const normalizeVoiceTimeInput = (raw: string): string => {
+        const s = raw.trim();
+        const ampm = /^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)$/i.exec(s);
+        if (ampm) {
+          let h = parseInt(ampm[1], 10);
+          const m = ampm[2] ? parseInt(ampm[2], 10) : 0;
+          const mer = ampm[3].toUpperCase();
+          if (mer === 'PM' && h < 12) h += 12;
+          if (mer === 'AM' && h === 12) h = 0;
+          return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        }
+        const frenchH = /^(\d{1,2})\s*h\s*(\d{2})?$/i.exec(s);
+        if (frenchH) {
+          const h = parseInt(frenchH[1], 10);
+          const m = frenchH[2] ? parseInt(frenchH[2], 10) : 0;
+          return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        }
+        return s;
+      };
+
       const patch: Record<string, string> = {};
       for (const k of ['date', 'startTime', 'endTime', 'teacherName', 'lessonTitle', 'category'] as const) {
         if (typeof rawArgs[k] === 'string' && (rawArgs[k] as string).trim()) {
-          patch[k] = (rawArgs[k] as string).trim();
+          const rawVal = (rawArgs[k] as string).trim();
+          patch[k] = k === 'startTime' || k === 'endTime' ? normalizeVoiceTimeInput(rawVal) : rawVal;
         }
       }
 
@@ -1430,7 +1568,7 @@ export async function executeAgentTool(
           schoolSessionId: sessionId,
           baseUpdatedAt: existing.updatedAt,
           patch,
-          performedBy: ctx.user.email,
+          performedBy: `${ctx.user.email} (ORM Assistant)`,
         });
 
         // Check group & teacher conflicts at target date/time
@@ -1461,6 +1599,46 @@ export async function executeAgentTool(
               );
             }
           }
+        }
+
+        if (directCommit) {
+          const opId = `agt-voice-ttu-${Date.now().toString(36)}`;
+          const loadStore = ctx.store?.get || getAppDataAsync;
+          const saveStore = ctx.store?.save || saveAppDataAsync;
+          const liveData = await loadStore(opId);
+          const committed = applyLessonUpdateToState(liveData.timetable, {
+            lessonId,
+            schoolSessionId: sessionId,
+            baseUpdatedAt: liveData.timetable.find((t) => t.id === lessonId)?.updatedAt ?? existing.updatedAt,
+            patch,
+            performedBy: `${ctx.user.email} (ORM Assistant)`,
+          });
+          const saved = await saveStore({ timetable: committed.timetable }, opId);
+          ctx.onDataMutated?.(saved);
+          const verified = saved.timetable.find((l) => l.id === lessonId) || committed.lesson;
+          const msg =
+            ctx.language === 'en'
+              ? `Updated ${verified.groupName}: ${verified.date} ${verified.startTime}-${verified.endTime} (${verified.teacherName}).`
+              : `Séance ${verified.groupName} mise à jour : ${verified.date} ${verified.startTime}-${verified.endTime} (${verified.teacherName}).`;
+          ctx.artifacts.updatedLesson = verified;
+          ctx.artifacts.updatedLessons = [
+            ...(ctx.artifacts.updatedLessons || []).filter((l) => l.id !== verified.id),
+            verified,
+          ];
+          ctx.artifacts.appliedMutations = [
+            ...(ctx.artifacts.appliedMutations || []),
+            { kind: 'PLANNING_LESSON_UPDATE', message: msg, lessonId: verified.id },
+          ];
+          return {
+            ok: true,
+            summary: msg,
+            data: {
+              executed: true,
+              lesson: verified,
+              warnings,
+              message: msg,
+            },
+          };
         }
 
         const changesSummary = Object.entries(patch)

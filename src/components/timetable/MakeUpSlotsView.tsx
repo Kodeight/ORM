@@ -9,6 +9,7 @@ import {
   formatGroupWithLevel,
   matchesLevelFilter,
   requestTreatmentDate,
+  slotBelongsToSelectedLevel,
   SUPPORTED_LEVELS,
 } from '../../services/planningManage';
 import {
@@ -140,12 +141,13 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   const groupLevelMap = useMemo(() => {
     const map = new Map<string, string>();
     sessionPlanning.forEach((s) => {
+      if (!slotBelongsToSelectedLevel(s, levelFilter)) return;
       if (s.groupName && s.level && !map.has(s.groupName)) {
         map.set(s.groupName, s.level);
       }
     });
     return map;
-  }, [sessionPlanning]);
+  }, [sessionPlanning, levelFilter]);
 
   // Real course levels present in the planning data for this session.
   const availableLevels = useMemo(() => {
@@ -158,18 +160,16 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
     return SUPPORTED_LEVELS.filter((lvl) => present.has(lvl));
   }, [sessionPlanning]);
 
-  // Groups belonging to the selected level only.
+  // Groups belonging strictly to the selected level only.
   const availableGroups = useMemo(() => {
-    const inScope = sessionPlanning.filter(
-      (s) => levelFilter === 'ALL' || matchesLevelFilter(s.level, levelFilter)
-    );
+    const inScope = sessionPlanning.filter((s) => slotBelongsToSelectedLevel(s, levelFilter));
     return distinctGroups(inScope);
   }, [sessionPlanning, levelFilter]);
 
   // Teachers belonging to the selected level/group scope.
   const availableTeachers = useMemo(() => {
     const inScope = sessionPlanning.filter((s) => {
-      if (levelFilter !== 'ALL' && !matchesLevelFilter(s.level, levelFilter)) return false;
+      if (!slotBelongsToSelectedLevel(s, levelFilter)) return false;
       if (groupFilter !== 'ALL' && s.groupName !== groupFilter) return false;
       return true;
     });
@@ -180,7 +180,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   const availableDates = useMemo(() => {
     const dates = new Set<string>();
     sessionPlanning.forEach((s) => {
-      if (levelFilter !== 'ALL' && !matchesLevelFilter(s.level, levelFilter)) return;
+      if (!slotBelongsToSelectedLevel(s, levelFilter)) return;
       if (groupFilter !== 'ALL' && s.groupName !== groupFilter) return;
       if (teacherFilter !== 'ALL' && s.teacherName !== teacherFilter) return;
       if (s.date && /^\d{4}-\d{2}-\d{2}/.test(s.date)) {
@@ -304,7 +304,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
   const filteredPlanningLessons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sessionPlanning.filter((lesson) => {
-      if (levelFilter !== 'ALL' && !matchesLevelFilter(lesson.level, levelFilter)) return false;
+      if (!slotBelongsToSelectedLevel(lesson, levelFilter)) return false;
       if (groupFilter !== 'ALL' && lesson.groupName !== groupFilter) return false;
       if (teacherFilter !== 'ALL' && lesson.teacherName !== teacherFilter) return false;
       if (dateFilter !== 'ALL' && (lesson.date || '').slice(0, 10) !== dateFilter) return false;
@@ -424,7 +424,7 @@ export const MakeUpSlotsView: React.FC<MakeUpSlotsViewProps> = ({
             </label>
             <select
               id="slots-group"
-              value={groupFilter}
+              value={availableGroups.includes(groupFilter) ? groupFilter : 'ALL'}
               onChange={(e) => setGroupFilter(e.target.value)}
               aria-label={t.common.group}
               disabled={availableGroups.length === 0}

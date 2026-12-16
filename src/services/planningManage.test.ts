@@ -14,12 +14,15 @@ import {
   levelsCompatible,
   matchesLevelFilter,
   distinctGroups,
+  distinctGroupsForLevel,
   distinctTeachers,
+  distinctTeachersForLevel,
   explainNeedsReview,
   filterPlanningLessons,
   formatGroupWithLevel,
   isAwaitingTreatment,
   lessonMatchesQuery,
+  slotBelongsToSelectedLevel,
   requestMatchesSearchQuery,
   isChangedLesson,
   isFabricatedImportRecord,
@@ -1342,6 +1345,46 @@ export function runPlanningManageTests(): PlanningManageSummary {
         [],
         '2026-10-12'
       ) === 'NEEDS_REVIEW'
+  );
+
+  // --- Strict Level-to-Group Dropdown Filtering (A1/A2/B1/B2 never mix) ---
+  const strictMix: TimetableSlot[] = [
+    slot({ id: 'm-a1', schoolSessionId: 'sess-dec', groupName: 'A1A', level: 'A1.1', teacherName: 'Prof. A1', date: '2026-12-01' }),
+    slot({ id: 'm-a2', schoolSessionId: 'sess-dec', groupName: 'A2B', level: 'A2.1', teacherName: 'Prof. A2', date: '2026-12-02' }),
+    slot({ id: 'm-b1k', schoolSessionId: 'sess-dec', groupName: 'B1K', level: 'B1.1', teacherName: 'Prof. Karim', date: '2026-12-03' }),
+    slot({ id: 'm-b1l', schoolSessionId: 'sess-dec', groupName: 'L', level: 'B1.2', teacherName: 'Prof. Lina', date: '2026-12-04' }),
+    slot({ id: 'm-bad', schoolSessionId: 'sess-dec', groupName: 'A2Z', level: 'B1.1', teacherName: 'Prof. Mix', date: '2026-12-05' }),
+    slot({ id: 'm-b2g', schoolSessionId: 'sess-dec', groupName: 'B2G', level: 'B2.1', teacherName: 'Prof. B2', date: '2026-12-06' }),
+  ];
+  const groupsAll = distinctGroupsForLevel(strictMix, 'ALL');
+  const groupsA1 = distinctGroupsForLevel(strictMix, 'A1');
+  const groupsA2 = distinctGroupsForLevel(strictMix, 'A2');
+  const groupsB1 = distinctGroupsForLevel(strictMix, 'B1');
+  const groupsB2 = distinctGroupsForLevel(strictMix, 'B2');
+  const teachersB1 = distinctTeachersForLevel(strictMix, 'B1');
+
+  check(
+    'distinctGroupsForLevel filters strictly per level (no cross-level leakage into B1/A1/A2/B2)',
+    groupsAll.length === 6 &&
+      JSON.stringify(groupsA1) === JSON.stringify(['A1A']) &&
+      JSON.stringify(groupsA2) === JSON.stringify(['A2B']) &&
+      JSON.stringify(groupsB1) === JSON.stringify(['B1K', 'L']) &&
+      JSON.stringify(groupsB2) === JSON.stringify(['B2G']) &&
+      !groupsB1.includes('A2B') &&
+      !groupsB1.includes('B2G') &&
+      !groupsB1.includes('A2Z') &&
+      JSON.stringify(teachersB1) === JSON.stringify(['Prof. Karim', 'Prof. Lina']) &&
+      !slotBelongsToSelectedLevel({ groupName: 'A2Z', level: 'B1' }, 'B1') &&
+      slotBelongsToSelectedLevel({ groupName: 'L', level: 'B1.2' }, 'B1') &&
+      filterPlanningLessons(strictMix, { schoolSessionId: 'sess-dec', level: 'B1' }).every(
+        (s) => s.groupName === 'B1K' || s.groupName === 'L'
+      )
+  );
+  check(
+    'lessonMatchesQuery resolves formatted {Level}{Group} tokens like B1L for unprefixed group L',
+    lessonMatchesQuery(strictMix[3], 'B1L') &&
+      lessonMatchesQuery(strictMix[2], 'B1K') &&
+      !lessonMatchesQuery(strictMix[1], 'B1K')
   );
 
   return { passed, failed, logs };

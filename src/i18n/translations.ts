@@ -794,7 +794,7 @@ export const translations = {
       passwordsDoNotMatch: 'Les mots de passe ne correspondent pas.',
     },
     agent: {
-      title: 'Assistant Opérations ORM',
+      title: 'ORM Assistant',
       subtitle: 'Planning, rattrapages intelligents & vérifications en direct',
       openLabel: 'Ouvrir l’assistant IA',
       closeLabel: 'Fermer l’assistant',
@@ -1700,7 +1700,7 @@ export const translations = {
       passwordsDoNotMatch: 'Passwords do not match.',
     },
     agent: {
-      title: 'ORM Operations Assistant',
+      title: 'ORM Assistant',
       subtitle: 'Live planning, intelligent makeup matching & checks',
       openLabel: 'Open AI assistant',
       closeLabel: 'Close assistant',

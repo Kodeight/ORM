@@ -15,6 +15,7 @@ import {
   executeAgentTool,
   executePendingAgentAction,
   ORM_AGENT_TOOL_DECLARATIONS,
+  ORM_VOICE_AGENT_TOOL_DECLARATIONS,
 } from './agentTools.ts';
 import {
   AgentConversationMessage,
@@ -1079,8 +1080,12 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         activeSessionId: requestedSessionId,
         activeSessionCode,
         language: lang,
+        voiceMode: true,
         artifacts,
         getTurnData,
+        onDataMutated: (freshData) => {
+          turnDataPromise = Promise.resolve(freshData);
+        },
       };
 
       const agentRes = await runORMAgentTurn({
@@ -1088,7 +1093,7 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         history: cleanHistory,
         toolContext: ctx,
         todayAlgiers: getTodayInAlgiers(),
-        tools: [{ functionDeclarations: ORM_AGENT_TOOL_DECLARATIONS }],
+        tools: [{ functionDeclarations: ORM_VOICE_AGENT_TOOL_DECLARATIONS }],
         executeTool: (name, args, c) => executeAgentTool(name, args, c),
         signal: abortController.signal,
         voiceMode: true,
@@ -1142,6 +1147,9 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         model: agentRes.model,
         toolSteps: agentRes.toolSteps,
         artifacts: agentRes.artifacts,
+        updatedLesson: agentRes.artifacts?.updatedLesson,
+        updatedLessons: agentRes.artifacts?.updatedLessons,
+        appliedMutations: agentRes.artifacts?.appliedMutations,
       });
     } catch (err: any) {
       finished = true;

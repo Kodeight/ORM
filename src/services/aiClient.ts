@@ -478,6 +478,14 @@ export interface AgentVoiceTurnResponse {
   model?: string;
   toolSteps: AgentToolStep[];
   artifacts: AgentArtifactsView;
+  updatedLesson?: import('../types/index.ts').TimetableSlot;
+  updatedLessons?: import('../types/index.ts').TimetableSlot[];
+  appliedMutations?: Array<{
+    kind: 'PLANNING_LESSON_UPDATE' | 'ASSIGN_MAKEUPS';
+    message: string;
+    lessonId?: string;
+    requestIds?: string[];
+  }>;
 }
 
 export interface AgentTtsResponse {
@@ -611,6 +619,14 @@ export interface AgentArtifactsView {
     metrics: Array<{ label: string; value: string | number }>;
   };
   pendingConfirmations?: AgentPendingConfirmation[];
+  updatedLesson?: import('../types/index.ts').TimetableSlot;
+  updatedLessons?: import('../types/index.ts').TimetableSlot[];
+  appliedMutations?: Array<{
+    kind: 'PLANNING_LESSON_UPDATE' | 'ASSIGN_MAKEUPS';
+    message: string;
+    lessonId?: string;
+    requestIds?: string[];
+  }>;
 }
 
 export interface AgentTurnResult {
@@ -636,6 +652,7 @@ export interface AgentConfirmResponse {
   updatedRequests?: MakeUpRequest[];
   updatedSlots?: MakeUpSlot[];
   updatedLesson?: import('../types/index.ts').TimetableSlot;
+  updatedLessons?: import('../types/index.ts').TimetableSlot[];
 }
 
 export interface AgentChatHistoryResponse {

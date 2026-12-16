@@ -211,11 +211,13 @@ export function lessonMatchesQuery(slot: TimetableSlot, query: string): boolean 
   const q = (query || '').trim();
   if (!q) return true;
   const parsed = parseLessonQuery(q);
+  const formattedGroup = formatGroupWithLevel(slot.groupName, slot.level);
   const haystack = normalizeSearchFold(
     [
       slot.lessonTitle || '',
       slot.teacherName || '',
       slot.groupName || '',
+      formattedGroup,
       slot.groupId || '',
       slot.level || '',
       slot.date || '',
@@ -277,7 +279,7 @@ export function requestMatchesSearchQuery(req: MakeUpRequest, query: string): bo
 export function filterPlanningLessons(slots: TimetableSlot[], f: PlanningFilter): TimetableSlot[] {
   return slots.filter((slot) => {
     if (f.schoolSessionId && slot.schoolSessionId !== f.schoolSessionId) return false;
-    if (f.level && f.level !== 'ALL' && !(slot.level || '').toUpperCase().startsWith(f.level.toUpperCase())) {
+    if (f.level && f.level !== 'ALL' && !slotBelongsToSelectedLevel(slot, f.level)) {
       return false;
     }
     if (f.group && f.group !== 'ALL' && slot.groupName !== f.group) return false;
@@ -393,6 +395,61 @@ export function distinctGroups(slots: TimetableSlot[]): string[] {
     if (!da && db) return 1;
     return a.localeCompare(b, 'fr', { numeric: true });
   });
+}
+
+/**
+ * Strict level membership check for Planning slots & group selectors:
+ * - 'ALL' passes everything.
+ * - Specific level ('A1', 'A2', 'B1', 'B2' or sublevel like 'A1.1') passes ONLY
+ *   slots/groups belonging strictly to that exact level (never mixing e.g. A2/B2 into B1).
+ */
+export function slotBelongsToSelectedLevel(
+  slot: Pick<TimetableSlot, 'level' | 'groupName'>,
+  levelFilter?: string | null
+): boolean {
+  const target = (levelFilter || '').trim().toUpperCase();
+  if (!target || target === 'ALL') return true;
+  const targetMatch = /^([AB][12])(?:\.(\d+))?/.exec(target);
+  const targetBase = targetMatch ? targetMatch[1] : target;
+  const targetSub = targetMatch?.[2] || '';
+
+  const parsedGrp = slot.groupName ? parseGroupCode(slot.groupName) : null;
+  if (parsedGrp?.explicitLevel) {
+    const grpLvl = parsedGrp.level.toUpperCase();
+    const grpMatch = /^([AB][12])(?:\.(\d+))?/.exec(grpLvl);
+    const grpBase = grpMatch ? grpMatch[1] : grpLvl;
+    if (grpBase !== targetBase) return false;
+    if (targetSub && grpMatch?.[2] && grpMatch[2] !== targetSub) return false;
+  }
+
+  const slotLvlRaw = (slot.level || '').trim().toUpperCase();
+  if (!slotLvlRaw) {
+    return Boolean(parsedGrp?.explicitLevel);
+  }
+  const slotMatch = /^([AB][12])(?:\.(\d+))?(?:[^0-9.]|$)/.exec(slotLvlRaw);
+  if (slotMatch) {
+    const slotBase = slotMatch[1];
+    if (slotBase !== targetBase) return false;
+    if (targetSub) {
+      return (slotMatch[2] || '') === targetSub;
+    }
+    return true;
+  }
+  return slotLvlRaw === target || slotLvlRaw.startsWith(`${target}.`);
+}
+
+/**
+ * Distinct group names strictly filtered to the active level ('ALL' shows all groups).
+ */
+export function distinctGroupsForLevel(slots: TimetableSlot[], levelFilter?: string | null): string[] {
+  return distinctGroups(slots.filter((s) => slotBelongsToSelectedLevel(s, levelFilter)));
+}
+
+/**
+ * Distinct teacher names strictly filtered to the active level ('ALL' shows all teachers).
+ */
+export function distinctTeachersForLevel(slots: TimetableSlot[], levelFilter?: string | null): string[] {
+  return distinctTeachers(slots.filter((s) => slotBelongsToSelectedLevel(s, levelFilter)));
 }
 
 /**

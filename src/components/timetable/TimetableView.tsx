@@ -37,12 +37,13 @@ import {
 import {
   countManualEdits,
   displayLessonTitle,
-  distinctGroups,
-  distinctTeachers,
+  distinctGroupsForLevel,
+  distinctTeachersForLevel,
   filterPlanningLessons,
   formatGroupWithLevel,
   mergePlanningLessons,
   replacePlanningLessons,
+  slotBelongsToSelectedLevel,
   SUPPORTED_LEVELS,
   type SupportedLevel,
 } from '../../services/planningManage';
@@ -195,39 +196,36 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     return timetable.filter((slot) => !activeSession || slot.schoolSessionId === activeSession.id);
   }, [timetable, activeSession?.id]);
 
-  // Detected unique groups/teachers in current session (real values only)
-  const availableGroups = useMemo(() => distinctGroups(sessionTimetable), [sessionTimetable]);
-  const availableTeachers = useMemo(() => distinctTeachers(sessionTimetable), [sessionTimetable]);
+  // Detected unique groups/teachers in current session strictly scoped to selectedLevel
+  const availableGroups = useMemo(
+    () => distinctGroupsForLevel(sessionTimetable, selectedLevel),
+    [sessionTimetable, selectedLevel]
+  );
+  const availableTeachers = useMemo(
+    () => distinctTeachersForLevel(sessionTimetable, selectedLevel),
+    [sessionTimetable, selectedLevel]
+  );
   const groupLevelMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of sessionTimetable) {
+      if (!slotBelongsToSelectedLevel(s, selectedLevel)) continue;
       if (s.groupName && s.level && !map.has(s.groupName)) map.set(s.groupName, s.level);
     }
     return map;
-  }, [sessionTimetable]);
+  }, [sessionTimetable, selectedLevel]);
 
   // A group/teacher selected under another level would silently empty the
   // calendar: reset each when the new level has no such value (only after data loads).
   React.useEffect(() => {
     if (sessionTimetable.length === 0) return;
-    if (selectedGroup !== 'ALL') {
-      const groupValid = sessionTimetable.some(
-        (s) =>
-          (selectedLevel === 'ALL' || (s.level || '').toUpperCase().startsWith(selectedLevel)) &&
-          s.groupName === selectedGroup
-      );
-      if (!groupValid) setSelectedGroup('ALL');
+    if (selectedGroup !== 'ALL' && !availableGroups.includes(selectedGroup)) {
+      setSelectedGroup('ALL');
     }
-    if (selectedTeacher !== 'ALL') {
-      const teacherValid = sessionTimetable.some(
-        (s) =>
-          (selectedLevel === 'ALL' || (s.level || '').toUpperCase().startsWith(selectedLevel)) &&
-          s.teacherName === selectedTeacher
-      );
-      if (!teacherValid) setSelectedTeacher('ALL');
+    if (selectedTeacher !== 'ALL' && !availableTeachers.includes(selectedTeacher)) {
+      setSelectedTeacher('ALL');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedLevel, sessionTimetable]);
+  }, [selectedLevel, sessionTimetable, availableGroups, availableTeachers]);
 
   // Filtered timetable (shared pure filter: session + level + group +
   // teacher + date range + changed flag + text query)
@@ -566,7 +564,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   Tous
                 </button>
                 {SUPPORTED_LEVELS.map((lvl) => {
-                  const count = sessionTimetable.filter((s) => (s.level || '').toUpperCase().startsWith(lvl)).length;
+                  const count = sessionTimetable.filter((s) => slotBelongsToSelectedLevel(s, lvl)).length;
                   return (
                     <button
                       key={lvl}
@@ -675,7 +673,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   Groupe
                 </label>
                 <select
-                  value={selectedGroup}
+                  value={availableGroups.includes(selectedGroup) ? selectedGroup : 'ALL'}
                   onChange={(e) => setSelectedGroup(e.target.value)}
                   aria-label="Filtrer par groupe"
                   className="odak-select w-full min-w-0 sm:w-[200px]"
@@ -696,7 +694,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                   Enseignant
                 </label>
                 <select
-                  value={selectedTeacher}
+                  value={availableTeachers.includes(selectedTeacher) ? selectedTeacher : 'ALL'}
                   onChange={(e) => setSelectedTeacher(e.target.value)}
                   aria-label="Filtrer par enseignant"
                   className="odak-select w-full min-w-0 sm:w-[200px]"

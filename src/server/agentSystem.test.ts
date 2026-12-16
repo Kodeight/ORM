@@ -20,8 +20,10 @@ import {
   executeAgentTool,
   executePendingAgentAction,
   ORM_AGENT_TOOL_DECLARATIONS,
+  ORM_VOICE_AGENT_TOOL_DECLARATIONS,
   resetPendingAgentActionsForTests,
 } from './agentTools.ts';
+import { translations } from '../i18n/translations.ts';
 import {
   getGeminiTimeoutMs,
   runORMAgentTurn,
@@ -1465,6 +1467,247 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         });
       }
 
+      // Interactive TimetableView & MakeUpSlotsView strict level->group filtering + VoiceModeView & ORMAgentChat header cleanup
+      {
+        const { TimetableView } = await import('../components/timetable/TimetableView.tsx');
+        const { MakeUpSlotsView } = await import('../components/timetable/MakeUpSlotsView.tsx');
+        const { VoiceModeView } = await import('../components/ai/VoiceModeView.tsx');
+
+        const getReactProps = (node: any): Record<string, any> => {
+          const k = Object.keys(node || {}).find((key) => key.startsWith('__reactProps$'));
+          return k ? node[k] || {} : {};
+        };
+        const findAllNodes = (root: any, pred: (n: any) => boolean): any[] => {
+          const out: any[] = [];
+          const walk = (n: any) => {
+            if (!n) return;
+            if (pred(n)) out.push(n);
+            for (const c of n.childNodes || []) walk(c);
+          };
+          walk(root);
+          return out;
+        };
+        const nodeText = (node: any): string => {
+          if (!node) return '';
+          if (node.nodeType === 3) return String(node.nodeValue || '');
+          return (node.childNodes || []).map(nodeText).join('');
+        };
+        const simulateButtonClick = async (btn: any) => {
+          await React.act(async () => {
+            const p = getReactProps(btn);
+            if (typeof p.onClick === 'function') {
+              p.onClick({
+                target: btn,
+                currentTarget: btn,
+                preventDefault() {},
+                stopPropagation() {},
+              });
+            }
+          });
+        };
+        const simulateSelectChange = async (sel: any, val: string) => {
+          await React.act(async () => {
+            const p = getReactProps(sel);
+            if (typeof p.onChange === 'function') {
+              p.onChange({
+                target: { value: val },
+                currentTarget: { value: val },
+                preventDefault() {},
+                stopPropagation() {},
+              });
+            }
+          });
+        };
+
+        const mixedSlots: TimetableSlot[] = [
+          makeLesson({ id: 'tt-f-a1', schoolSessionId: s1.id, groupName: 'A1A', level: 'A1.1', teacherName: 'Prof. A1', date: '2026-12-02' }),
+          makeLesson({ id: 'tt-f-a2', schoolSessionId: s1.id, groupName: 'A2B', level: 'A2.1', teacherName: 'Prof. A2', date: '2026-12-03' }),
+          makeLesson({ id: 'tt-f-b1k', schoolSessionId: s1.id, groupName: 'B1K', level: 'B1.1', teacherName: 'Prof. Karim', date: '2026-12-04' }),
+          makeLesson({ id: 'tt-f-b1l', schoolSessionId: s1.id, groupName: 'L', level: 'B1.2', teacherName: 'Prof. Lina', date: '2026-12-05' }),
+          makeLesson({ id: 'tt-f-bad', schoolSessionId: s1.id, groupName: 'A2Z', level: 'B1.1', teacherName: 'Prof. Mix', date: '2026-12-06' }),
+          makeLesson({ id: 'tt-f-b2g', schoolSessionId: s1.id, groupName: 'B2G', level: 'B2.1', teacherName: 'Prof. B2', date: '2026-12-07' }),
+        ];
+
+        // 1) TimetableView strict group select options per level tab
+        const cTt = docMock.createElement('div');
+        const rTt = createRoot(cTt as any);
+        await React.act(async () => {
+          rTt.render(
+            React.createElement(
+              LanguageProvider,
+              null,
+              React.createElement(TimetableView, {
+                timetable: mixedSlots,
+                activeSession: s1,
+                schoolSessions: [s1],
+              })
+            )
+          );
+        });
+        const filterBtn = findAllNodes(cTt, (n) => n.tagName === 'BUTTON' && n.attributes?.['aria-label'] === 'Filtres')[0];
+        if (filterBtn) await simulateButtonClick(filterBtn);
+
+        const getTtGroupValues = () => {
+          const sel = findAllNodes(cTt, (n) => n.tagName === 'SELECT' && n.attributes?.['aria-label'] === 'Filtrer par groupe')[0];
+          return findAllNodes(sel, (n) => n.tagName === 'OPTION')
+            .map((o) => String(getReactProps(o).value || ''))
+            .filter((v) => v && v !== 'ALL');
+        };
+        const clickLevelTab = async (lvl: string) => {
+          const btn = findAllNodes(
+            cTt,
+            (n) => n.tagName === 'BUTTON' && nodeText(n).trim().startsWith(lvl)
+          )[0];
+          if (btn) await simulateButtonClick(btn);
+        };
+
+        const ttAllGroups = getTtGroupValues();
+        await clickLevelTab('B1');
+        const ttB1Groups = getTtGroupValues();
+        await clickLevelTab('A1');
+        const ttA1Groups = getTtGroupValues();
+        await clickLevelTab('A2');
+        const ttA2Groups = getTtGroupValues();
+        await clickLevelTab('B2');
+        const ttB2Groups = getTtGroupValues();
+        await clickLevelTab('Tous');
+        const ttResetGroups = getTtGroupValues();
+
+        check(
+          'TimetableView strictly scopes group dropdown options to the active level tab (A1/A2/B1/B2)',
+          ttAllGroups.length === 6 &&
+            JSON.stringify(ttB1Groups) === JSON.stringify(['B1K', 'L']) &&
+            !ttB1Groups.includes('A2B') &&
+            !ttB1Groups.includes('B2G') &&
+            !ttB1Groups.includes('A2Z') &&
+            JSON.stringify(ttA1Groups) === JSON.stringify(['A1A']) &&
+            JSON.stringify(ttA2Groups) === JSON.stringify(['A2B']) &&
+            JSON.stringify(ttB2Groups) === JSON.stringify(['B2G']) &&
+            ttResetGroups.length === 6
+        );
+        await React.act(async () => {
+          rTt.unmount();
+        });
+
+        // 2) MakeUpSlotsView strict group dropdown filtering by #slots-level
+        const cSlots = docMock.createElement('div');
+        const rSlots = createRoot(cSlots as any);
+        await React.act(async () => {
+          rSlots.render(
+            React.createElement(
+              LanguageProvider,
+              null,
+              React.createElement(MakeUpSlotsView, {
+                slots: [],
+                teachers: [],
+                requests: [],
+                planningLessons: mixedSlots,
+                activeSession: s1,
+              })
+            )
+          );
+        });
+        const slotsLvlSel = () => findAllNodes(cSlots, (n) => n.tagName === 'SELECT' && n.attributes?.id === 'slots-level')[0];
+        const slotsGrpVals = () => {
+          const sel = findAllNodes(cSlots, (n) => n.tagName === 'SELECT' && n.attributes?.id === 'slots-group')[0];
+          return findAllNodes(sel, (n) => n.tagName === 'OPTION')
+            .map((o) => String(getReactProps(o).value || ''))
+            .filter((v) => v && v !== 'ALL');
+        };
+        await simulateSelectChange(slotsLvlSel(), 'B1');
+        const slotsB1 = slotsGrpVals();
+        await simulateSelectChange(slotsLvlSel(), 'A1');
+        const slotsA1 = slotsGrpVals();
+        await simulateSelectChange(slotsLvlSel(), 'A2');
+        const slotsA2 = slotsGrpVals();
+        await simulateSelectChange(slotsLvlSel(), 'B2');
+        const slotsB2 = slotsGrpVals();
+        await simulateSelectChange(slotsLvlSel(), 'ALL');
+        const slotsAll = slotsGrpVals();
+
+        check(
+          'MakeUpSlotsView #slots-group strictly filters options per selected level without mixing levels',
+          JSON.stringify(slotsB1) === JSON.stringify(['B1K', 'L']) &&
+            JSON.stringify(slotsA1) === JSON.stringify(['A1A']) &&
+            JSON.stringify(slotsA2) === JSON.stringify(['A2B']) &&
+            JSON.stringify(slotsB2) === JSON.stringify(['B2G']) &&
+            slotsAll.length === 6
+        );
+        await React.act(async () => {
+          rSlots.unmount();
+        });
+
+        // 3) VoiceModeView UI cleanup + ORMAgentChat header cleanup
+        const cVoice = docMock.createElement('div');
+        const rVoice = createRoot(cVoice as any);
+        await React.act(async () => {
+          rVoice.render(
+            React.createElement(
+              LanguageProvider,
+              null,
+              React.createElement(VoiceModeView, {
+                callState: 'muted',
+                callError: null,
+                callMuted: true,
+                callMicLevel: 0,
+                callOutputLevel: 0,
+                callUserCaption: '',
+                callAssistantCaption: 'B1K modifié à 19h00.',
+                callActiveTool: null,
+                onToggleMute: () => {},
+                onEndCall: () => {},
+                onRetryCall: () => {},
+              })
+            )
+          );
+        });
+        const voiceButtons = findAllNodes(cVoice, (n) => n.tagName === 'BUTTON');
+        const voiceExitButtons = voiceButtons.filter((b) =>
+          String(b.attributes?.['aria-label'] || '').toLowerCase().includes('discussion') ||
+          String(b.attributes?.['aria-label'] || '').toLowerCase().includes('chat')
+        );
+        check(
+          'VoiceModeView renders only bottom round Mic + Exit X controls (zero stray top-right X button)',
+          voiceButtons.length === 2 &&
+            voiceExitButtons.length === 1 &&
+            String(getReactProps(voiceExitButtons[0]).className || '').includes('rounded-full') &&
+            String(getReactProps(voiceExitButtons[0]).className || '').includes('border-0')
+        );
+        await React.act(async () => {
+          rVoice.unmount();
+        });
+
+        const cChatHeader = docMock.createElement('div');
+        const rChatHeader = createRoot(cChatHeader as any);
+        await React.act(async () => {
+          rChatHeader.render(
+            React.createElement(
+              LanguageProvider,
+              null,
+              React.createElement(ORMAgentChat, {
+                isOpen: true,
+                onOpen: () => {},
+                onClose: () => {},
+                activeSession: s1,
+                onMutationsCommitted: () => {},
+              })
+            )
+          );
+        });
+        const headerEl = findAllNodes(cChatHeader, (n) => n.tagName === 'HEADER')[0];
+        const headerImgs = findAllNodes(headerEl, (n) => n.tagName === 'IMG');
+        const headerTitle = findAllNodes(headerEl, (n) => n.tagName === 'H2')[0];
+        check(
+          'ORMAgentChat header displays strictly "ORM Assistant" with zero avatar icon before the name',
+          Boolean(headerEl) &&
+            headerImgs.length === 0 &&
+            nodeText(headerTitle).trim() === 'ORM Assistant'
+        );
+        await React.act(async () => {
+          rChatHeader.unmount();
+        });
+      }
+
       // Verify AIClient.streamAgentChat handles NDJSON progress + heartbeat + step + done cleanly
       const { AIClient } = await import('../services/aiClient.ts');
       const prevFetch = (globalThis as any).fetch;
@@ -2563,6 +2806,304 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         !routesSrc.includes('GEMINI_API_KEY non configurée') &&
         geminiSrc.includes('BRANDING & CONFIDENTIALITY RULE') &&
         geminiSrc.includes('audioAi.interactions.create')
+    );
+  }
+
+  // =========================================================================
+  // PART M: Assistant Naming, Full Voice Data Access (B1K / 40+ groups) & Live Execution
+  // =========================================================================
+  {
+    const { buildLiveVoiceReadTools, executeLiveVoiceReadTool } = await import('./liveVoiceService.ts');
+
+    check(
+      'FR & EN translations set assistant title strictly to "ORM Assistant"',
+      translations.fr.agent.title === 'ORM Assistant' &&
+        translations.en.agent.title === 'ORM Assistant'
+    );
+
+    // 1. Build fixture with 48 groups (B1K after index 40, plus unprefixed { groupName: 'M', level: 'B1' }, plus cross-session B1K)
+    const manySlots: TimetableSlot[] = [];
+    for (let i = 1; i <= 46; i++) {
+      manySlots.push(
+        makeLesson({
+          id: `slot-many-${i}`,
+          schoolSessionId: 'sess-dec',
+          groupName: `A1-${i}`,
+          level: 'A1.1',
+          teacherName: `Prof. ${i}`,
+          date: '2026-11-28',
+          startTime: '10:00',
+          endTime: '12:00',
+          lessonTitle: `Lektion ${i}`,
+        })
+      );
+    }
+    const b1kLesson = makeLesson({
+      id: 'slot-b1k-1',
+      schoolSessionId: 'sess-dec',
+      groupName: 'B1K',
+      level: 'B1.1',
+      teacherName: 'Prof. Karim',
+      date: '2026-11-29',
+      dayOfWeek: 0,
+      dayName: 'Dimanche',
+      startTime: '21:00',
+      endTime: '23:00',
+      lessonTitle: 'Lektion 7 : Arbeit',
+      lessonNumber: 7,
+    });
+    const b1mUnprefixed = makeLesson({
+      id: 'slot-b1m-1',
+      schoolSessionId: 'sess-dec',
+      groupName: 'M',
+      level: 'B1.2',
+      teacherName: 'Prof. Lina',
+      date: '2026-11-29',
+      startTime: '18:00',
+      endTime: '20:00',
+      lessonTitle: 'Lektion 8',
+      lessonNumber: 8,
+    });
+    const decSession: SchoolSession = {
+      id: 'sess-dec',
+      name: 'Décembre 2026',
+      shortCode: 'DEC26',
+      startDate: '2026-11-01',
+      endDate: '2026-12-31',
+      status: 'ACTIVE',
+      spreadsheetId: '',
+      worksheetName: '',
+      connectionStatus: 'CONNECTED',
+      totalStudents: 0,
+      totalRequests: 0,
+    };
+    const emptySession: SchoolSession = {
+      ...decSession,
+      id: 'sess-empty',
+      name: 'Session Vide',
+      shortCode: 'VID27',
+    };
+
+    const memData: AppDataPayload = {
+      users: [],
+      schoolSessions: [decSession, emptySession],
+      activeSessionId: 'sess-dec',
+      students: [],
+      teachers: [],
+      timetable: [...manySlots, b1kLesson, b1mUnprefixed],
+      slots: [],
+      requests: [],
+      exceptions: [],
+      settings: {},
+    } as any;
+
+    const memStore = {
+      get: async () => memData,
+      save: async (patch: Partial<AppDataPayload>) => {
+        if (patch.timetable) memData.timetable = patch.timetable;
+        if (patch.requests) memData.requests = patch.requests;
+        if (patch.slots) memData.slots = patch.slots;
+        if (patch.exceptions) memData.exceptions = patch.exceptions;
+        return memData;
+      },
+    };
+
+    const fullCtx: AgentToolContext = {
+      user: ADMIN_USER,
+      activeSessionId: 'sess-dec',
+      activeSessionCode: 'DEC26',
+      language: 'fr',
+      voiceMode: true,
+      artifacts: {},
+      getTurnData: async () => memData,
+      store: memStore,
+      onDataMutated: (fresh) => {
+        memData.timetable = fresh.timetable;
+      },
+    };
+
+    const overviewRes: any = (await executeAgentTool('get_workspace_overview', {}, fullCtx)).data;
+    const searchB1k: any = (await executeAgentTool('search_planning', { group: 'B1K' }, fullCtx)).data;
+    const searchB1Spaced: any = (await executeAgentTool('search_planning', { group: 'B1 K' }, fullCtx)).data;
+    const searchB1kQuery: any = (await executeAgentTool('search_planning', { query: 'B1K' }, fullCtx)).data;
+    const searchB1m: any = (await executeAgentTool('search_planning', { group: 'B1M' }, fullCtx)).data;
+
+    const emptySessionCtx: AgentToolContext = {
+      ...fullCtx,
+      activeSessionId: 'sess-empty',
+      activeSessionCode: 'VID27',
+      artifacts: {},
+    };
+    const crossSessSearch: any = (await executeAgentTool('search_planning', { group: 'B1K' }, emptySessionCtx)).data;
+    const crossSessSlots: any = (
+      await executeAgentTool(
+        'find_makeup_slots_for_dates',
+        { group: 'B1K', dates: ['2026-11-29'] },
+        emptySessionCtx
+      )
+    ).data;
+
+    check(
+      'Voice Agent sees all 48+ groups without 40-group truncation and resolves B1K / B1 K / B1M & cross-session fallbacks',
+      overviewRes.planningGroups.length === 48 &&
+        overviewRes.planningGroups.includes('B1K') &&
+        overviewRes.planningGroupCodes.includes('B1M') &&
+        searchB1k.totalMatches === 1 &&
+        searchB1k.lessons[0].id === 'slot-b1k-1' &&
+        searchB1Spaced.totalMatches === 1 &&
+        searchB1kQuery.totalMatches === 1 &&
+        searchB1m.totalMatches === 1 &&
+        searchB1m.lessons[0].id === 'slot-b1m-1' &&
+        crossSessSearch.totalMatches === 1 &&
+        crossSessSearch.crossSessionFallback === true &&
+        crossSessSlots.totalSlots === 1
+    );
+
+    // 2. End-to-end Voice Mode schedule updates via runORMAgentTurn (voiceMode: true)
+    let callNum1 = 0;
+    const voiceResTime = await runORMAgentTurn({
+      message: "Change le cours de B1K de 21h à 19h.",
+      history: [],
+      toolContext: {
+        ...fullCtx,
+        artifacts: {},
+      },
+      todayAlgiers: '2026-11-29',
+      tools: [{ functionDeclarations: ORM_VOICE_AGENT_TOOL_DECLARATIONS }],
+      executeTool: (name, args, c) => executeAgentTool(name, args, c),
+      voiceMode: true,
+      agentGenerate: async () => {
+        callNum1 += 1;
+        if (callNum1 === 1) {
+          return {
+            functionCalls: [{ id: 'vc-1', name: 'search_planning', args: { group: 'B1K' } }],
+          };
+        }
+        if (callNum1 === 2) {
+          return {
+            functionCalls: [
+              {
+                id: 'vc-2',
+                name: 'update_planning_lesson',
+                args: {
+                  lessonId: 'slot-b1k-1',
+                  startTime: '7:00 PM',
+                  endTime: '9:00 PM',
+                  reason: 'Modification vocale B1K',
+                },
+              },
+            ],
+          };
+        }
+        return {
+          text: 'Le cours de B1K a bien été déplacé de 21h00 à 19h00-21h00.',
+        };
+      },
+    });
+
+    const savedB1kAfterTime = memData.timetable.find((s) => s.id === 'slot-b1k-1')!;
+    check(
+      'Voice Agent executes update_planning_lesson for time change ("7:00 PM" -> "19:00"), persists to store, and returns updatedLesson',
+      savedB1kAfterTime.startTime === '19:00' &&
+        savedB1kAfterTime.endTime === '21:00' &&
+        savedB1kAfterTime.manualEdit === true &&
+        voiceResTime.artifacts.updatedLesson?.id === 'slot-b1k-1' &&
+        voiceResTime.artifacts.updatedLesson?.startTime === '19:00' &&
+        (voiceResTime.artifacts.appliedMutations || []).length === 1 &&
+        voiceResTime.text.includes('19h00')
+    );
+
+    // 3. Voice Mode moving teacher Karim's B1K lesson from today to tomorrow
+    let callNum2 = 0;
+    const voiceResDate = await runORMAgentTurn({
+      message: "Déplace le cours de Prof. Karim pour B1K d'aujourd'hui à demain 2026-11-30.",
+      history: [],
+      toolContext: {
+        ...fullCtx,
+        artifacts: {},
+      },
+      todayAlgiers: '2026-11-29',
+      tools: [{ functionDeclarations: ORM_VOICE_AGENT_TOOL_DECLARATIONS }],
+      executeTool: (name, args, c) => executeAgentTool(name, args, c),
+      voiceMode: true,
+      agentGenerate: async () => {
+        callNum2 += 1;
+        if (callNum2 === 1) {
+          return {
+            functionCalls: [
+              { id: 'vc-3', name: 'search_planning', args: { group: 'B1K', teacher: 'Karim' } },
+            ],
+          };
+        }
+        if (callNum2 === 2) {
+          return {
+            functionCalls: [
+              {
+                id: 'vc-4',
+                name: 'update_planning_lesson',
+                args: {
+                  lessonId: 'slot-b1k-1',
+                  date: '2026-11-30',
+                  reason: 'Report demandé par voix',
+                },
+              },
+            ],
+          };
+        }
+        return {
+          text: 'Le cours de Prof. Karim pour B1K a été déplacé au lundi 2026-11-30.',
+        };
+      },
+    });
+
+    const savedB1kAfterDate = memData.timetable.find((s) => s.id === 'slot-b1k-1')!;
+    check(
+      'Voice Agent moves teacher lesson date (2026-11-29 -> 2026-11-30), updates weekday, and reflects immediately via App state merger',
+      savedB1kAfterDate.date === '2026-11-30' &&
+        savedB1kAfterDate.dayName === 'Lundi' &&
+        voiceResDate.artifacts.updatedLesson?.date === '2026-11-30' &&
+        (() => {
+          // Verify App.tsx-style timetable state merge applies updatedLessons / updatedLesson cleanly
+          const incoming = [
+            ...(voiceResDate.artifacts.updatedLessons || []),
+            ...(voiceResDate.artifacts.updatedLesson ? [voiceResDate.artifacts.updatedLesson] : []),
+          ];
+          const byId = new Map(incoming.map((l) => [l.id, l]));
+          const nextState = manySlots.concat(b1kLesson).map((l) => byId.get(l.id) || l);
+          return nextState.find((l) => l.id === 'slot-b1k-1')?.date === '2026-11-30';
+        })()
+    );
+
+    // 4. Text-chat confirmation gating + WebSocket read-only tool guard remain intact
+    const textChatCtx: AgentToolContext = {
+      ...fullCtx,
+      voiceMode: false,
+      artifacts: {},
+    };
+    const textChatProposal: any = (
+      await executeAgentTool(
+        'propose_planning_lesson_update',
+        { lessonId: 'slot-b1k-1', startTime: '17:00' },
+        textChatCtx
+      )
+    ).data;
+    const liveReadTools = buildLiveVoiceReadTools();
+    const liveBlockedUpdate = await executeLiveVoiceReadTool({
+      toolName: 'update_planning_lesson',
+      args: { lessonId: 'slot-b1k-1', startTime: '17:00' },
+      user: ADMIN_USER,
+      language: 'fr',
+    });
+
+    check(
+      'Text chat preserves confirmation card gating without immediate mutation, and WebSocket live read tools block update_*',
+      Boolean(textChatProposal.confirmationToken) &&
+        textChatProposal.requiresConfirmation === true &&
+        memData.timetable.find((s) => s.id === 'slot-b1k-1')?.startTime === '19:00' &&
+        !liveReadTools.some(
+          (d) => (d.name || '').startsWith('update_') || (d.name || '').startsWith('propose_')
+        ) &&
+        liveBlockedUpdate.error === 'VOICE_READ_ONLY'
     );
   }
 

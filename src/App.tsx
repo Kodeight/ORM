@@ -250,9 +250,13 @@ export default function App() {
     if (res.updatedSlots && res.updatedSlots.length > 0) {
       setSlots(res.updatedSlots);
     }
-    if (res.updatedLesson) {
-      const updatedLesson = res.updatedLesson;
-      setTimetable((prev) => prev.map((l) => (l.id === updatedLesson.id ? updatedLesson : l)));
+    const lessonsToApply = [
+      ...(res.updatedLessons || []),
+      ...(res.updatedLesson ? [res.updatedLesson] : []),
+    ];
+    if (lessonsToApply.length > 0) {
+      const lessonById = new Map(lessonsToApply.map((l) => [l.id, l]));
+      setTimetable((prev) => prev.map((l) => lessonById.get(l.id) || l));
     }
     if (res.message) {
       showToast(res.message, res.ok ? 'success' : 'error');

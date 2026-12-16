@@ -106,8 +106,10 @@ export function runMobileLayoutTests(): MobileLayoutSummary {
       !botAvatarSlice.includes('border border-white') &&
       !chatHeaderSlice.includes('bg-white/[0.06]') &&
       !chatHeaderSlice.includes('bg-red-600/25') &&
+      !chatHeaderSlice.includes('renderBotAvatar') &&
       !agentChat.includes('ring-1 ring-white/10') &&
-      voiceMode.includes('border-0 bg-transparent')
+      voiceMode.includes('w-13 h-13 rounded-full border-0') &&
+      !voiceMode.includes('justify-end px-4 pt-3 pb-2')
   );
   check(
     'Bottom nav is a fixed rounded capsule with minimal bottom offset, gradient backdrop, chatbot.png, and MorePage link',

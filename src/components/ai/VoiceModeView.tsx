@@ -349,19 +349,6 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
     <div className="orm-voice-stage relative flex-1 min-h-0 flex flex-col justify-between overflow-hidden text-white">
       <AmbientField state={ambientState} micLevel={callMicLevel} outputLevel={callOutputLevel} />
 
-      {/* Minimal Borderless Top Control (exit button only, zero badges) */}
-      <div className="pwa-header-safe relative z-10 flex items-center justify-end px-4 pt-3 pb-2 shrink-0">
-        <button
-          type="button"
-          onClick={() => onEndCall()}
-          aria-label={t.agent.callBackToChat}
-          title={t.agent.callBackToChat}
-          className="w-9 h-9 rounded-full border-0 bg-transparent hover:bg-white/10 text-slate-200 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
       {/* Ambient Centered Volumetric Aura, Harmonic Wave & Unboxed Rolling 3-Line Display */}
       <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-5 py-2 gap-5">
         <div className="relative w-full max-w-[360px] h-48 flex items-center justify-center select-none">
@@ -554,7 +541,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               onClick={onToggleMute}
               title={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
               aria-label={callMuted ? t.agent.callUnmuteBtn : t.agent.callMuteBtn}
-              className={`w-13 h-13 rounded-full flex items-center justify-center transition-all disabled:opacity-40 cursor-pointer ${
+              className={`w-13 h-13 rounded-full border-0 flex items-center justify-center transition-all disabled:opacity-40 cursor-pointer ${
                 callMuted
                   ? 'bg-amber-500/25 text-amber-200'
                   : 'bg-white/[0.1] text-white hover:bg-white/[0.18]'
@@ -570,7 +557,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
                 onClick={onInterruptSpeaking}
                 title={t.agent.voiceInterrupt}
                 aria-label={t.agent.voiceInterrupt}
-                className="w-13 h-13 rounded-full bg-white/[0.14] hover:bg-white/[0.22] text-white flex items-center justify-center transition-all cursor-pointer"
+                className="w-13 h-13 rounded-full border-0 bg-white/[0.14] hover:bg-white/[0.22] text-white flex items-center justify-center transition-all cursor-pointer"
               >
                 <Square className="w-4 h-4 fill-current" />
               </button>
@@ -580,7 +567,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
                 onClick={onCommitSpeech}
                 title={t.agent.voiceSendNow}
                 aria-label={t.agent.voiceSendNow}
-                className="w-13 h-13 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-all shadow-lg shadow-red-600/30 cursor-pointer"
+                className="w-13 h-13 rounded-full border-0 bg-red-600 hover:bg-red-500 text-white flex items-center justify-center transition-all shadow-lg shadow-red-600/30 cursor-pointer"
               >
                 <ArrowUp className="w-5 h-5" />
               </button>
@@ -593,7 +580,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               onClick={() => onEndCall()}
               title={t.agent.callBackToChat}
               aria-label={t.agent.callBackToChat}
-              className="w-13 h-13 rounded-full bg-white/[0.1] hover:bg-red-600 disabled:opacity-50 text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="w-13 h-13 rounded-full border-0 bg-white/[0.1] hover:bg-red-600 disabled:opacity-50 text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
