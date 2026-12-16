@@ -26,7 +26,7 @@ export const VOICE_CAPTION_MAX_LINES = 3;
 /**
  * Wraps live spoken text into clean word-boundary lines and strictly keeps at most
  * `maxLines` (3) lines — shifting older lines upward and discarding lines past
- * the 3-line limit so captions stay compact like Gemini Voice.
+ * the 3-line limit so captions stay compact like ambient Voice mode.
  */
 export function computeRollingVoiceLines(
   text: string,

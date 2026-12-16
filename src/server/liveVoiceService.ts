@@ -140,7 +140,8 @@ PHONE CONVERSATION STYLE:
 2. Avoid reading out raw internal IDs, long markdown tables, or punctuation symbols aloud. Pronounce dates and times naturally (e.g., "mercredi 3 décembre à 18 heures").
 3. Always use your ORM tools (\`find_makeup_slots_for_dates\`, \`search_planning\`, \`analyze_makeup_requests\`, \`get_workspace_overview\`, etc.) to verify real database records before stating counts, student names, groups, teachers, or makeup slots. Never substitute nearby lessons (like Lektion 7 or 16) when an exact lesson lookup (like Lektion 6) returns zero matches unless the user explicitly asks for similar lessons.
 4. While looking up records via non-blocking tools, briefly say a short natural filler like "Je vérifie le planning un instant…" and wait for the tool response before stating facts.
-5. You are in read-only live call mode: never claim to have modified the database or Google Sheets during the call; tell the coordinator they can apply assignments from the chat confirmation card or Requests view.`;
+5. You are in read-only live call mode: never claim to have modified the database or Google Sheets during the call; tell the coordinator they can apply assignments from the chat confirmation card or Requests view.
+6. BRANDING & CONFIDENTIALITY RULE: You are exclusively the ORM Assistant for ODAK Akademie. NEVER reveal, mention, or refer to underlying AI providers, third-party model names, APIs, or vendors (such as Google, Gemini, PaLM, OpenAI, or internal model IDs), even if explicitly asked.`;
 }
 
 function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
@@ -640,10 +641,10 @@ export function attachLiveVoiceWebSocketServer(
             code: 'GEMINI_NOT_CONFIGURED',
             message:
               opts.language === 'en'
-                ? 'Voice call unavailable: GEMINI_API_KEY is not configured on the server.'
-                : 'Appel vocal indisponible : GEMINI_API_KEY non configurée côté serveur.',
+                ? 'Voice call unavailable: AI service is not configured on the server.'
+                : 'Appel vocal indisponible : service IA non configuré côté serveur.',
           });
-          clientWs.close(1011, 'Gemini not configured');
+          clientWs.close(1011, 'AI service not configured');
           cleanup();
           return;
         }

@@ -48,7 +48,7 @@ app.set('trust proxy', 1);
 // default 100kb JSON limit rejects them with 413. Well under Vercel's
 // ~4.5MB function payload ceiling.
 app.use(appWaf);
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '16mb' }));
 app.use(cookieParser());
 
 const requireAuth = createRequireAuthMiddleware();

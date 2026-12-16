@@ -904,15 +904,20 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
           : code === 'GEMINI_RATE_LIMITED'
           ? 429
           : 502;
+      const rawMsg = err instanceof GeminiError ? err.message : '';
+      const safeMsg =
+        rawMsg && !/gemini|generativelanguage|googleapis|_api_key/i.test(rawMsg)
+          ? rawMsg
+          : 'Transcription vocale indisponible pour le moment.';
       return res.status(status).json({
         error: code,
-        message: err instanceof GeminiError ? err.message : 'Transcription vocale indisponible.',
+        message: safeMsg,
       });
     }
   });
 
   /**
-   * POST /api/ai/agent/tts — Server-side speech synthesis via gemini-3.8-flash-lite-tts (v1beta).
+   * POST /api/ai/agent/tts — Server-side speech synthesis via v1beta Interactions API.
    */
   router.post('/agent/tts', requireAuth, async (req, res) => {
     const userKey = String((req as any).user?.email || (req as any).ip || 'ai');
@@ -947,9 +952,14 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
           ? 429
           : 502;
       console.warn(`[ai/agent/tts] failed (${code}):`, err?.message || 'unknown');
+      const rawMsg = err instanceof GeminiError ? err.message : '';
+      const safeMsg =
+        rawMsg && !/gemini|generativelanguage|googleapis|_api_key/i.test(rawMsg)
+          ? rawMsg
+          : 'Synthèse vocale indisponible.';
       return res.status(status).json({
         error: code,
-        message: err instanceof GeminiError ? err.message : 'Synthèse vocale indisponible.',
+        message: safeMsg,
       });
     }
   });
@@ -1149,14 +1159,16 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
           ? 400
           : 502;
       console.warn(`[ai/agent/voice-turn] failed (${code}):`, err?.message || 'unknown');
+      const rawMsg = err instanceof GeminiError ? err.message : '';
+      const safeMsg =
+        rawMsg && !/gemini|generativelanguage|googleapis|_api_key/i.test(rawMsg)
+          ? rawMsg
+          : lang === 'en'
+          ? 'Voice turn processing failed. Please try again.'
+          : 'Le traitement vocal a échoué. Réessayez.';
       return res.status(status).json({
         error: code,
-        message:
-          err instanceof GeminiError
-            ? err.message
-            : lang === 'en'
-            ? 'Voice turn processing failed. Please try again.'
-            : 'Le traitement vocal a échoué. Réessayez.',
+        message: safeMsg,
       });
     }
   });
@@ -1202,12 +1214,12 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
       const message =
         code === 'GEMINI_NOT_CONFIGURED'
           ? lang === 'en'
-            ? 'Voice call unavailable: GEMINI_API_KEY is not configured on the server.'
-            : 'Appel vocal indisponible : GEMINI_API_KEY non configurée côté serveur.'
+            ? 'Voice call unavailable: AI service is not configured on the server.'
+            : 'Appel vocal indisponible : service IA non configuré côté serveur.'
           : code === 'GEMINI_AUTH_FAILED'
           ? lang === 'en'
             ? 'Voice assistant authentication failed. Check server API configuration.'
-            : 'Authentification vocale refusée par le fournisseur IA. Vérifiez la configuration serveur.'
+            : 'Authentification vocale refusée par le service IA. Vérifiez la configuration serveur.'
           : code === 'GEMINI_QUOTA_EXHAUSTED'
           ? lang === 'en'
             ? 'Voice quota reached. Please try again later.'

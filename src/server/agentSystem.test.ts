@@ -2485,6 +2485,85 @@ export async function runAgentSystemTests(): Promise<AgentSystemTestSummary> {
         routesSrc.includes("router.post('/agent/voice-turn'") &&
         routesSrc.includes("router.post('/agent/tts'")
     );
+
+    // 5. Cross-browser / iOS audio capture MIME negotiation, server normalization & zero Gemini leak
+    const {
+      pickSupportedAudioMimeType,
+      normalizeAudioMimeType,
+      resolveRecordedAudioMimeType,
+      sanitizeAssistantErrorMessage,
+    } = await import('../services/liveVoiceAudio.ts');
+    const {
+      getGeminiConfigState,
+      normalizeServerAudioMimeType,
+      transcribeVoiceAudio,
+    } = await import('./geminiService.ts');
+
+    const iosMime = pickSupportedAudioMimeType({
+      isTypeSupported: (m: string) => m === 'audio/mp4' || m === 'audio/aac',
+    });
+    const desktopMime = pickSupportedAudioMimeType({
+      isTypeSupported: (m: string) => m === 'audio/webm;codecs=opus',
+    });
+    const emptyMimeFallback = pickSupportedAudioMimeType({
+      isTypeSupported: () => false,
+    });
+    const resolvedIos = resolveRecordedAudioMimeType({
+      chunkMimeType: 'audio/mp4;codecs=mp4a.40.2',
+      recorderMimeType: 'audio/mp4',
+      selectedMimeType: iosMime,
+    });
+    const resolvedXAudio = normalizeAudioMimeType('audio/x-m4a');
+    const serverNormMp4 = normalizeServerAudioMimeType('video/mp4;codecs=avc1');
+    const serverNormAac = normalizeServerAudioMimeType('audio/x-aac');
+
+    check(
+      'Cross-browser MediaRecorder MIME detection and iOS/desktop normalization handle audio/webm, audio/mp4, and audio/aac',
+      desktopMime === 'audio/webm;codecs=opus' &&
+        iosMime === 'audio/mp4' &&
+        emptyMimeFallback === '' &&
+        resolvedIos.uploadMimeType === 'audio/mp4' &&
+        resolvedXAudio === 'audio/mp4' &&
+        serverNormMp4 === 'audio/mp4' &&
+        serverNormAac === 'audio/aac'
+    );
+
+    let capturedTxMime = '';
+    const txOut = await transcribeVoiceAudio('dGVzdC1hdWRpbw==', 'audio/mp4;codecs=mp4a.40.2', {
+      language: 'fr',
+      generate: async (args) => {
+        capturedTxMime = args.mimeType;
+        return 'Rattrapage B1D jeudi';
+      },
+    });
+    check(
+      'transcribeVoiceAudio normalizes iOS audio/mp4 MIME cleanly and returns verbatim transcript',
+      capturedTxMime === 'audio/mp4' && txOut.transcript === 'Rattrapage B1D jeudi'
+    );
+
+    // Zero provider leak check across config state, server errors, UI sanitizer & prompts
+    const cfgState = getGeminiConfigState();
+    const sanitizedLeak = sanitizeAssistantErrorMessage(
+      'Quota Gemini épuisé (GEMINI_API_KEY)',
+      'Service temporairement indisponible.'
+    );
+    const liveVoiceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/server/liveVoiceService.ts'),
+      'utf-8'
+    );
+    check(
+      'Backend and frontend never expose Gemini or GEMINI_API_KEY in user-facing messages or assistant prompts',
+      !/gemini/i.test(cfgState.message) &&
+        !cfgState.message.includes('GEMINI_API_KEY') &&
+        sanitizedLeak === 'Service temporairement indisponible.' &&
+        !/Quota Gemini|Authentification Gemini|Limite de requêtes Gemini|Service Gemini|GEMINI_API_KEY non configurée/i.test(
+          geminiSrc
+        ) &&
+        !liveVoiceSrc.includes('GEMINI_API_KEY non configurée') &&
+        !routesSrc.includes('GEMINI_API_KEY non configurée') &&
+        geminiSrc.includes('BRANDING & CONFIDENTIALITY RULE') &&
+        geminiSrc.includes('audioAi.interactions.create')
+    );
   }
 
   return { passed, failed, logs };

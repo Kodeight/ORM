@@ -60,7 +60,7 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 // default 100kb JSON limit rejects them with 413. Well under typical
 // reverse-proxy / serverless payload ceilings at this size.
 app.use(appWaf);
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '16mb' }));
 app.use(cookieParser());
 
 const requireAuth = createRequireAuthMiddleware();

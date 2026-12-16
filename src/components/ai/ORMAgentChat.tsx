@@ -36,7 +36,13 @@ import {
   AgentMakeupProposalView,
   AgentToolStep,
 } from '../../services/aiClient';
-import { computeAudioLevel } from '../../services/liveVoiceAudio';
+import {
+  computeAudioLevel,
+  createCompatibleMediaRecorder,
+  pickSupportedAudioMimeType,
+  resolveRecordedAudioMimeType,
+  sanitizeAssistantErrorMessage,
+} from '../../services/liveVoiceAudio';
 import {
   ChatAttachmentView,
   ChatMessage,
@@ -792,18 +798,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }
   }, []);
 
-  const pickSupportedVoiceMimeType = (): string => {
-    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-      return '';
-    }
-    const candidates = [
-      'audio/webm;codecs=opus',
-      'audio/webm',
-      'audio/mp4',
-      'audio/ogg;codecs=opus',
-    ];
-    return candidates.find((c) => MediaRecorder.isTypeSupported(c)) || '';
-  };
+  const pickSupportedVoiceMimeType = (): string => pickSupportedAudioMimeType();
 
   const playVoiceWavAudio = useCallback(
     async (audioBase64: string, audioMimeType?: string | null): Promise<void> => {
@@ -963,20 +958,33 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     voiceRecordedChunksRef.current = [];
 
     const preferredMime = pickSupportedVoiceMimeType();
-    let recorder: MediaRecorder;
-    try {
-      recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
-    } catch {
-      recorder = new MediaRecorder(stream);
-    }
-    const actualMimeType = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0].trim();
+    const recorder = createCompatibleMediaRecorder(stream, preferredMime);
+    let observedChunkMime = '';
     voiceRecorderRef.current = recorder;
 
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) {
+        if (!observedChunkMime && ev.data.type) {
+          observedChunkMime = ev.data.type;
+        }
         voiceRecordedChunksRef.current.push(ev.data);
+      }
+    };
+
+    const flushAndStopVoiceRecorder = () => {
+      if (recorder.state === 'recording') {
+        try {
+          if (typeof recorder.requestData === 'function') {
+            recorder.requestData();
+          }
+        } catch {
+          /* ignore requestData fallback */
+        }
+        try {
+          recorder.stop();
+        } catch {
+          /* ignore */
+        }
       }
     };
 
@@ -1016,10 +1024,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           setCallMicLevel(level);
 
           const now = Date.now();
-          if (level > 0.13) {
+          if (now - startedAt >= 400 && voiceRecordedChunksRef.current.length > 0) {
+            setHasActiveCapture(true);
+          }
+          if (level > 0.08) {
             speechAccumMs += 60;
             lastSpeechAt = now;
-            if (!voiceHasSpeechRef.current && speechAccumMs >= 160) {
+            if (!voiceHasSpeechRef.current && speechAccumMs >= 140) {
               voiceHasSpeechRef.current = true;
               setHasActiveCapture(true);
             }
@@ -1031,24 +1042,12 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
           if (voiceHasSpeechRef.current) {
             if (now - lastSpeechAt >= 1150 || now - startedAt >= 24000) {
-              if (recorder.state === 'recording') {
-                try {
-                  recorder.stop();
-                } catch {
-                  /* ignore */
-                }
-              }
+              flushAndStopVoiceRecorder();
             }
           } else if (now - startedAt >= 15000) {
             // Rotate silent rolling buffer so memory never grows unbounded while idle
             voiceDiscardStopRef.current = true;
-            if (recorder.state === 'recording') {
-              try {
-                recorder.stop();
-              } catch {
-                /* ignore */
-              }
-            }
+            flushAndStopVoiceRecorder();
           }
         }, 60);
       }
@@ -1056,6 +1055,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       /* manual commit button remains available if AudioContext analyser unavailable */
       setHasActiveCapture(true);
     }
+
+    recorder.onerror = () => {
+      if (voiceClosedRef.current) return;
+      setCallActiveTool(null);
+      setCallError(t.agent.callConnectionError);
+      setCallState('error');
+    };
 
     recorder.onstop = async () => {
       if (voiceMonitorTimerRef.current) {
@@ -1092,8 +1098,14 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         return;
       }
 
-      const blob = new Blob(chunks, { type: actualMimeType });
-      if (!hadSpeech || blob.size < 350) {
+      const { blobMimeType, uploadMimeType } = resolveRecordedAudioMimeType({
+        chunkMimeType: observedChunkMime,
+        recorderMimeType: recorder.mimeType,
+        selectedMimeType: preferredMime,
+        fallbackMime: 'audio/webm',
+      });
+      const blob = new Blob(chunks, { type: blobMimeType });
+      if (!hadSpeech || blob.size === 0 || blob.size < 300) {
         void beginVoiceListeningCapture();
         return;
       }
@@ -1127,7 +1139,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
 
         const res = await AIClient.sendAgentVoiceTurn({
           audioBase64,
-          mimeType: actualMimeType,
+          mimeType: uploadMimeType,
           history: historyPayload,
           activeSessionId: effectiveSessionId,
           language,
@@ -1197,7 +1209,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           return;
         }
         setCallActiveTool(null);
-        setCallError(err?.serverMessage || err?.message || t.agent.callConnectionError);
+        setCallError(
+          sanitizeAssistantErrorMessage(err?.serverMessage || err?.message, t.agent.callConnectionError)
+        );
         setCallState('error');
       } finally {
         if (voiceTurnAbortRef.current === turnCtrl) {
@@ -1249,14 +1263,16 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
+      const stream = await navigator.mediaDevices
+        .getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        })
+        .catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
       if (voiceClosedRef.current) {
         stream.getTracks().forEach((tr) => tr.stop());
         return;
@@ -1272,7 +1288,7 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           ? t.agent.voiceNoDevice
           : name === 'NotReadableError' || name === 'TrackStartError'
           ? t.agent.voiceDeviceBusy
-          : micErr?.message || t.agent.micPermissionDenied;
+          : sanitizeAssistantErrorMessage(micErr?.message, t.agent.micPermissionDenied);
       setCallError(msg);
       setCallState('error');
     }
@@ -1300,6 +1316,13 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     if (rec && rec.state === 'recording') {
       voiceManualCommitRef.current = true;
       voiceHasSpeechRef.current = true;
+      try {
+        if (typeof rec.requestData === 'function') {
+          rec.requestData();
+        }
+      } catch {
+        /* ignore */
+      }
       try {
         rec.stop();
       } catch {
@@ -1458,12 +1481,26 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const toggleDictation = async () => {
     setDictationError(null);
     if (isRecordingDictation && mediaRecorderRef.current) {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        /* ignore */
+      const activeRec = mediaRecorderRef.current;
+      if (activeRec.state === 'recording') {
+        try {
+          if (typeof activeRec.requestData === 'function') {
+            activeRec.requestData();
+          }
+        } catch {
+          /* ignore */
+        }
+        try {
+          activeRec.stop();
+        } catch {
+          /* ignore */
+        }
       }
       setIsRecordingDictation(false);
+      return;
+    }
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setDictationError(t.agent.voiceInsecureContext);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -1471,28 +1508,57 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices
+        .getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        })
+        .catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
       mediaStreamRef.current = stream;
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/webm')
-        ? 'audio/webm'
-        : 'audio/mp4';
-      const recorder = new MediaRecorder(stream, { mimeType });
+
+      const preferredMime = pickSupportedVoiceMimeType();
+      const recorder = createCompatibleMediaRecorder(stream, preferredMime);
+      let observedChunkMime = '';
       recordedChunksRef.current = [];
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
+          if (!observedChunkMime && ev.data.type) {
+            observedChunkMime = ev.data.type;
+          }
           recordedChunksRef.current.push(ev.data);
         }
       };
 
+      recorder.onerror = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null;
+        setIsRecordingDictation(false);
+        setDictationError(t.agent.transcribeError);
+      };
+
       recorder.onstop = async () => {
         stream.getTracks().forEach((tr) => tr.stop());
-        mediaStreamRef.current = null;
-        const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null;
+        setIsRecordingDictation(false);
+
+        const { blobMimeType, uploadMimeType } = resolveRecordedAudioMimeType({
+          chunkMimeType: observedChunkMime,
+          recorderMimeType: recorder.mimeType,
+          selectedMimeType: preferredMime,
+          fallbackMime: 'audio/webm',
+        });
+        const blob = new Blob(recordedChunksRef.current, { type: blobMimeType });
         recordedChunksRef.current = [];
-        if (blob.size < 120) return;
+        if (blob.size === 0 || blob.size < 120) {
+          setDictationError(t.agent.voiceAudioEmpty);
+          return;
+        }
 
         setIsTranscribingDictation(true);
         try {
@@ -1505,25 +1571,40 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             reader.onerror = () => reject(new Error('Audio read error'));
             reader.readAsDataURL(blob);
           });
-          const res = await AIClient.transcribeAgentAudio(base64, mimeType, language);
+          const res = await AIClient.transcribeAgentAudio(base64, uploadMimeType, language);
           if (res.transcript) {
             setInputText((prev) => spliceDictationAtCursor(prev, res.transcript).nextValue);
             if (shouldAutoFocusComposer()) {
               setTimeout(() => inputRef.current?.focus(), 20);
             }
+          } else {
+            setDictationError(t.agent.voiceAudioEmpty);
           }
         } catch (err: any) {
-          setDictationError(err?.serverMessage || err?.message || t.agent.errorGeneric);
+          setDictationError(
+            sanitizeAssistantErrorMessage(err?.serverMessage || err?.message, t.agent.transcribeError)
+          );
         } finally {
           setIsTranscribingDictation(false);
         }
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      try {
+        recorder.start(250);
+      } catch {
+        recorder.start();
+      }
       setIsRecordingDictation(true);
-    } catch {
-      setDictationError(t.agent.micPermissionDenied);
+    } catch (micErr: any) {
+      const name = String(micErr?.name || '');
+      const msg =
+        name === 'NotFoundError' || name === 'DevicesNotFoundError'
+          ? t.agent.voiceNoDevice
+          : name === 'NotReadableError' || name === 'TrackStartError'
+          ? t.agent.voiceDeviceBusy
+          : t.agent.micPermissionDenied;
+      setDictationError(msg);
     }
   };
 
@@ -1611,11 +1692,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       if (err?.name === 'AbortError') {
         return;
       }
+      const cleanErrText = sanitizeAssistantErrorMessage(
+        err?.serverMessage || err?.message,
+        t.agent.errorGeneric
+      );
       const errorMsg: ChatMessage = {
         id: `msg-${Date.now() + 1}`,
         role: 'assistant',
-        text: err.serverMessage || err.message || t.agent.errorGeneric,
-        error: err.message || 'Error',
+        text: cleanErrText,
+        error: cleanErrText,
         createdAt: Date.now(),
       };
       setMessages((prev) => [...prev, errorMsg]);
@@ -1685,11 +1770,15 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
         setTimeout(scrollToLatestAssistant, 60);
       }
     } catch (err: any) {
+      const cleanErrText = sanitizeAssistantErrorMessage(
+        err?.serverMessage || err?.message,
+        t.agent.errorGeneric
+      );
       const errMsg: ChatMessage = {
         id: `msg-err-${Date.now()}`,
         role: 'assistant',
-        text: err?.serverMessage || err?.message || t.agent.errorGeneric,
-        error: err?.message || 'Error',
+        text: cleanErrText,
+        error: cleanErrText,
         createdAt: Date.now(),
       };
       setMessages((prev) => [...prev, errMsg]);
@@ -1716,14 +1805,14 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       } else if (!res.ok) {
         setConfirmationErrors((prev) => ({
           ...prev,
-          [token]: res.message || t.agent.errorGeneric,
+          [token]: sanitizeAssistantErrorMessage(res.message, t.agent.errorGeneric),
         }));
       }
     } catch (err: any) {
       setConfirmationStates((prev) => ({ ...prev, [token]: 'error' }));
       setConfirmationErrors((prev) => ({
         ...prev,
-        [token]: err?.serverMessage || err?.message || t.agent.errorGeneric,
+        [token]: sanitizeAssistantErrorMessage(err?.serverMessage || err?.message, t.agent.errorGeneric),
       }));
     }
   };

@@ -87,3 +87,106 @@ export function computeAudioLevel(samples: Float32Array): number {
   const rms = Math.sqrt(sumSq / samples.length);
   return Math.min(1, rms * 3.5);
 }
+
+export const AUDIO_RECORDER_MIME_CANDIDATES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+  'audio/aac',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+] as const;
+
+export function pickSupportedAudioMimeType(
+  mediaRecorderApi: { isTypeSupported?: (mime: string) => boolean } | undefined =
+    typeof MediaRecorder !== 'undefined' ? MediaRecorder : undefined
+): string {
+  if (!mediaRecorderApi || typeof mediaRecorderApi.isTypeSupported !== 'function') {
+    return '';
+  }
+  for (const candidate of AUDIO_RECORDER_MIME_CANDIDATES) {
+    try {
+      if (mediaRecorderApi.isTypeSupported(candidate)) {
+        return candidate;
+      }
+    } catch {
+      /* ignore unsupported probe */
+    }
+  }
+  return '';
+}
+
+export function normalizeAudioMimeType(rawMimeType?: string, fallbackMime = 'audio/webm'): string {
+  const base = String(rawMimeType || '').split(';')[0].trim().toLowerCase();
+  if (!base) return fallbackMime;
+  if (base === 'video/mp4' || base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/mp4a-latm') {
+    return 'audio/mp4';
+  }
+  if (base === 'audio/x-aac') {
+    return 'audio/aac';
+  }
+  if (base === 'audio/x-wav' || base === 'audio/wave') {
+    return 'audio/wav';
+  }
+  if (base === 'audio/mp3' || base === 'audio/x-mpeg') {
+    return 'audio/mpeg';
+  }
+  if (base === 'video/webm') {
+    return 'audio/webm';
+  }
+  if (base.startsWith('audio/')) {
+    return base;
+  }
+  return fallbackMime;
+}
+
+export function resolveRecordedAudioMimeType(params: {
+  chunkMimeType?: string;
+  recorderMimeType?: string;
+  selectedMimeType?: string;
+  fallbackMime?: string;
+}): { blobMimeType: string; uploadMimeType: string } {
+  const fallback = params.fallbackMime || 'audio/webm';
+  const raw =
+    String(params.chunkMimeType || '').trim() ||
+    String(params.recorderMimeType || '').trim() ||
+    String(params.selectedMimeType || '').trim() ||
+    fallback;
+  return {
+    blobMimeType: raw,
+    uploadMimeType: normalizeAudioMimeType(raw, fallback),
+  };
+}
+
+export function createCompatibleMediaRecorder(
+  stream: MediaStream,
+  preferredMimeType?: string
+): MediaRecorder {
+  if (preferredMimeType) {
+    try {
+      return new MediaRecorder(stream, { mimeType: preferredMimeType });
+    } catch {
+      /* fallback to browser default container/codec */
+    }
+  }
+  return new MediaRecorder(stream);
+}
+
+const PROVIDER_LEAK_RE = /gemini|generativelanguage|googleapis|google\.ai|_api_key/i;
+
+export function sanitizeAssistantErrorMessage(
+  rawMessage: unknown,
+  fallbackMessage: string
+): string {
+  const text = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+  if (!text) return fallbackMessage;
+  if (PROVIDER_LEAK_RE.test(text)) {
+    return fallbackMessage;
+  }
+  if (/^[A-Z0-9_]{5,}$/.test(text)) {
+    return fallbackMessage;
+  }
+  return text;
+}
+

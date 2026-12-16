@@ -903,6 +903,8 @@ export const translations = {
       voiceInsecureContext: 'Le microphone nécessite une connexion sécurisée (HTTPS).',
       voiceNoDevice: 'Aucun microphone détecté sur cet appareil.',
       voiceDeviceBusy: 'Le microphone est utilisé par une autre application.',
+      transcribeError: 'Transcription audio impossible pour le moment. Réessayez.',
+      voiceAudioEmpty: 'Aucun audio détecté. Parlez clairement puis réessayez.',
     },
   },
   en: {
@@ -1807,6 +1809,8 @@ export const translations = {
       voiceInsecureContext: 'Microphone access requires a secure HTTPS connection.',
       voiceNoDevice: 'No microphone was detected on this device.',
       voiceDeviceBusy: 'Microphone is busy or used by another app.',
+      transcribeError: 'Audio transcription is unavailable right now. Please try again.',
+      voiceAudioEmpty: 'No audio captured. Speak clearly and try again.',
     },
   },
 };

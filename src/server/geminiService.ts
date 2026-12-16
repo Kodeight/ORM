@@ -54,8 +54,8 @@ export function getGeminiConfigState(): {
     configured,
     model: getGeminiModel(),
     message: configured
-      ? `Gemini prêt (modèle ${getGeminiModel()}).`
-      : 'GEMINI_API_KEY non configurée côté serveur. Les fonctions de gestion restent disponibles sans analyse IA.',
+      ? 'Assistant IA ORM prêt.'
+      : 'Service IA non configuré côté serveur. Les fonctions de gestion restent disponibles sans analyse IA.',
   };
 }
 
@@ -90,21 +90,21 @@ function classifyProviderError(err: any): GeminiError {
   }
   if (status === 401 || status === 403 || msg.includes('api key not valid') || msg.includes('invalid api key')) {
     if (msg.includes('quota')) {
-      return new GeminiError('GEMINI_QUOTA_EXHAUSTED', 'Quota Gemini épuisé. Réessayez plus tard.', false);
+      return new GeminiError('GEMINI_QUOTA_EXHAUSTED', 'Quota IA temporairement épuisé. Réessayez plus tard.', false);
     }
-    return new GeminiError('GEMINI_AUTH_FAILED', 'Authentification Gemini refusée. Vérifiez la configuration serveur.', false);
+    return new GeminiError('GEMINI_AUTH_FAILED', 'Authentification du service IA refusée. Vérifiez la configuration serveur.', false);
   }
   if (status === 429 || msg.includes('rate limit') || msg.includes('too many requests')) {
-    return new GeminiError('GEMINI_RATE_LIMITED', 'Limite de requêtes Gemini atteinte. Réessayez dans un instant.', true);
+    return new GeminiError('GEMINI_RATE_LIMITED', 'Limite de requêtes IA atteinte. Réessayez dans un instant.', true);
   }
   if (msg.includes('quota')) {
-    return new GeminiError('GEMINI_QUOTA_EXHAUSTED', 'Quota Gemini épuisé. Réessayez plus tard.', false);
+    return new GeminiError('GEMINI_QUOTA_EXHAUSTED', 'Quota IA temporairement épuisé. Réessayez plus tard.', false);
   }
   if (typeof status === 'number' && status >= 500) {
-    return new GeminiError('GEMINI_UNAVAILABLE', 'Service Gemini temporairement indisponible.', true);
+    return new GeminiError('GEMINI_UNAVAILABLE', 'Service IA temporairement indisponible.', true);
   }
   // Never forward raw provider text (may contain sensitive details).
-  return new GeminiError('GEMINI_UNAVAILABLE', 'Service Gemini temporairement indisponible.', true);
+  return new GeminiError('GEMINI_UNAVAILABLE', 'Service IA temporairement indisponible.', true);
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +349,7 @@ async function defaultGenerate(args: {
   if (!apiKey) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Analyse IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Analyse IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -450,7 +450,7 @@ export async function analyzeRequest(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Analyse IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Analyse IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -507,7 +507,7 @@ export async function explainSchedulingOutcome(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Explication IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Explication IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -627,7 +627,7 @@ export async function parseSearchQuery(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Recherche IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Recherche IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -735,7 +735,7 @@ export async function suggestGroupMatch(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Suggestion IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Suggestion IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -772,7 +772,7 @@ export async function summarizeWorkload(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Résumé IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Résumé IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -1125,7 +1125,10 @@ STRICT GROUNDING & ACCURACY RULES:
    - Always format replies in clean, scannable GitHub-Flavored Markdown (GFM) with real line breaks and blank lines between blocks — NEVER compress multi-point information, schedules, requests, or options into a single wall-of-text paragraph.
    - Organize explanations with clear section headings (\`### ...\`), concise bullet points (\`- ...\`), and **bold** highlights for key operational terms (student names, group codes like **A1D**, dates, times, teachers, and statuses).
    - Whenever listing, summarizing, or comparing 2 or more student requests, missed lessons, Planning sessions, schedules, or make-up slot options, render a clean Markdown table (\`| Col 1 | Col 2 | ... |\` + separator row \`| --- | --- | ... |\`) with concise prose around it.
-   - Exception: if \`search_planning\` returns \`totalMatches: 0\` with \`exactMatch: true\` under rule 2, still output ONLY the exact empty-result message without nearby substitutes.${voiceFormattingRule}`;
+   - Exception: if \`search_planning\` returns \`totalMatches: 0\` with \`exactMatch: true\` under rule 2, still output ONLY the exact empty-result message without nearby substitutes.${voiceFormattingRule}
+9. BRANDING & CONFIDENTIALITY RULE:
+   - You are exclusively the official ODAK Rattrapage Manager (ORM) Assistant built for ODAK Akademie.
+   - NEVER reveal, mention, or refer to underlying AI providers, third-party model names, APIs, or vendors (such as Google, Gemini, PaLM, OpenAI, or internal model identifiers) anywhere in your responses, even if asked directly.`;
 }
 
 function makeAbortError(): Error {
@@ -1149,7 +1152,7 @@ async function defaultAgentProviderStep(args: {
   if (!apiKey) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Assistant IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Assistant IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -1275,7 +1278,7 @@ export async function runORMAgentTurn(params: {
   if (!process.env.GEMINI_API_KEY?.trim() && !params.agentGenerate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Assistant IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Assistant IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -1508,6 +1511,33 @@ export type AudioTranscribeGenerateFn = (args: {
 
 const MAX_AUDIO_BASE64_LEN = 16 * 1024 * 1024; // ~12MB binary audio limit
 
+export function normalizeServerAudioMimeType(rawMimeType?: string): string {
+  const base = String(rawMimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  if (base === 'video/mp4' || base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/mp4a-latm') {
+    return 'audio/mp4';
+  }
+  if (base === 'audio/x-aac') return 'audio/aac';
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/mp3' || base === 'audio/x-mpeg') return 'audio/mpeg';
+  if (base === 'video/webm') return 'audio/webm';
+  return base || 'audio/webm';
+}
+
+async function raceWithOptionalTimeout<T>(task: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!(timeoutMs > 0)) return task;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function transcribeVoiceAudio(
   audioBase64: string,
   mimeType: string,
@@ -1520,15 +1550,15 @@ export async function transcribeVoiceAudio(
   if (cleanB64.length > MAX_AUDIO_BASE64_LEN) {
     throw new GeminiError('GEMINI_BAD_RESPONSE', 'Enregistrement audio trop volumineux (max 12 Mo).', false);
   }
-  const normMime = String(mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
-  if (!normMime.startsWith('audio/') && normMime !== 'video/webm') {
+  const normMime = normalizeServerAudioMimeType(mimeType);
+  if (!normMime.startsWith('audio/')) {
     throw new GeminiError('GEMINI_BAD_RESPONSE', `Format audio non pris en charge (${normMime}).`, false);
   }
 
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Transcription vocale indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Transcription vocale indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -1558,52 +1588,110 @@ export async function transcribeVoiceAudio(
   }
 
   const apiKey = process.env.GEMINI_API_KEY!.trim();
-  const ai = createGeminiClient(apiKey);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const audioAi = getTtsAiClient(apiKey);
+  let lastError: any = null;
+
+  // 1. Primary path: dedicated v1beta transcription via Interactions API
   try {
-    const task = ai.models.generateContent({
-      model: TRANSCRIBE_GEMINI_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { inlineData: { data: cleanB64, mimeType: normMime } },
-            { text: prompt },
-          ],
-        },
-      ],
-    });
-    const result =
-      timeoutMs > 0
-        ? await Promise.race([
-            task,
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), timeoutMs);
-            }),
-          ])
-        : await task;
-    const text =
-      typeof (result as any)?.text === 'string'
-        ? (result as any).text
-        : String(
-            (result as any)?.candidates?.[0]?.content?.parts
-              ?.map((p: any) => p.text || '')
-              .join('') || ''
-          );
-    const transcript = text.trim();
-    if (!transcript) {
-      throw new GeminiError('GEMINI_BAD_RESPONSE', 'Aucune parole détectée dans l’enregistrement.', false);
+    const interaction = await raceWithOptionalTimeout(
+      audioAi.interactions.create({
+        model: TRANSCRIBE_GEMINI_MODEL,
+        input: [
+          {
+            type: 'audio',
+            data: cleanB64,
+            mime_type: normMime,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        store: false,
+      } as any),
+      timeoutMs > 0 ? timeoutMs : 20000
+    );
+    const outputText =
+      typeof (interaction as any)?.output_text === 'string'
+        ? (interaction as any).output_text
+        : Array.isArray((interaction as any)?.outputs)
+        ? (interaction as any).outputs
+            .map((o: any) => (o?.type === 'text' && typeof o?.text === 'string' ? o.text : ''))
+            .join('')
+        : '';
+    const transcript = String(outputText || '').trim();
+    if (transcript) {
+      return { transcript, model: TRANSCRIBE_GEMINI_MODEL };
     }
-    return { transcript, model: TRANSCRIBE_GEMINI_MODEL };
   } catch (err: any) {
-    if (err instanceof GeminiError) throw err;
+    if (isAuthError(err)) {
+      throw classifyProviderError(err);
+    }
     if (String(err?.message).includes('gemini-timeout-aborted')) {
       throw new GeminiError('GEMINI_TIMEOUT', 'Délai de transcription vocale dépassé.', true);
     }
-    throw classifyProviderError(err);
-  } finally {
-    if (timer) clearTimeout(timer);
+    lastError = err;
+    console.warn('[audio/transcribe] primary v1beta interactions failed, falling back:', String(err?.message || err || 'unknown'));
   }
+
+  // 2. Resilient fallback: reuse exact working text-chat client & multimodal models
+  const ai = createGeminiClient(apiKey);
+  const candidateModels = buildFallbackModels(getGeminiModel());
+  for (let idx = 0; idx < candidateModels.length; idx++) {
+    const modelToTry = candidateModels[idx];
+    const hasMore = idx < candidateModels.length - 1;
+    const effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : hasMore ? 12000 : 25000;
+    try {
+      const result = await raceWithOptionalTimeout(
+        ai.models.generateContent({
+          model: modelToTry,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { data: cleanB64, mimeType: normMime } },
+                { text: prompt },
+              ],
+            },
+          ],
+          config: {
+            ...buildModelSpecificConfig(modelToTry),
+          } as any,
+        }),
+        effectiveTimeoutMs
+      );
+      clearModelCooldown(modelToTry);
+      const text =
+        typeof (result as any)?.text === 'string'
+          ? (result as any).text
+          : String(
+              (result as any)?.candidates?.[0]?.content?.parts
+                ?.map((p: any) => p.text || '')
+                .join('') || ''
+            );
+      const transcript = text.trim();
+      if (!transcript) {
+        throw new GeminiError('GEMINI_BAD_RESPONSE', 'Aucune parole détectée dans l’enregistrement.', false);
+      }
+      return { transcript, model: modelToTry };
+    } catch (err: any) {
+      if (err instanceof GeminiError) throw err;
+      lastError = err;
+      if (shouldFallbackProviderError(err) && hasMore) {
+        markModelCoolingDown(modelToTry);
+        continue;
+      }
+      if (shouldFallbackProviderError(err)) {
+        markModelCoolingDown(modelToTry);
+      }
+      break;
+    }
+  }
+
+  if (String(lastError?.message).includes('gemini-timeout-aborted')) {
+    throw new GeminiError('GEMINI_TIMEOUT', 'Délai de transcription vocale dépassé.', true);
+  }
+  throw classifyProviderError(lastError);
 }
 
 // ---------------------------------------------------------------------------
@@ -1701,7 +1789,7 @@ export async function synthesizeVoiceSpeech(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generateTts) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Synthèse vocale indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Synthèse vocale indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -1737,42 +1825,94 @@ export async function synthesizeVoiceSpeech(
 
   const apiKey = process.env.GEMINI_API_KEY!.trim();
   const ttsAi = getTtsAiClient(apiKey);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastError: any = null;
+
+  // 1. Primary path: v1beta Interactions API with response_format: { type: 'audio' }
   try {
-    const task = ttsAi.models.generateContent({
-      model: TTS_GEMINI_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: speechText,
-              speechMetadata: {
+    const interaction = await raceWithOptionalTimeout(
+      ttsAi.interactions.create({
+        model: TTS_GEMINI_MODEL,
+        input: [
+          {
+            type: 'text',
+            text: speechText,
+            annotations: [
+              {
+                type: 'speech_metadata',
                 style,
               },
-            } as any,
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: lang === 'en' ? 'en-US' : 'fr-FR',
+              voice: voiceName,
+            },
           ],
         },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
-          },
-        },
-      } as any,
-    });
+        store: false,
+      } as any),
+      timeoutMs
+    );
 
-    const result =
-      timeoutMs > 0
-        ? await Promise.race([
-            task,
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('gemini-timeout-aborted')), timeoutMs);
-            }),
-          ])
-        : await task;
+    const outAudio = (interaction as any)?.output_audio;
+    const outputItemAudio = Array.isArray((interaction as any)?.outputs)
+      ? (interaction as any).outputs.find((o: any) => o?.type === 'audio' && o?.data)
+      : null;
+    const audioBase64 = String(outAudio?.data || outputItemAudio?.data || '').trim();
+    const mimeType =
+      String(outAudio?.mime_type || outputItemAudio?.mime_type || 'audio/wav').trim() ||
+      'audio/wav';
+
+    if (audioBase64) {
+      return {
+        audioBase64,
+        mimeType,
+        speechText,
+        model: TTS_GEMINI_MODEL,
+      };
+    }
+  } catch (err: any) {
+    if (isAuthError(err)) {
+      throw classifyProviderError(err);
+    }
+    if (String(err?.message).includes('gemini-timeout-aborted')) {
+      throw new GeminiError('GEMINI_TIMEOUT', 'Délai de synthèse vocale dépassé.', true);
+    }
+    lastError = err;
+    console.warn('[audio/tts] primary v1beta interactions failed:', String(err?.message || err || 'unknown'));
+  }
+
+  // 2. Secondary fallback via v1beta models.generateContent
+  try {
+    const result = await raceWithOptionalTimeout(
+      ttsAi.models.generateContent({
+        model: TTS_GEMINI_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: speechText,
+                speechMetadata: { style },
+              } as any,
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        } as any,
+      }),
+      timeoutMs
+    );
 
     const parts: any[] = (result as any)?.candidates?.[0]?.content?.parts || [];
     const audioPart = parts.find((p) => p?.inlineData?.data);
@@ -1791,13 +1931,12 @@ export async function synthesizeVoiceSpeech(
     };
   } catch (err: any) {
     if (err instanceof GeminiError) throw err;
-    if (String(err?.message).includes('gemini-timeout-aborted')) {
+    const targetErr = err || lastError;
+    if (String(targetErr?.message).includes('gemini-timeout-aborted')) {
       throw new GeminiError('GEMINI_TIMEOUT', 'Délai de synthèse vocale dépassé.', true);
     }
-    console.warn('[gemini/tts] synthesis error:', String(err?.message || err || 'unknown'));
-    throw classifyProviderError(err);
-  } finally {
-    if (timer) clearTimeout(timer);
+    console.warn('[audio/tts] synthesis error:', String(targetErr?.message || targetErr || 'unknown'));
+    throw classifyProviderError(targetErr);
   }
 }
 
@@ -1967,7 +2106,7 @@ export async function treatRequestWithAI(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Traitement IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Traitement IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
@@ -2144,7 +2283,7 @@ export async function treatMultiLessonWithAI(
   if (!process.env.GEMINI_API_KEY?.trim() && !opts?.generate) {
     throw new GeminiError(
       'GEMINI_NOT_CONFIGURED',
-      'Traitement IA indisponible : GEMINI_API_KEY non configurée côté serveur.',
+      'Traitement IA indisponible : service IA non configuré côté serveur.',
       false
     );
   }
