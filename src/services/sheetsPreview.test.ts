@@ -3,7 +3,12 @@
  * Locks physical source-row identity through preview mapping: filtering or
  * normalization must never renumber records (the row-224 vs rows-2/3/4 class).
  */
-import { mapSheetRowsToPreview, previewRowToRequest } from './sheetsPreview.ts';
+import {
+  extractCefrLevel,
+  extractExplicitLessonNumber,
+  mapSheetRowsToPreview,
+  previewRowToRequest,
+} from './sheetsPreview.ts';
 
 export interface SheetsPreviewTestSummary {
   passed: number;
@@ -480,6 +485,43 @@ export function runSheetsPreviewTests(): SheetsPreviewTestSummary {
       integrityRows.rows[3]?.missedDates?.join(',') === '2026-11-29' &&
       integrityRows.rows[3]?.dateValidationStatus === 'AMBIGUOUS' &&
       builtMixed.missedDates?.join(',') === '2026-11-29'
+  );
+
+  // (J) CEFR extraction (A1-B2 only, no C1/C2, no A1 default) & direct lesson number parsing.
+  check(
+    'extractCefrLevel extracts A1-B2 from raw level or unmatched group, excludes C1/C2, and never defaults to A1',
+    extractCefrLevel('', 'UNMATCHED-B2G') === 'B2' &&
+      extractCefrLevel('A 2.1', '') === 'A2.1' &&
+      extractCefrLevel('C1', 'C2-GRP') === '' &&
+      extractCefrLevel('', 'UnknownGroup') === ''
+  );
+  check(
+    'extractExplicitLessonNumber parses explicit lesson number ("Lektion 7" -> 7) without shifting',
+    extractExplicitLessonNumber('Lektion 7') === 7 &&
+      extractExplicitLessonNumber('2026-10-06 L4') === 4 &&
+      extractExplicitLessonNumber('B2G') === 0
+  );
+  const explicitNumReport = mapSheetRowsToPreview(
+    [
+      { rowNumber: 1, values: ['Nom', 'Niveau', 'Groupe', 'Cours manqué', 'Date du cours raté'], isTreated: false },
+      { rowNumber: 2, values: ['Amine', '', 'UNMATCHED-B2X', 'Lektion 7', '29/11/2026'], isTreated: false },
+      { rowNumber: 3, values: ['Nour', 'C1', 'C1-GRP', 'Lektion 3', '29/11/2026'], isTreated: false },
+    ],
+    'DEC26'
+  );
+  const builtAmine = previewRowToRequest(explicitNumReport.rows[0], {
+    sessionId: 'sess-dec',
+    sessionShortCode: 'DEC26',
+    performedBy: 'test',
+    tabLabel: 'tab',
+  });
+  check(
+    'Preview + previewRowToRequest preserve missedLessonNumber=7, raw date, and inferred B2 level on unmatched group',
+    explicitNumReport.rows[0]?.level === 'B2' &&
+      builtAmine.level === 'B2' &&
+      builtAmine.missedLessonNumber === 7 &&
+      builtAmine.missedDateRaw === '29/11/2026' &&
+      explicitNumReport.rows[1]?.level === ''
   );
 
   return { passed, failed, logs };

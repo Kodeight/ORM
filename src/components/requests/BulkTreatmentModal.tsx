@@ -402,6 +402,24 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     return rawLesson ? displayLessonTitle(rawLesson, row.request.missedDate, row.request.missedDateRaw) : '';
   };
 
+  const selectedPlannedDate = (row: RowState): string => {
+    if (row.selected && row.data) {
+      if (row.selected.kind === 'slot') {
+        const c = row.data.candidates.find((x) => x.slotId === row.selected!.id);
+        if (c?.date) return c.date;
+      } else {
+        const c = row.data.planningCandidates?.find((x) => x.lessonId === row.selected!.id);
+        if (c?.date) return c.date;
+      }
+    }
+    return (
+      row.request.scheduledDate ||
+      row.request.confirmedLesson?.date ||
+      row.request.confirmedLessons?.[0]?.date ||
+      ''
+    );
+  };
+
   const resolvedGroupHint = (row: RowState): string | null => {
     const state = row.data?.groupMatch?.state;
     const cand = row.data?.groupMatch?.candidates?.[0];
@@ -588,7 +606,16 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                             {missedLabel(row) && (
                               <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
                             )}
-                            <span className="block text-[11px] text-neutral-400 font-mono">{rawSubmittedDate(row.request) || '—'}</span>
+                            <span className="block text-[11px] text-neutral-400 font-mono">
+                              {rawSubmittedDate(row.request)
+                                ? `${t.requests.requestedDateShort} ${rawSubmittedDate(row.request)}`
+                                : '—'}
+                            </span>
+                            {selectedPlannedDate(row) && (
+                              <span className="block text-[11px] text-emerald-300 font-mono">
+                                {t.requests.plannedDateShort} {selectedPlannedDate(row)}
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-2">{proposedSelect(row)}</td>
                           <td className="px-3 py-2">{statusBadge(row)}</td>
@@ -624,7 +651,16 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                         {missedLabel(row) && (
                           <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
                         )}
-                        <p className="text-[11px] text-neutral-400 font-mono">{rawSubmittedDate(row.request) || '—'}</p>
+                        <p className="text-[11px] text-neutral-400 font-mono">
+                          {rawSubmittedDate(row.request)
+                            ? `${t.requests.requestedDateShort} ${rawSubmittedDate(row.request)}`
+                            : '—'}
+                        </p>
+                        {selectedPlannedDate(row) && (
+                          <p className="text-[11px] text-emerald-300 font-mono">
+                            {t.requests.plannedDateShort} {selectedPlannedDate(row)}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">

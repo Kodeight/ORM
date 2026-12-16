@@ -36,6 +36,7 @@ import {
 import {
   distinctGroups,
   distinctTeachers,
+  extractExplicitLessonNumber,
   formatGroupWithLevel,
   isSameStudent,
   levelsCompatible,
@@ -59,6 +60,7 @@ import {
   parseStudentPreferredAfter,
   parseStudentPreferredDate,
   rangesOverlap,
+  resolveEffectiveLevel,
 } from './treatmentRoutes.ts';
 import {
   isoWeekdayFromDate,
@@ -292,34 +294,56 @@ export function decomposeRequestMissedLessons(
     .map((s) => s.trim())
     .filter((s) => Boolean(s) && !isGenericLessonTitle(s));
 
+  const effectiveLevel = resolveEffectiveLevel(req);
   const resolvedSet = new Set(resolvedGroups.map((g) => g.toLowerCase()));
-  const levelScoped = scopedTimetable.filter((l) => levelsCompatible(l.level, req.level));
+  const levelScoped = effectiveLevel
+    ? scopedTimetable.filter((l) => levelsCompatible(l.level, effectiveLevel))
+    : [];
   const ownScoped =
     resolvedSet.size > 0
       ? levelScoped.filter((l) => resolvedSet.has((l.groupName || '').toLowerCase()))
       : levelScoped;
 
   const pushMatchedDate = (isoDate: string, rawSeg?: string, hintTitle?: string) => {
+    const explicitTitle = (hintTitle || (!req.missedLessonFromDate ? req.missedLessonTitle : '') || '').trim();
+    const explicitNum =
+      req.missedLessonNumber > 0
+        ? req.missedLessonNumber
+        : explicitTitle
+          ? extractExplicitLessonNumber(explicitTitle)
+          : 0;
+    const explicitIdentity =
+      explicitTitle || explicitNum > 0
+        ? lessonIdentity(explicitNum > 0 ? explicitNum : undefined, explicitTitle)
+        : null;
+
     const daySlots = ownScoped.filter((l) => normalizeIso(l.date) === isoDate);
     // If student specified exact group and group has no lesson on that date, fallback ONLY if group was unresolved
-    const matchedSlots =
+    const rawMatchedSlots =
       daySlots.length > 0
         ? daySlots
         : resolvedSet.size === 0
           ? levelScoped.filter((l) => normalizeIso(l.date) === isoDate)
           : [];
+    // Never overwrite the student's explicitly requested lesson (e.g., Lektion 7) with a different lesson (e.g., Lektion 6)
+    const matchedSlots = explicitIdentity
+      ? rawMatchedSlots.filter((slot) =>
+          lessonIdentitiesMatch(
+            lessonIdentity(slot.lessonNumber, slot.lessonTitle || ''),
+            explicitIdentity
+          )
+        )
+      : rawMatchedSlots;
 
     if (matchedSlots.length === 0) {
-      const explicitTitle = (hintTitle || (!req.missedLessonFromDate ? req.missedLessonTitle : '') || '').trim();
-      const explicitIdentity = explicitTitle ? lessonIdentity(req.missedLessonNumber, explicitTitle) : null;
       if (explicitIdentity) {
         units.push({
           missedIndex: units.length,
           kind: 'RESOLVED',
           missedDate: isoDate,
           missedDateRaw: rawSeg || isoDate,
-          missedLessonTitle: explicitTitle,
-          missedLessonNumber: req.missedLessonNumber > 0 ? req.missedLessonNumber : undefined,
+          missedLessonTitle: explicitTitle || (explicitNum > 0 ? `Leçon ${explicitNum}` : 'Cours'),
+          missedLessonNumber: explicitNum > 0 ? explicitNum : undefined,
           lessonIdentity: explicitIdentity,
         });
         return;
@@ -333,8 +357,8 @@ export function decomposeRequestMissedLessons(
         reasonCode: 'NO_LESSON_IN_PLANNING',
         reason:
           lang === 'en'
-            ? `No Planning session found for ${resolvedGroups[0] || req.level} on ${isoDate}.`
-            : `Aucune séance trouvée dans le planning pour ${resolvedGroups[0] || req.level} le ${isoDate}.`,
+            ? `No Planning session found for ${resolvedGroups[0] || effectiveLevel || req.level} on ${isoDate}.`
+            : `Aucune séance trouvée dans le planning pour ${resolvedGroups[0] || effectiveLevel || req.level} le ${isoDate}.`,
       });
       return;
     }
@@ -348,11 +372,11 @@ export function decomposeRequestMissedLessons(
         missedDate: isoDate,
         missedDateRaw: rawSeg || isoDate,
         missedLessonId: slot.id,
-        missedLessonTitle: lTitle || hintTitle || (!req.missedLessonFromDate ? req.missedLessonTitle : '') || 'Cours',
-        missedLessonNumber: lNum,
+        missedLessonTitle: explicitTitle || lTitle || 'Cours',
+        missedLessonNumber: explicitNum > 0 ? explicitNum : lNum,
         missedGroupName: slot.groupName,
         missedTeacherName: slot.teacherName,
-        lessonIdentity: lessonIdentity(lNum, lTitle) || lessonIdentity(req.missedLessonNumber, req.missedLessonTitle),
+        lessonIdentity: explicitIdentity || lessonIdentity(lNum, lTitle),
       });
     }
   };
@@ -411,17 +435,32 @@ export function decomposeRequestMissedLessons(
   }
 
   // No dates provided — attempt exact lesson lookup by title/number(s) in regular group
-  if (titleCandidates.length > 0 || req.missedLessonNumber > 0) {
-    const titlesToCheck = titleCandidates.length > 0 ? titleCandidates : [req.missedLessonTitle || `Leçon ${req.missedLessonNumber}`];
+  // or preserve explicit lesson identity for level-wide candidate search
+  const explicitNumFallback =
+    req.missedLessonNumber > 0
+      ? req.missedLessonNumber
+      : !req.missedLessonFromDate
+        ? extractExplicitLessonNumber(req.missedLessonTitle || '')
+        : 0;
+  if (titleCandidates.length > 0 || explicitNumFallback > 0) {
+    const titlesToCheck =
+      titleCandidates.length > 0
+        ? titleCandidates
+        : [(!req.missedLessonFromDate ? req.missedLessonTitle : '') || `Leçon ${explicitNumFallback}`];
     for (const titleText of titlesToCheck) {
       const parsedQ = parseLessonQuery(titleText);
-      const id = lessonIdentity(req.missedLessonNumber, titleText);
-      const matches = ownScoped.filter((l) => {
-        if (parsedQ.isLessonQuery) {
-          return parsedQ.specifiers.every((spec) => textMatchesLessonSpecifier(l.lessonTitle || '', spec));
-        }
-        return id ? lessonIdentitiesMatch(lessonIdentity(l.lessonNumber, l.lessonTitle || ''), id) : false;
-      });
+      const titleNum = extractExplicitLessonNumber(titleText);
+      const effectiveNum = titleNum > 0 ? titleNum : explicitNumFallback;
+      const id = lessonIdentity(effectiveNum > 0 ? effectiveNum : undefined, titleText);
+      const matches =
+        resolvedSet.size > 0
+          ? ownScoped.filter((l) => {
+              if (parsedQ.isLessonQuery) {
+                return parsedQ.specifiers.every((spec) => textMatchesLessonSpecifier(l.lessonTitle || '', spec));
+              }
+              return id ? lessonIdentitiesMatch(lessonIdentity(l.lessonNumber, l.lessonTitle || ''), id) : false;
+            })
+          : [];
       const distinctDates = [...new Set(matches.map((m) => normalizeIso(m.date)).filter(Boolean))];
       if (distinctDates.length === 1) {
         const hit = matches.find((m) => normalizeIso(m.date) === distinctDates[0])!;
@@ -431,10 +470,19 @@ export function decomposeRequestMissedLessons(
           missedDate: distinctDates[0],
           missedLessonId: hit.id,
           missedLessonTitle: hit.lessonTitle || titleText,
-          missedLessonNumber: hit.lessonNumber,
+          missedLessonNumber: effectiveNum > 0 ? effectiveNum : hit.lessonNumber,
           missedGroupName: hit.groupName,
           missedTeacherName: hit.teacherName,
-          lessonIdentity: lessonIdentity(hit.lessonNumber, hit.lessonTitle || '') || id,
+          lessonIdentity: id || lessonIdentity(hit.lessonNumber, hit.lessonTitle || ''),
+        });
+      } else if (id) {
+        // Explicit lesson identity parsed from student's own input (even without a date or Planning group match)
+        units.push({
+          missedIndex: units.length,
+          kind: 'RESOLVED',
+          missedLessonTitle: titleText,
+          missedLessonNumber: effectiveNum > 0 ? effectiveNum : undefined,
+          lessonIdentity: id,
         });
       } else if (distinctDates.length > 1) {
         units.push({
@@ -455,8 +503,8 @@ export function decomposeRequestMissedLessons(
           reasonCode: 'NO_LESSON_IN_PLANNING',
           reason:
             lang === 'en'
-              ? `No Planning session matches "${titleText}" for ${resolvedGroups[0] || req.level}.`
-              : `Aucune séance du planning ne correspond à « ${titleText} » pour ${resolvedGroups[0] || req.level}.`,
+              ? `No Planning session matches "${titleText}" for ${resolvedGroups[0] || effectiveLevel || req.level}.`
+              : `Aucune séance du planning ne correspond à « ${titleText} » pour ${resolvedGroups[0] || effectiveLevel || req.level}.`,
         });
       }
     }
@@ -593,7 +641,8 @@ function buildEligibleCandidatesForUnit(args: {
     preferredAfter,
   } = args;
 
-  const reqBase = baseLevel(req.level);
+  const effectiveLevel = resolveEffectiveLevel(req);
+  const reqBase = baseLevel(effectiveLevel);
   const sessStart = normalizeIso(session.startDate);
   const sessEnd = normalizeIso(session.endDate);
   const ownSet = new Set(resolvedGroups.map((g) => g.toLowerCase()));
@@ -641,7 +690,7 @@ function buildEligibleCandidatesForUnit(args: {
 
   for (const s of scopedSlots) {
     if (s.isActive === false) continue;
-    if (!reqBase || !levelsCompatible(s.level, req.level)) continue;
+    if (!reqBase || !levelsCompatible(s.level, effectiveLevel)) continue;
     const linked = s.lessonId ? timetableById.get(s.lessonId) : undefined;
     const rawSlotTitle = (s.lessonTitle || '').trim();
     const resolvedTitle =
@@ -675,7 +724,7 @@ function buildEligibleCandidatesForUnit(args: {
   }
 
   for (const l of scopedTimetable) {
-    if (!reqBase || !levelsCompatible(l.level, req.level)) continue;
+    if (!reqBase || !levelsCompatible(l.level, effectiveLevel)) continue;
     const maxCap = typeof l.maxCapacity === 'number' && l.maxCapacity > 0 ? l.maxCapacity : undefined;
     const baseOcc = typeof l.currentCapacity === 'number' && l.currentCapacity >= 0 ? l.currentCapacity : 0;
     const booked = baseOcc + (tracker.lessonBooked.get(l.id) || 0);
@@ -688,7 +737,7 @@ function buildEligibleCandidatesForUnit(args: {
       dayName: l.dayName,
       startTime: l.startTime,
       endTime: l.endTime,
-      groupLabel: formatGroupWithLevel(l.groupName, l.level || req.level) || l.groupName,
+      groupLabel: formatGroupWithLevel(l.groupName, l.level || effectiveLevel) || l.groupName,
       rawGroupName: l.groupName,
       teacherName: l.teacherName,
       lessonTitle: l.lessonTitle || '',
@@ -1090,7 +1139,9 @@ export async function treatRequestAutomatically(
     const todayISO = getTodayInAlgiers(opts?.referenceDate);
     const scopedTimetable = data.timetable.filter((t) => t.schoolSessionId === target.schoolSessionId);
     const scopedSlots = data.slots.filter((s) => s.schoolSessionId === target.schoolSessionId);
-    const groupMatch = resolveGroupAgainstPlanning(target, scopedTimetable, session);
+    const effectiveLevel = resolveEffectiveLevel(target);
+    const effectiveTarget = effectiveLevel !== target.level ? { ...target, level: effectiveLevel } : target;
+    const groupMatch = resolveGroupAgainstPlanning(effectiveTarget, scopedTimetable, session);
     const resolvedGroups =
       groupMatch.state === 'exact' || groupMatch.state === 'normalized' || groupMatch.state === 'ambiguous'
         ? groupMatch.candidates
@@ -1099,13 +1150,13 @@ export async function treatRequestAutomatically(
 
     const sessionGroups = distinctGroups(scopedTimetable);
     const sessionTeachers = distinctTeachers(scopedTimetable);
-    const constraints = parseStudentMakeupConstraints(target, sessionGroups, sessionTeachers, opts?.referenceDate);
-    const preferredDate = parseStudentPreferredDate(target, opts?.referenceDate);
-    const preferredAfter = parseStudentPreferredAfter(target, opts?.referenceDate);
+    const constraints = parseStudentMakeupConstraints(effectiveTarget, sessionGroups, sessionTeachers, opts?.referenceDate);
+    const preferredDate = parseStudentPreferredDate(effectiveTarget, opts?.referenceDate);
+    const preferredAfter = parseStudentPreferredAfter(effectiveTarget, opts?.referenceDate);
 
     // Decompose into every individual missed lesson (1..N)
     const allUnits = decomposeRequestMissedLessons(
-      target,
+      effectiveTarget,
       scopedTimetable,
       resolvedGroups,
       session,
@@ -1169,7 +1220,7 @@ export async function treatRequestAutomatically(
 
       const ev = buildEligibleCandidatesForUnit({
         unit,
-        req: target,
+        req: effectiveTarget,
         session,
         scopedTimetable,
         scopedSlots,

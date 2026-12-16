@@ -247,6 +247,14 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
               </span>
             </div>
           )}
+          {(request.scheduledDate || request.confirmedLesson?.date || request.confirmedLessons?.[0]?.date) && (
+            <div className="flex justify-between gap-3">
+              <span className="text-neutral-400">{t.requests.plannedDateShort}</span>
+              <span className="font-semibold font-mono text-emerald-300 text-right">
+                {request.scheduledDate || request.confirmedLesson?.date || request.confirmedLessons?.[0]?.date}
+              </span>
+            </div>
+          )}
           {request.reason && (
             <div className="flex justify-between gap-3">
               <span className="text-neutral-400">{t.requests.absenceReason}</span>
@@ -473,7 +481,7 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                   <summary className="cursor-pointer font-semibold text-neutral-300">{t.treatment.diagnosticTitle}</summary>
                   <div className="mt-1.5 space-y-0.5 font-mono">
                     <p>{t.treatment.diagnosticGroups} {data.diagnostics.resolvedGroups.join(', ') || '—'} ({data.diagnostics.groupCandidates})</p>
-                    <p>{t.treatment.diagnosticMissed} {data.diagnostics.missedFound ? (data.diagnostics.missedIdentity || '?') : t.treatment.lessonUnresolved}</p>
+                    <p>{t.treatment.diagnosticMissed} {data.diagnostics.missedFound || data.diagnostics.missedIdentity ? (data.diagnostics.missedIdentity || '?') : t.treatment.lessonUnresolved}</p>
                     <p>{t.treatment.diagnosticPlanning} {data.diagnostics.planningEligible}/{data.diagnostics.planningPool} ({t.treatment.diagnosticLessons} {data.diagnostics.timetableLessons})</p>
                     <p>{t.treatment.diagnosticStages} {data.diagnostics.levelOk} → {data.diagnostics.dateOk} → {data.diagnostics.identityOk}</p>
                     <p>{t.treatment.diagnosticSlots} {data.diagnostics.slotEligible}/{data.diagnostics.slotPool}</p>
@@ -487,6 +495,13 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                     {data.missedLesson.lessonTitle || t.treatment.lessonNotFound}
                     {typeof data.missedLesson.lessonNumber === 'number' && data.missedLesson.lessonNumber > 0 && (
                       <span className="text-neutral-300"> (n°{data.missedLesson.lessonNumber})</span>
+                    )}
+                  </span>
+                ) : data.missedIdentity ? (
+                  <span className="font-bold text-white">
+                    {(!request.missedLessonFromDate ? rawSubmittedLesson(request) : '') || data.missedIdentity}
+                    {typeof request.missedLessonNumber === 'number' && request.missedLessonNumber > 0 && (
+                      <span className="text-neutral-300"> (n°{request.missedLessonNumber})</span>
                     )}
                   </span>
                 ) : (
@@ -652,6 +667,13 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 <p className="font-bold text-sm">{aiTreatmentReason ? t.treatment.aiTreatedBanner : t.treatment.done}</p>
                 {aiSelectedLabel && <p className="font-semibold text-white">{aiSelectedLabel}</p>}
                 {aiTreatmentReason && <p className="text-emerald-100/90 leading-relaxed">{aiTreatmentReason}</p>}
+                {(rawSubmittedDate(done) || done.scheduledDate) && (
+                  <p className="font-mono text-emerald-100">
+                    {rawSubmittedDate(done) ? `${t.requests.requestedDateShort} ${rawSubmittedDate(done)}` : ''}
+                    {rawSubmittedDate(done) && done.scheduledDate ? ' · ' : ''}
+                    {done.scheduledDate ? `${t.requests.plannedDateShort} ${done.scheduledDate}` : ''}
+                  </p>
+                )}
                 <p className="font-mono">{contactLine(done)}</p>
               </div>
             )}

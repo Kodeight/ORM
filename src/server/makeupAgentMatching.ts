@@ -35,6 +35,7 @@ import {
   missedIdentityForRequest,
   parseStudentPreferredAfter,
   rangesOverlap,
+  resolveEffectiveLevel,
   resolveMissedLesson,
 } from './treatmentRoutes.ts';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../types/index.ts';
@@ -440,8 +441,11 @@ export function evaluateMakeupRequestForAgent(
   const sessionTeachers = distinctTeachers(scopedTimetable);
   const constraints = parseStudentMakeupConstraints(req, sessionGroups, sessionTeachers, opts?.referenceDate);
 
+  const effectiveLevel = resolveEffectiveLevel(req);
+  const effectiveReq = effectiveLevel !== req.level ? { ...req, level: effectiveLevel } : req;
+
   // Resolve original group against real Planning
-  const groupMatch = resolveGroupAgainstPlanning(req, scopedTimetable, session);
+  const groupMatch = resolveGroupAgainstPlanning(effectiveReq, scopedTimetable, session);
   const resolvedGroups =
     groupMatch.state === 'exact' || groupMatch.state === 'normalized'
       ? groupMatch.candidates
@@ -452,8 +456,8 @@ export function evaluateMakeupRequestForAgent(
   const ownLower = new Set(resolvedGroups.map((g) => g.toLowerCase()));
 
   // Resolve original missed lesson
-  const missedLesson = resolveMissedLesson(req, scopedTimetable, resolvedGroups, opts?.referenceDate);
-  const missedIdentity = missedIdentityForRequest(missedLesson, req);
+  const missedLesson = resolveMissedLesson(effectiveReq, scopedTimetable, resolvedGroups, opts?.referenceDate);
+  const missedIdentity = missedIdentityForRequest(missedLesson, effectiveReq);
   const missedLabel = missedLesson.found
     ? missedLesson.lessonTitle || req.missedLessonTitle || ''
     : !req.missedLessonFromDate
@@ -485,10 +489,10 @@ export function evaluateMakeupRequestForAgent(
 
   // Strictly filter candidate pool to active session + compatible student level BEFORE conflict checks
   // so cross-level lessons (e.g., A1 vs A2, B1 vs A2) never trigger false "Conflit xN" entries.
-  const reqBase = baseLevel(req.level);
+  const reqBase = baseLevel(effectiveLevel);
   const pool: RawPoolCandidate[] = [];
   for (const l of scopedTimetable) {
-    if (!reqBase || !levelsCompatible(l.level, req.level)) continue;
+    if (!reqBase || !levelsCompatible(l.level, effectiveLevel)) continue;
     const capVerified = typeof l.maxCapacity === 'number' && l.maxCapacity > 0 && typeof l.currentCapacity === 'number';
     const capFull = capVerified ? (l.currentCapacity as number) >= (l.maxCapacity as number) : false;
     pool.push({
@@ -510,7 +514,7 @@ export function evaluateMakeupRequestForAgent(
   }
   for (const s of scopedSlots) {
     if (!s.isActive) continue;
-    if (!reqBase || !levelsCompatible(s.level, req.level)) continue;
+    if (!reqBase || !levelsCompatible(s.level, effectiveLevel)) continue;
     const hasPositiveMax = typeof s.maxCapacity === 'number' && s.maxCapacity > 0;
     const capFull = hasPositiveMax && s.bookedCount >= s.maxCapacity;
     pool.push({
@@ -547,7 +551,7 @@ export function evaluateMakeupRequestForAgent(
     }
 
     // 4b. Level compatibility (already pre-filtered; guard against unexpected direct calls)
-    if (!reqBase || !levelsCompatible(cand.level, req.level)) {
+    if (!reqBase || !levelsCompatible(cand.level, effectiveLevel)) {
       continue;
     }
 

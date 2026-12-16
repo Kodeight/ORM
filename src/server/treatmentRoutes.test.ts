@@ -24,6 +24,7 @@ import {
   parseStudentPreferredDate,
   rangesOverlap,
   rankCandidatesWithPreference,
+  resolveEffectiveLevel,
   resolveMissedLesson,
   scopeTimetableForConflict,
   validatePlanningConfirm,
@@ -520,16 +521,16 @@ export function runTreatmentTests(): TreatmentTestSummary {
     { schoolSessionId: 'sess-b', groupName: 'MINE' },
   ];
   check(
-    'Conflict detection scoped to the student own group',
+    'Conflict detection scoped strictly to the student own group',
     scopeTimetableForConflict(tt, 'sess-a', ['mine']).length === 1
   );
   check(
-    'Unresolved group falls back to the full session timetable',
-    scopeTimetableForConflict(tt, 'sess-a', []).length === 2
+    'Unresolved group never borrows another group timetable for conflicts',
+    scopeTimetableForConflict(tt, 'sess-a', []).length === 0
   );
   check(
-    'Resolved group with no entries falls back safely',
-    scopeTimetableForConflict(tt, 'sess-a', ['GHOST']).length === 2
+    'Resolved group with no timetable rows returns empty conflict scope',
+    scopeTimetableForConflict(tt, 'sess-a', ['GHOST']).length === 0
   );
 
   // -- Planning extract for Gemini ----------------------------------------------
@@ -1510,6 +1511,87 @@ export function runTreatmentTests(): TreatmentTestSummary {
       (a1Out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-a1c-1900' && !c.eligible) &&
       (a1Out1.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-a1e-2100' && c.eligible) &&
       (a1Out2.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-a1e-2100' && c.eligible)
+  );
+
+  // -- Lesson number preservation ("Lektion 7" never shifted to "Lektion 6"), CEFR A1-B2 extraction & multi-student independence --
+  const regSess = { id: 'sess-reg', name: 'Session Régression', shortCode: 'REG', startDate: '2026-12-01', endDate: '2026-12-31', status: 'ACTIVE' as any, totalStudents: 0, totalRequests: 0 };
+  const regTimetable = [
+    // Student regular group had Lektion 6 on 2026-12-05 (different from explicit Lektion 7!)
+    { id: 'tt-reg-l6', schoolSessionId: 'sess-reg', groupId: 'g-b2a', groupName: 'B2A', level: 'B2', teacherId: 't1', teacherName: 'Prof 1', date: '2026-12-05', dayOfWeek: 6, dayName: 'Samedi', startTime: '18:00', endTime: '20:00', category: 'Lesson' as const, lessonNumber: 6, lessonTitle: 'Lektion 6' },
+    // Future B2 session for Lektion 7 (another group)
+    { id: 'tt-reg-l7-fut', schoolSessionId: 'sess-reg', groupId: 'g-b2b', groupName: 'B2B', level: 'B2', teacherId: 't2', teacherName: 'Prof 2', date: '2026-12-18', dayOfWeek: 5, dayName: 'Vendredi', startTime: '18:00', endTime: '20:00', category: 'Lesson' as const, lessonNumber: 7, lessonTitle: 'Lektion 7 : Alltag' },
+    // Future B2 session for Lektion 6 (must NOT be chosen for Lektion 7)
+    { id: 'tt-reg-l6-fut', schoolSessionId: 'sess-reg', groupId: 'g-b2c', groupName: 'B2C', level: 'B2', teacherId: 't3', teacherName: 'Prof 3', date: '2026-12-17', dayOfWeek: 4, dayName: 'Jeudi', startTime: '18:00', endTime: '20:00', category: 'Lesson' as const, lessonNumber: 6, lessonTitle: 'Lektion 6' },
+  ];
+  const reqExplicitL7 = baseRequest({
+    id: 'REQ-REG-L7',
+    schoolSessionId: 'sess-reg',
+    studentId: 'stu-reg-1',
+    studentName: 'Samira Ali',
+    studentPhone: '0555991101',
+    studentEmail: 'samira1@test.dz',
+    level: '',
+    regularGroupId: 'UNMATCHED-B2X',
+    submittedGroup: 'UNMATCHED-B2X',
+    missedDate: '2026-12-05',
+    missedDateRaw: '05/12/2026',
+    missedDates: ['2026-12-05'],
+    missedLessonNumber: 0,
+    missedLessonTitle: 'Lektion 7',
+    missedLessonFromDate: false,
+  });
+  const reqSecondSameL7 = baseRequest({
+    id: 'REQ-REG-L7-B',
+    schoolSessionId: 'sess-reg',
+    studentId: 'stu-reg-2',
+    studentName: 'Samira Ali',
+    studentPhone: '0555991102',
+    studentEmail: 'samira2@test.dz',
+    level: 'B2',
+    regularGroupId: 'B2A',
+    submittedGroup: 'B2A',
+    missedDate: '2026-12-05',
+    missedDateRaw: '05/12/2026',
+    missedDates: ['2026-12-05'],
+    missedLessonNumber: 7,
+    missedLessonTitle: 'Lektion 7',
+    missedLessonFromDate: false,
+  });
+  const missedCheck = resolveMissedLesson(
+    { ...reqExplicitL7, level: resolveEffectiveLevel(reqExplicitL7) },
+    regTimetable as any,
+    []
+  );
+  const explicitIdentity = missedIdentityForRequest(missedCheck, reqExplicitL7);
+  check(
+    'Explicit Lektion 7 is never overwritten by Lektion 6 on missed date, and effective level extracts B2 (never A1 or C1/C2)',
+    resolveEffectiveLevel(reqExplicitL7) === 'B2' &&
+      resolveEffectiveLevel(baseRequest({ level: 'C1', submittedGroup: 'C2A', regularGroupId: 'C2A' })) === '' &&
+      missedCheck.found === false &&
+      explicitIdentity === 'lesson:7'
+  );
+  const regData = {
+    schoolSessions: [regSess],
+    teachers: [],
+    students: [],
+    timetable: regTimetable as any,
+    slots: [],
+    requests: [reqExplicitL7, reqSecondSameL7],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: '2026-12-08T00:00:00Z',
+  };
+  const recL7A = computeRecommendationForRequest(regData as any, 'REQ-REG-L7', { referenceDate: new Date('2026-12-10T09:00:00Z') });
+  const recL7B = computeRecommendationForRequest(regData as any, 'REQ-REG-L7-B', { referenceDate: new Date('2026-12-10T09:00:00Z') });
+  check(
+    'Two students (including same-name different-email & unmatched B2 group) requesting Lektion 7 both resolve Lektion 7 independently',
+    !isSameStudent(reqExplicitL7, reqSecondSameL7) &&
+      recL7A.ok &&
+      recL7B.ok &&
+      recL7A.payload.missedIdentity === 'lesson:7' &&
+      (recL7A.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-reg-l7-fut' && c.eligible) &&
+      !(recL7A.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-reg-l6-fut' && c.eligible) &&
+      (recL7B.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-reg-l7-fut' && c.eligible)
   );
 
   return { passed, failed, logs };

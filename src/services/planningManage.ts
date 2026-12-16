@@ -22,7 +22,13 @@ import {
   formatTime24h,
 } from './timetableParser.ts';
 import { parseHorodateurToDate } from './horodateurUtils.ts';
-import { cleanIdentityKeyPart, buildSourceIdentityKey } from './sheetsPreview.ts';
+import {
+  cleanIdentityKeyPart,
+  buildSourceIdentityKey,
+  extractCefrLevel,
+  extractExplicitLessonNumber,
+} from './sheetsPreview.ts';
+export { extractCefrLevel, extractExplicitLessonNumber };
 
 // ---------------------------------------------------------------------------
 // Filtering (search across levels/groups within explicit scope)
@@ -399,10 +405,10 @@ export function formatGroupWithLevel(groupName?: string | null, level?: string |
   if (!raw) return '';
   const cleaned = raw.replace(/^groupe\s+/i, '').trim();
   if (!cleaned) return '';
-  if (/^[ABC][12](?:\.\d+)?(?:\b|[\s\-_/A-Z0-9])/i.test(cleaned)) {
-    return cleaned.replace(/^([abc][12])/i, (m) => m.toUpperCase());
+  if (/^[AB][12](?:\.\d+)?(?:\b|[\s\-_/A-Z0-9])/i.test(cleaned)) {
+    return cleaned.replace(/^([ab][12])/i, (m) => m.toUpperCase());
   }
-  const lvlMatch = /([ABC][12])/i.exec((level || '').trim());
+  const lvlMatch = /([AB][12])/i.exec((level || '').trim());
   if (!lvlMatch) return cleaned;
   return `${lvlMatch[1].toUpperCase()}${cleaned}`;
 }
@@ -920,8 +926,8 @@ export function levelsCompatible(a: string, b: string): boolean {
   const y = norm(b);
   if (!x || !y) return false;
   const parseCefr = (v: string) => {
-    const prepped = (v || '').trim().toLowerCase().replace(/([abc])\s+([12])/gi, '$1$2');
-    const m = /(?:^|[^a-z])([abc][12])(?:\.(\d+))?(?:[^0-9.]|$)/.exec(prepped);
+    const prepped = (v || '').trim().toLowerCase().replace(/([ab])\s+([12])/gi, '$1$2');
+    const m = /(?:^|[^a-z])([ab][12])(?:\.(\d+))?(?:[^0-9.]|$)/.exec(prepped);
     return m ? { base: m[1], sub: m[2] || '' } : null;
   };
   const cx = parseCefr(a);
@@ -1969,7 +1975,7 @@ export function parseGroupCode(
   );
 
   // Check dotted sublevel first (e.g. A1.1, A1.1-A, A1.2 G).
-  const sublevelRaw = /^(?:([ABC][12]\.[12]))(?:[._\-\s/]+(.*))?$/.exec(
+  const sublevelRaw = /^(?:([AB][12]\.[12]))(?:[._\-\s/]+(.*))?$/.exec(
     raw
       .toUpperCase()
       .normalize('NFD')
@@ -2038,7 +2044,7 @@ export function parseGroupCode(
   }
 
   // Standard pattern `<CEFR level><optional separator><group identifier>` (e.g. A1A, A1 A, B2G, A2 3, B1|).
-  const cefrMatch = /^([ABC][12])(?:\s+(.*)|([A-Z|].*))$/.exec(core);
+  const cefrMatch = /^([AB][12])(?:\s+(.*)|([A-Z|].*))$/.exec(core);
   if (cefrMatch) {
     const lvl = cefrMatch[1];
     const rest = (cefrMatch[2] ?? cefrMatch[3] ?? '').trim();
@@ -2054,7 +2060,7 @@ export function parseGroupCode(
   }
 
   // Exact bare CEFR level without any group identifier (`A1`, `B2`).
-  if (/^[ABC][12]$/.test(core)) {
+  if (/^[AB][12]$/.test(core)) {
     return {
       raw,
       normalized,
@@ -2466,6 +2472,7 @@ export function isSameStudent(
   const nA = normName(a.studentName);
   const nB = normName(b.studentName);
   if (!nA || !nB || nA !== nB) return false;
+  if (emailA && emailB && emailA !== emailB) return false;
   if (pA.length >= 8 && pB.length >= 8 && pA !== pB) return false;
   return true;
 }

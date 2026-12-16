@@ -504,5 +504,36 @@ export function runRequestsRenderTests(): RequestsRenderSummary {
     }
   });
 
+  check('RequestsView displays both original requested date and planned date clearly across table, card, and Details modal', () => {
+    const dualDateReq = req({
+      id: 'REQ-DUAL-DATE',
+      studentName: 'Dual Date Student',
+      missedDateRaw: '29/11/2026',
+      missedDate: '2026-11-29',
+      missedDates: ['2026-11-29'],
+      missedLessonRaw: 'Lektion 7',
+      missedLessonTitle: 'Lektion 7',
+      scheduledDate: '2026-12-10',
+      status: 'APPROVED',
+      sourceStatus: 'planned_other_day',
+    });
+    const html = render(
+      React.createElement(RequestsView, {
+        ...baseProps,
+        requests: [dualDateReq],
+        initialSelectedRequest: dualDateReq,
+      })
+    ).replace(/<!-- -->/g, '');
+    if (
+      !html.includes('Demandée :') ||
+      !html.includes('29/11/2026') ||
+      !html.includes('Planifiée :') ||
+      !html.includes('2026-12-10') ||
+      !html.includes('Lektion 7')
+    ) {
+      throw new Error('RequestsView must display both Demandée (29/11/2026) and Planifiée (2026-12-10) without overwriting either');
+    }
+  });
+
   return { passed, failed, logs };
 }

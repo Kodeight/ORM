@@ -1118,6 +1118,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         const rawLesson = rawSubmittedLesson(req);
         const lessonTitle = rawLesson ? displayLessonTitle(rawLesson, req.missedDate, req.missedDateRaw) : '';
         const rawDate = rawSubmittedDate(req);
+        const plannedDate =
+          req.scheduledDate || req.confirmedLesson?.date || req.confirmedLessons?.[0]?.date || '';
         return (
           <div className="min-w-0">
             {lessonTitle && (
@@ -1127,8 +1129,24 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               className="text-[11px] text-neutral-400 font-mono break-words"
               title={rawDate}
             >
-              {rawDate || '—'}
+              {rawDate ? (
+                <>
+                  <span className="font-sans text-neutral-500">{t.requests.requestedDateShort} </span>
+                  <span>{rawDate}</span>
+                </>
+              ) : (
+                '—'
+              )}
             </div>
+            {plannedDate && (
+              <div
+                className="text-[11px] text-emerald-300 font-mono break-words"
+                title={plannedDate}
+              >
+                <span className="font-sans text-emerald-400/80">{t.requests.plannedDateShort} </span>
+                <span>{plannedDate}</span>
+              </div>
+            )}
           </div>
         );
       }
@@ -1602,10 +1620,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       return lessonTitle ? (
                         <>
                           {lessonTitle}
-                          {rawDate && <span className="text-neutral-400"> · {rawDate}</span>}
+                          {rawDate && (
+                            <span className="text-neutral-400">
+                              {' · '}{t.requests.requestedDateShort} {rawDate}
+                            </span>
+                          )}
                         </>
                       ) : (
-                        <span className="text-neutral-400">{rawDate || '—'}</span>
+                        <span className="text-neutral-400">
+                          {rawDate ? `${t.requests.requestedDateShort} ${rawDate}` : '—'}
+                        </span>
                       );
                     })()}
                   </p>
@@ -1616,12 +1640,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                       <span className="text-amber-300 font-bold"> · ⚠ {t.requests.groupMatchReview}</span>
                     )}
                   </p>
-                  {req.scheduledDate && (
-                    <p className="text-xs text-neutral-300 font-mono">
-                      <span className="text-neutral-500 font-sans">{t.requests.colSession} : </span>
-                      {req.scheduledDate}
-                    </p>
-                  )}
+                  {(() => {
+                    const plannedDate =
+                      req.scheduledDate || req.confirmedLesson?.date || req.confirmedLessons?.[0]?.date || '';
+                    if (!plannedDate) return null;
+                    return (
+                      <p className="text-xs text-emerald-300 font-mono">
+                        <span className="text-neutral-500 font-sans">{t.requests.plannedDateShort} </span>
+                        {plannedDate}
+                      </p>
+                    );
+                  })()}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {renderTreatmentBadge(req)}
                     {getSourceStatusBadge(req.sourceStatus)}
@@ -1872,14 +1901,22 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
                   {selectedRequest.submittedAtRaw || selectedRequest.submissionDate}
                 </span>
               </div>
-              {selectedRequest.scheduledDate && (
-                <div className="flex justify-between gap-3 items-center">
-                  <span className="text-neutral-400">Séance planifiée</span>
-                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 font-bold font-mono text-xs">
-                    {selectedRequest.scheduledDate}
-                  </span>
-                </div>
-              )}
+              {(() => {
+                const plannedDate =
+                  selectedRequest.scheduledDate ||
+                  selectedRequest.confirmedLesson?.date ||
+                  selectedRequest.confirmedLessons?.[0]?.date ||
+                  '';
+                if (!plannedDate) return null;
+                return (
+                  <div className="flex justify-between gap-3 items-center">
+                    <span className="text-neutral-400">Séance planifiée</span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 font-bold font-mono text-xs">
+                      {plannedDate}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Direct AI Treatment Card: clicking "Traiter avec l'IA" in the dark amber header triggers treatment and expands results immediately */}

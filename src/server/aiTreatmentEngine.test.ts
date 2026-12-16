@@ -965,5 +965,111 @@ export async function runAiTreatmentEngineTests(): Promise<AITreatmentEngineTest
     );
   }
 
+  // =========================================================================
+  // 12. Explicit lesson ("Lektion 7") never shifted to Lektion 6 + raw date preserved
+  // =========================================================================
+  {
+    const store = createMemoryStore({
+      timetable: [
+        // Missed date has Lektion 6, NOT Lektion 7
+        makeLesson({ id: 'm-l6', groupName: 'B2A-DEC26', level: 'B2', date: '2026-11-29', lessonTitle: 'Lektion 6', lessonNumber: 6 }),
+        // Future has both Lektion 6 and Lektion 7
+        makeLesson({ id: 'r-l6', groupName: 'B2C-DEC26', level: 'B2', date: '2026-12-08', teacherId: 'tch-b2c', teacherName: 'Prof C', lessonTitle: 'Lektion 6', lessonNumber: 6 }),
+        makeLesson({ id: 'r-l7', groupName: 'B2D-DEC26', level: 'B2', date: '2026-12-10', teacherId: 'tch-b2d', teacherName: 'Prof D', lessonTitle: 'Lektion 7', lessonNumber: 7 }),
+      ],
+      requests: [
+        makeReq({
+          id: 'req-l7-unshifted',
+          studentId: 'stu-l7',
+          studentName: 'Kenza B2',
+          studentEmail: 'kenza@test.dz',
+          level: '',
+          regularGroupId: 'UNMATCHED-B2X',
+          submittedGroup: 'UNMATCHED-B2X',
+          missedDate: '2026-11-29',
+          missedDateRaw: '29/11/2026',
+          missedDates: ['2026-11-29'],
+          missedLessonNumber: 0,
+          missedLessonTitle: 'Lektion 7',
+          missedLessonFromDate: false,
+        }),
+      ],
+    });
+    const out = await treatRequestAutomatically('req-l7-unshifted', {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    const after = (await store.get()).requests[0];
+    check(
+      'AI treatment preserves explicit Lektion 7 (never shifts to Lektion 6), infers B2 on unmatched group, and keeps missedDateRaw alongside scheduledDate',
+      out.status === 'TREATED' &&
+        out.confirmedLessons.length === 1 &&
+        out.confirmedLessons[0].lessonId === 'r-l7' &&
+        after.missedDateRaw === '29/11/2026' &&
+        after.scheduledDate === '2026-12-10' &&
+        after.confirmedLessons?.[0]?.missedLessonNumber === 7
+    );
+  }
+
+  // =========================================================================
+  // 13. Batch: two students independently requesting the exact same Lektion 7
+  // =========================================================================
+  {
+    const store = createMemoryStore({
+      timetable: [
+        makeLesson({ id: 'ind-r-l7', groupName: 'B1C-DEC26', level: 'B1', date: '2026-12-11', teacherId: 'tch-b1', teacherName: 'Prof B1', lessonTitle: 'Lektion 7', lessonNumber: 7 }),
+      ],
+      requests: [
+        makeReq({
+          id: 'req-ind-1',
+          studentId: 'stu-ind-1',
+          studentName: 'Yacine One',
+          studentPhone: '0555010101',
+          studentEmail: 'yacine1@test.dz',
+          level: '',
+          regularGroupId: 'UNKNOWN-B1A',
+          submittedGroup: 'UNKNOWN-B1A',
+          missedDate: '',
+          missedDateRaw: '',
+          missedDates: [],
+          missedLessonNumber: 7,
+          missedLessonTitle: 'Lektion 7',
+          missedLessonFromDate: false,
+        }),
+        makeReq({
+          id: 'req-ind-2',
+          studentId: 'stu-ind-2',
+          studentName: 'Yacine Two',
+          studentPhone: '0555020202',
+          studentEmail: 'yacine2@test.dz',
+          level: 'B1',
+          regularGroupId: 'UNKNOWN-B1B',
+          submittedGroup: 'UNKNOWN-B1B',
+          missedDate: '',
+          missedDateRaw: '',
+          missedDates: [],
+          missedLessonNumber: 7,
+          missedLessonTitle: 'Lektion 7',
+          missedLessonFromDate: false,
+        }),
+      ],
+    });
+    const batchOut = await treatBatchAutomatically(['req-ind-1', 'req-ind-2'], {
+      language: 'fr',
+      referenceDate: REF_DATE,
+      store,
+      aiChooseMultiLesson: deterministicMockAi,
+    });
+    check(
+      'Batch evaluates and assigns two students independently when both request Lektion 7 without date or planning group match',
+      batchOut.requestsProcessed === 2 &&
+        batchOut.requestsFullyTreated === 2 &&
+        batchOut.requestsFailed === 0 &&
+        batchOut.results.every((r) => r.outcome.confirmedLessons[0]?.lessonId === 'ind-r-l7')
+    );
+  }
+
   return { passed, failed, logs };
 }

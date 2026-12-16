@@ -27,7 +27,16 @@ import {
   evaluateCandidateSlots,
 } from '../services/schedulingEngine.ts';
 import { computeRequestSourceHash } from '../services/aiAnalysisUtils.ts';
-import { distinctGroups, formatGroupWithLevel, isSameStudent, levelsCompatible, resolveGroupAgainstPlanning } from '../services/planningManage.ts';
+import {
+  distinctGroups,
+  extractCefrLevel,
+  extractExplicitLessonNumber,
+  formatGroupWithLevel,
+  isSameStudent,
+  levelsCompatible,
+  parseLessonQuery,
+  resolveGroupAgainstPlanning,
+} from '../services/planningManage.ts';
 import { getTodayInAlgiers } from '../services/sessionService.ts';
 import { treatmentBulkLimit, treatmentLimit } from './rateLimit.ts';
 import {
@@ -90,10 +99,21 @@ export interface ResolvedMissedLesson {
   }>;
 }
 
+export function resolveEffectiveLevel(
+  req: Partial<Pick<MakeUpRequest, 'level' | 'submittedGroup' | 'regularGroupId'>>
+): string {
+  const extracted = extractCefrLevel(req.level, req.submittedGroup || req.regularGroupId);
+  if (extracted) return extracted;
+  const raw = (req.level || '').trim();
+  if (/^c[12](?:\.\d+)?(?:\b|$)/i.test(raw)) return '';
+  return raw;
+}
+
 /**
  * Locates the actual missed lesson in real Planning records (Step 3).
  * Searches the resolved groups first, then all same-level groups when the
- * group is ambiguous. Never invents: reports found/ambiguous/missing/invalid
+ * group is unresolved. Never invents or overwrites an explicit lesson
+ * requested by the student: reports found/ambiguous/missing/invalid
  * honestly with the searched dates preserved.
  */
 export function resolveMissedLesson(
@@ -101,6 +121,9 @@ export function resolveMissedLesson(
     missedDateRaw?: string;
     missedDates?: string[];
     missedLessonNumber?: number;
+    missedLessonFromDate?: boolean;
+    submittedGroup?: string;
+    regularGroupId?: string;
   },
   timetableScoped: Array<{ date?: string; dayName: string; startTime: string; endTime: string; groupName: string; level: string; teacherName: string; lessonTitle?: string; lessonNumber?: number }>,
   resolvedGroups: string[],
@@ -201,7 +224,9 @@ export function resolveMissedLesson(
       searchedDates: [],
     };
   }
-  let inScope = timetableScoped.filter((l) => l.date && dates.includes(l.date!) && levelsCompatible(l.level, req.level));
+  const effectiveLevel = resolveEffectiveLevel(req);
+  const reqForLookup = { ...req, level: effectiveLevel };
+  let inScope = timetableScoped.filter((l) => l.date && dates.includes(l.date!) && levelsCompatible(l.level, effectiveLevel));
 
   // Session-month fallback for bare day numbers submitted before a new session starts (e.g. "le 3" in DEC26 on Nov 30).
   if (inScope.length === 0 && session && !hasExplicitMonthOrYear) {
@@ -214,7 +239,7 @@ export function resolveMissedLesson(
         referenceDate,
       });
       const altInScope = timetableScoped.filter(
-        (l) => l.date && altDedicated.includes(l.date!) && levelsCompatible(l.level, req.level)
+        (l) => l.date && altDedicated.includes(l.date!) && levelsCompatible(l.level, effectiveLevel)
       );
       if (altInScope.length > 0) {
         dates = altDedicated;
@@ -229,7 +254,33 @@ export function resolveMissedLesson(
   const inGroup = resolvedGroups.length > 0
     ? inScope.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
     : inScope;
-  const pool = inGroup.length > 0 ? inGroup : inScope;
+  const scopedPool = resolvedGroups.length > 0 ? inGroup : inScope;
+  const titleText = (req.missedLessonTitle || '').trim();
+  const parsedTitleQuery = !req.missedLessonFromDate && titleText ? parseLessonQuery(titleText) : null;
+  const parsedTitleNum = !req.missedLessonFromDate && titleText ? extractExplicitLessonNumber(titleText) : 0;
+  const titleIsDateOnly =
+    Boolean(titleText) &&
+    !parsedTitleQuery?.isLessonQuery &&
+    parsedTitleNum === 0 &&
+    extractMentionedDates(titleText, { allowBareDay: true, referenceDate }).length > 0;
+  const hasExplicitLesson =
+    !req.missedLessonFromDate &&
+    !titleIsDateOnly &&
+    (Boolean(parsedTitleQuery?.isLessonQuery) ||
+      parsedTitleNum > 0 ||
+      (!titleText && typeof req.missedLessonNumber === 'number' && req.missedLessonNumber > 0) ||
+      (Boolean(titleText) && !isGenericLessonTitle(titleText)));
+  const explicitIdentity = hasExplicitLesson
+    ? lessonIdentity(parsedTitleNum > 0 ? parsedTitleNum : req.missedLessonNumber, titleText)
+    : null;
+  const pool = explicitIdentity
+    ? scopedPool.filter((l) =>
+        lessonIdentitiesMatch(
+          lessonIdentity(typeof (l as { lessonNumber?: unknown }).lessonNumber === 'number' ? (l as { lessonNumber: number }).lessonNumber : undefined, l.lessonTitle || ''),
+          explicitIdentity
+        )
+      )
+    : scopedPool;
   if (pool.length >= 1) {
     const primary = pool[0];
     return {
@@ -255,6 +306,15 @@ export function resolveMissedLesson(
       })),
     };
   }
+  if (explicitIdentity && scopedPool.length > 0) {
+    // Student requested a specific lesson (e.g. Lektion 7) that differs from the lesson scheduled on that date (e.g. Lektion 6).
+    // Never overwrite the student's requested lesson with the unrelated lesson on that date.
+    return { found: false, reason: 'NO_LESSON_ON_DATE', searchedDates: dates };
+  }
+  if (!reqForLookup.missedLessonFromDate && reqForLookup.missedLessonTitle) {
+    const byName = resolveLessonOccurrenceByName(reqForLookup, timetableScoped, resolvedGroups);
+    if (byName) return byName;
+  }
   return { found: false, reason: 'NO_LESSON_ON_DATE', searchedDates: dates };
 }
 
@@ -273,10 +333,9 @@ function resolveLessonOccurrenceByName(
   const identity = lessonIdentity(req.missedLessonNumber, req.missedLessonTitle || '');
   if (!identity) return null;
   const levelScoped = timetableScoped.filter((l) => levelsCompatible(l.level, req.level));
-  const groupScoped = resolvedGroups.length > 0
+  const pool = resolvedGroups.length > 0
     ? levelScoped.filter((l) => resolvedGroups.some((g) => g.toLowerCase() === (l.groupName || '').toLowerCase()))
     : levelScoped;
-  const pool = groupScoped.length > 0 ? groupScoped : levelScoped;
   const matches = pool.filter((l) => lessonIdentitiesMatch(lessonIdentity(l.lessonNumber, l.lessonTitle || ''), identity));
   if (matches.length === 0) return null;
   const distinctDates = Array.from(new Set(matches.map((m) => m.date).filter((d): d is string => Boolean(d))));
@@ -471,13 +530,15 @@ export function buildPlanningContext(
     .slice(0, 2000);
 }
 
-/** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`, `B1D` shares `B1`). */
+/** Base level for same-level makeup search (`A1.1` and `A1.2` share `A1`, `B1D` shares `B1`). C1/C2 are excluded. */
 export function baseLevel(level: string): string {
-  const prepped = (level || '').trim().toLowerCase().replace(/([abc])\s+([12])/gi, '$1$2');
-  const m = /(?:^|[^a-z])([abc][12])(?:\.\d+)?(?:[^0-9.]|$)/.exec(prepped);
+  const prepped = (level || '').trim().toLowerCase().replace(/([ab])\s+([12])/gi, '$1$2');
+  const m = /(?:^|[^a-z])([ab][12])(?:\.\d+)?(?:[^0-9.]|$)/.exec(prepped);
   if (m) return m[1];
   const clean = prepped.replace(/\s+/g, '');
-  return clean.split('.')[0];
+  const base = clean.split('.')[0];
+  if (base === 'c1' || base === 'c2') return '';
+  return base;
 }
 
 /**
@@ -493,12 +554,18 @@ export function missedIdentityForRequest(
   const resolvedTitle = missed.found ? missed.lessonTitle || '' : '';
   const requestTitle = !missed.found && !req.missedLessonFromDate ? req.missedLessonTitle || '' : '';
   const title = resolvedTitle || requestTitle;
+  const fallbackNum =
+    req.missedLessonNumber && req.missedLessonNumber > 0
+      ? req.missedLessonNumber
+      : !req.missedLessonFromDate
+        ? extractExplicitLessonNumber(req.missedLessonTitle || '')
+        : 0;
   if (!title) {
-    const num = (missed.found ? missed.lessonNumber : req.missedLessonNumber) || undefined;
+    const num = (missed.found ? missed.lessonNumber : fallbackNum) || undefined;
     return num ? lessonIdentity(num, '') : null;
   }
   return lessonIdentity(
-    (missed.found ? missed.lessonNumber : req.missedLessonNumber) || undefined,
+    (missed.found ? missed.lessonNumber : fallbackNum) || undefined,
     title
   );
 }
@@ -975,20 +1042,17 @@ export function buildPlanningCandidates(
 }
 
 /**
- * Narrows the timetable used for conflict detection to the student's own
- * resolved group(s). A make-up in another same-level group must not be
- * rejected because some unrelated group has class that day — only the
- * student's own sessions are real conflicts. Falls back to the full
- * session timetable when the group is unresolved (safe direction).
+ * Narrows the timetable used for conflict detection strictly to the student's
+ * own resolved group(s). When the group is unresolved, returns `[]` so other
+ * unrelated groups' classes never trigger false timetable conflicts.
  */
 export function scopeTimetableForConflict<
   T extends { schoolSessionId: string; groupName: string },
 >(timetable: T[], sessionId: string, resolvedGroups: string[]): T[] {
+  if (!resolvedGroups || resolvedGroups.length === 0) return [];
   const scoped = timetable.filter((t) => t.schoolSessionId === sessionId);
-  if (resolvedGroups.length === 0) return scoped;
   const lowered = new Set(resolvedGroups.map((g) => g.toLowerCase()));
-  const own = scoped.filter((t) => lowered.has((t.groupName || '').toLowerCase()));
-  return own.length > 0 ? own : scoped;
+  return scoped.filter((t) => lowered.has((t.groupName || '').toLowerCase()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,7 +1099,8 @@ export function validatePlanningConfirm(
   if (lesson.schoolSessionId !== req.schoolSessionId || lesson.schoolSessionId !== session.id) {
     return { ok: false, error: 'SESSION_MISMATCH', message: 'Lesson belongs to another school session.' };
   }
-  if (baseLevel(lesson.level) !== baseLevel(req.level) || !baseLevel(req.level)) {
+  const effectiveReqLevel = resolveEffectiveLevel(req);
+  if (baseLevel(lesson.level) !== baseLevel(effectiveReqLevel) || !baseLevel(effectiveReqLevel)) {
     return { ok: false, error: 'LEVEL_MISMATCH', message: 'Lesson level does not match the student level.' };
   }
   const date = normalizeIsoBound(lesson.date) || lesson.date || '';
@@ -1150,7 +1215,8 @@ export function validateTreatmentConfirm(
   if (!slot.isActive) {
     return { ok: false, error: 'SLOT_INACTIVE', message: 'Selected slot is disabled.' };
   }
-  if (!levelsCompatible(slot.level, req.level) && baseLevel(slot.level) !== baseLevel(req.level)) {
+  const effectiveReqLevel = resolveEffectiveLevel(req);
+  if (!levelsCompatible(slot.level, effectiveReqLevel) && baseLevel(slot.level) !== baseLevel(effectiveReqLevel)) {
     return { ok: false, error: 'LEVEL_MISMATCH', message: 'Slot level does not match the student level.' };
   }
   const date = scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) ? scheduledDate : slot.date;
@@ -1362,24 +1428,28 @@ export function computeRecommendationForRequest(
   // candidates; empty when nothing matched (search stays level-wide).
   const resolvedGroups = groupMatch.candidates || [];
 
+  const effectiveLevel = resolveEffectiveLevel(target);
+  const effectiveTarget: MakeUpRequest =
+    effectiveLevel && effectiveLevel !== target.level ? { ...target, level: effectiveLevel } : target;
+
   // Locate the actual missed lesson + regular schedule in the real Planning.
-  const missedLesson = resolveMissedLesson(target, scopedTimetable, resolvedGroups, opts?.referenceDate, session);
-  const regularSchedule = resolveRegularSchedule(target, scopedTimetable, resolvedGroups);
+  const missedLesson = resolveMissedLesson(effectiveTarget, scopedTimetable, resolvedGroups, opts?.referenceDate, session);
+  const regularSchedule = resolveRegularSchedule(effectiveTarget, scopedTimetable, resolvedGroups);
 
   // Lesson identity FIRST (correctness before availability).
-  const missedIdentity = missedIdentityForRequest(missedLesson, target);
+  const missedIdentity = missedIdentityForRequest(missedLesson, effectiveTarget);
   const missedLabel = (
-    (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : target.missedLessonTitle) || 'leçon manquée'
+    (missedLesson.found && missedLesson.lessonTitle ? missedLesson.lessonTitle : effectiveTarget.missedLessonTitle) || 'leçon manquée'
   ).trim();
-  const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : target.regularTeacherName) || '';
-  const anchorDates = analyzeMissedDateSegments(target.missedDateRaw || target.missedDate || '', {
+  const missedTeacher = (missedLesson.found && missedLesson.teacherName ? missedLesson.teacherName : effectiveTarget.regularTeacherName) || '';
+  const anchorDates = analyzeMissedDateSegments(effectiveTarget.missedDateRaw || effectiveTarget.missedDate || '', {
     allowBareDay: true,
     referenceDate: opts?.referenceDate,
   }).flatMap((s) => s.validatedDates);
   const missedAnchor =
     (missedLesson.found && missedLesson.date) ||
     anchorDates[0] ||
-    (target.missedDates && target.missedDates[0]) ||
+    (effectiveTarget.missedDates && effectiveTarget.missedDates[0]) ||
     null;
 
   // Authoritative engine evaluation + preference-priority ranking from the same snapshot.
@@ -1397,7 +1467,7 @@ export function computeRecommendationForRequest(
       ? scopedTimetable.filter((t) => ownLowerSet.has((t.groupName || '').toLowerCase()))
       : [];
   const recs = evaluateCandidateSlots(
-    target,
+    effectiveTarget,
     data.slots,
     conflictTimetable,
     otherConfirmedRequests,
@@ -1454,7 +1524,7 @@ export function computeRecommendationForRequest(
 
   const allPlanningCandidates = buildPlanningCandidates(scopedTimetable, {
     sessionId: session.id,
-    level: target.level,
+    level: effectiveLevel,
     sessionStart: session.startDate,
     sessionEnd: session.endDate,
     today: todayIso,
@@ -1478,7 +1548,7 @@ export function computeRecommendationForRequest(
   const anySlotEligible = allCandidates.some((c) => c.eligible);
   const anyPlanningEligible = allPlanningCandidates.some((c) => c.eligible);
   if (!anySlotEligible && !anyPlanningEligible) {
-    const targetBase = baseLevel(target.level);
+    const targetBase = baseLevel(effectiveLevel);
     const sessionStartIso = normalizeIsoBound(session.startDate);
     const sessionEndIso = normalizeIsoBound(session.endDate);
     const sessionSlotIds = new Set(
@@ -1488,12 +1558,12 @@ export function computeRecommendationForRequest(
       (c) =>
         sessionSlotIds.has(c.slotId) &&
         Boolean(targetBase) &&
-        (baseLevel(c.level) === targetBase || levelsCompatible(c.level, target.level))
+        (baseLevel(c.level) === targetBase || levelsCompatible(c.level, effectiveLevel))
     );
     const sameLevelPlanning = allPlanningCandidates.filter(
       (c) =>
         Boolean(targetBase) &&
-        (baseLevel(c.level) === targetBase || levelsCompatible(c.level, target.level))
+        (baseLevel(c.level) === targetBase || levelsCompatible(c.level, effectiveLevel))
     );
     const futureSameLevelPlanning = sameLevelPlanning.filter(
       (c) =>
@@ -1552,7 +1622,7 @@ export function computeRecommendationForRequest(
 
     if (missedIdentity && relevantSlots.length === 0 && futureSameLevelPlanning.length > 0 && nonSelfIdentityFuture.length === 0) {
       noSessionExplanation = [
-        `Aucune autre séance future de niveau ${target.level} trouvée pour « ${missedLabel} » dans ${session.shortCode}.`,
+        `Aucune autre séance future de niveau ${effectiveLevel || 'inconnu'} trouvée pour « ${missedLabel} » dans ${session.shortCode}.`,
       ];
     } else {
       for (const c of planningForTally) tally(c.rejectionReasons);
@@ -1563,7 +1633,7 @@ export function computeRecommendationForRequest(
           .map(([reason, n]) => (n > 1 ? `${reason} ×${n}` : reason));
       } else if (relevantSlots.length === 0 && sameLevelPlanning.length === 0) {
         noSessionExplanation = planningAvailable
-          ? [`Aucune séance de niveau ${target.level} trouvée dans le Planning ${session.shortCode}.`]
+          ? [`Aucune séance de niveau ${effectiveLevel || 'inconnu'} trouvée dans le Planning ${session.shortCode}.`]
           : ['NO_PLANNING_DATA_FOR_SESSION'];
       } else {
         noSessionExplanation = ['NO_ELIGIBLE_SESSION_FOUND'];
@@ -1578,7 +1648,7 @@ export function computeRecommendationForRequest(
       );
     }
   }
-  const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(target.level) && baseLevel(target.level));
+  const levelOk = scopedTimetable.filter((l) => baseLevel(l.level) === baseLevel(effectiveLevel) && baseLevel(effectiveLevel));
   const sessStartIso = normalizeIsoBound(session.startDate);
   const sessEndIso = normalizeIsoBound(session.endDate);
   const dateOk = levelOk.filter(

@@ -17,6 +17,48 @@ import { normalizeDateToISO } from './dashboardStats.ts';
 import { resolveMissedDateFields } from './dateText.ts';
 import { getTodayInAlgiers } from './sessionService.ts';
 
+/**
+ * Extracts strictly supported CEFR levels (A1, A2, B1, B2 — optional .digit sublevel)
+ * from a level or group string. Never returns C1/C2 and never defaults to 'A1'.
+ */
+export function extractCefrLevel(rawLevelOrGroup?: string, rawGroupFallback?: string): string {
+  const parseOne = (val?: string): string => {
+    const s = (val || '')
+      .trim()
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!s) return '';
+    const prepped = s.replace(/\b([AB])\s+([12])\b/g, '$1$2');
+    const subMatch = /(?:^|[^A-Z0-9])([AB][12]\.\d+)(?:[^0-9]|$)/.exec(prepped);
+    if (subMatch) return subMatch[1];
+    const baseMatch = /(?:^|[^A-Z])([AB][12])(?=$|[^0-9])/.exec(prepped);
+    return baseMatch ? baseMatch[1] : '';
+  };
+  return parseOne(rawLevelOrGroup) || parseOne(rawGroupFallback) || '';
+}
+
+/**
+ * Extracts an explicit lesson number directly from student lesson text
+ * (e.g. "Lektion 7" -> 7, "L4" -> 4) while ignoring dates and CEFR codes.
+ */
+export function extractExplicitLessonNumber(rawLesson?: string): number {
+  const s = (rawLesson || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+  if (!s) return 0;
+  const m =
+    /(?:^|[^a-z])(?:lektion|lecon|lesson|seance|kapitel|chapitre|chapter|revision|wiederholung|test|examen|exam|prufung|aufgabe|einheit)\s*(?:(?:number|num(?:ero)?|n°|no|#)\s*)?[:.\-#]?\s*0*(\d{1,3})\b|(?:^|[^a-z0-9])([lrkt])\s*0*(\d{1,3})(?!\d)/i.exec(
+      s
+    );
+  const rawNum = m?.[1] || m?.[3] || '';
+  const parsed = rawNum ? parseInt(rawNum, 10) : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 export interface SheetApiRow {
   rowNumber: number;
   values: string[];
@@ -278,7 +320,7 @@ export function resolvePreviewRow(
   const sourceResponseId = take('sourceId');
   const horodateur = take('horodateur');
   const studentName = take('name');
-  const level = take('level');
+  const rawLevelCell = take('level');
   const dateVal = take('date');
   // A form with a date column but no separate lesson column is fully
   // header-mapped: the lesson label derives from the mapped date value. A
@@ -294,6 +336,7 @@ export function resolvePreviewRow(
   const phone = take('phone');
   const studentEmail = take('email');
   const submittedGroup = take('group');
+  const level = extractCefrLevel(rawLevelCell, submittedGroup);
   const reason = take('reason');
 
   // A refusal to fabricate: the raw source text is preserved verbatim and
@@ -518,7 +561,7 @@ export function previewRowToRequest(r: PreviewRow, ctx: PreviewRequestContext): 
     regularSchedule: '',
     regularTeacherId: '',
     regularTeacherName: '',
-    missedLessonNumber: 0,
+    missedLessonNumber: !r.lessonFromDate ? extractExplicitLessonNumber(r.missedLessonRaw || r.missedLesson) : 0,
     missedLessonTitle: r.missedLesson,
     missedDate: r.missedDate,
     missedDateRaw: r.missedDateRaw ?? '',
