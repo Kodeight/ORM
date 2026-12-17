@@ -1118,8 +1118,6 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
         const rawLesson = rawSubmittedLesson(req);
         const lessonTitle = rawLesson ? displayLessonTitle(rawLesson, req.missedDate, req.missedDateRaw) : '';
         const rawDate = rawSubmittedDate(req);
-        const plannedDate =
-          req.scheduledDate || req.confirmedLesson?.date || req.confirmedLessons?.[0]?.date || '';
         return (
           <div className="min-w-0">
             {lessonTitle && (
@@ -1129,24 +1127,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({
               className="text-[11px] text-neutral-400 font-mono break-words"
               title={rawDate}
             >
-              {rawDate ? (
-                <>
-                  <span className="font-sans text-neutral-500">{t.requests.requestedDateShort} </span>
-                  <span>{rawDate}</span>
-                </>
-              ) : (
-                '—'
-              )}
+              {rawDate || '—'}
             </div>
-            {plannedDate && (
-              <div
-                className="text-[11px] text-emerald-300 font-mono break-words"
-                title={plannedDate}
-              >
-                <span className="font-sans text-emerald-400/80">{t.requests.plannedDateShort} </span>
-                <span>{plannedDate}</span>
-              </div>
-            )}
           </div>
         );
       }
