@@ -446,6 +446,8 @@ export interface RankedCandidate {
   remainingCapacity?: number;
   explanation: string;
   rejectionReasons: string[];
+  hasGroupConflict?: boolean;
+  groupConflictDetail?: string;
 }
 
 /**
@@ -454,7 +456,8 @@ export interface RankedCandidate {
  * 2. eligible candidates matching an explicit student date preference first
  *    (by engine score), 3. then eligible candidates satisfying the
  *    "after date" lower bound, 4. then remaining eligible by engine score,
- * 5. same-day eligible candidates last among eligible, 6. ineligible last.
+ * 5. same-day eligible candidates last among eligible, 6. own-group conflict
+ *    candidates after eligible ones, 7. other ineligible last.
  */
 export function rankCandidatesWithPreference(
   recs: Array<{
@@ -463,6 +466,8 @@ export function rankCandidatesWithPreference(
     isEligible: boolean;
     explanation: string;
     rejectionReasons: string[];
+    hasGroupConflict?: boolean;
+    groupConflictDetail?: string;
   }>,
   preferredDate: string | null,
   preferredAfter: string | null = null,
@@ -491,10 +496,16 @@ export function rankCandidatesWithPreference(
       remainingCapacity,
       explanation: r.explanation,
       rejectionReasons: r.rejectionReasons,
+      hasGroupConflict: r.hasGroupConflict,
+      groupConflictDetail: r.groupConflictDetail,
     };
   });
   return mapped.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    if (!a.eligible) {
+      if (Boolean(a.hasGroupConflict) !== Boolean(b.hasGroupConflict)) return a.hasGroupConflict ? -1 : 1;
+      return a.date.localeCompare(b.date);
+    }
     if (a.eligible && Boolean(a.isSameDay) !== Boolean(b.isSameDay)) return a.isSameDay ? 1 : -1;
     if (a.matchesPreference !== b.matchesPreference) return a.matchesPreference ? -1 : 1;
     if (a.satisfiesAfter !== b.satisfiesAfter) return a.satisfiesAfter ? -1 : 1;
@@ -791,19 +802,90 @@ export function lessonIdentitiesMatch(a: string | null | undefined, b: string | 
 }
 
 function toMinutes(t: string): number | null {
-  const m = /^(\d{1,2})[:hH](\d{2})/.exec((t || '').trim());
-  if (!m) return null;
-  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  const s = (t || '').trim();
+  if (!s) return null;
+  const ampm = /^(\d{1,2})(?:[:hH.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)$/i.exec(s);
+  if (ampm) {
+    let h = parseInt(ampm[1], 10);
+    const mins = ampm[2] ? parseInt(ampm[2], 10) : 0;
+    const isPm = /^p/i.test(ampm[3]);
+    if (h === 12) h = isPm ? 12 : 0;
+    else if (isPm) h += 12;
+    return h * 60 + mins;
+  }
+  const hm = /^(\d{1,2})\s*[:hH.]\s*(\d{2})/.exec(s);
+  if (hm) return parseInt(hm[1], 10) * 60 + parseInt(hm[2], 10);
+  const hOnly = /^(\d{1,2})\s*[hH](?:\b|$)/.exec(s);
+  if (hOnly) return parseInt(hOnly[1], 10) * 60;
+  return null;
+}
+
+function parseMinutesPair(startTime: string, endTime?: string): [number, number] | null {
+  const s1 = toMinutes(startTime);
+  if (s1 === null) return null;
+  let e1 = endTime ? toMinutes(endTime) : null;
+  if (e1 === null) {
+    const inlineEnd = /[-–→]\s*(\d{1,2}(?:[:hH.]\d{2}|[hH])(?:\s*[ap]\.?m\.?)?)/i.exec(startTime || '');
+    if (inlineEnd) e1 = toMinutes(inlineEnd[1]);
+  }
+  if (e1 === null || e1 <= s1) e1 = s1 + 120;
+  return [s1, e1];
 }
 
 /** True when two same-day time ranges overlap (missing end = +120 min). */
 export function rangesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
-  const s1 = toMinutes(aStart);
-  const s2 = toMinutes(bStart);
-  if (s1 === null || s2 === null) return true;
-  const e1 = toMinutes(aEnd) ?? s1 + 120;
-  const e2 = toMinutes(bEnd) ?? s2 + 120;
-  return s1 < e2 && s2 < e1;
+  const r1 = parseMinutesPair(aStart, aEnd);
+  const r2 = parseMinutesPair(bStart, bEnd);
+  if (!r1 || !r2) return true;
+  return r1[0] < r2[1] && r2[0] < r1[1];
+}
+
+const WEEKDAY_MAP: Array<[RegExp, number]> = [
+  [/\b(dimanche|sunday|sonntag|dim|sun|so)\b/i, 0],
+  [/\b(lundi|monday|montag|lun|mon|mo)\b/i, 1],
+  [/\b(mardi|tuesday|dienstag|mar|tue|di)\b/i, 2],
+  [/\b(mercredi|wednesday|mittwoch|mer|wed|mi)\b/i, 3],
+  [/\b(jeudi|thursday|donnerstag|jeu|thu|do)\b/i, 4],
+  [/\b(vendredi|friday|freitag|ven|fri|fr)\b/i, 5],
+  [/\b(samedi|saturday|samstag|sam|sat|sa)\b/i, 6],
+];
+
+function weekdayFromIsoOrName(dateIso: string, dayName?: string): number | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+    const d = new Date(`${dateIso}T12:00:00Z`);
+    if (!Number.isNaN(d.getTime())) return d.getUTCDay();
+  }
+  const low = (dayName || '').toLowerCase();
+  for (const [re, idx] of WEEKDAY_MAP) {
+    if (re.test(low)) return idx;
+  }
+  return null;
+}
+
+function regularScheduleOverlapDetail(
+  regularSchedule: string | undefined,
+  dateIso: string,
+  dayName: string,
+  startTime: string,
+  endTime: string
+): string | null {
+  const sched = (regularSchedule || '').trim();
+  if (!sched) return null;
+  const candDay = weekdayFromIsoOrName(dateIso, dayName);
+  const candRange = parseMinutesPair(startTime, endTime);
+  if (candDay === null || !candRange) return null;
+  const days: number[] = [];
+  for (const [re, idx] of WEEKDAY_MAP) {
+    if (re.test(sched) && !days.includes(idx)) days.push(idx);
+  }
+  if (!days.includes(candDay)) return null;
+  const times = [...sched.matchAll(/(\d{1,2}\s*[:hH.]\s*\d{2}(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[hH]\b)/gi)];
+  if (times.length === 0) return null;
+  const sMin = toMinutes(times[0][1]);
+  if (sMin === null) return null;
+  const eCand = times[1] ? toMinutes(times[1][1]) : null;
+  const eMin = eCand !== null && eCand > sMin ? eCand : sMin + 120;
+  return candRange[0] < eMin && sMin < candRange[1] ? sched : null;
 }
 
 export interface PlanningCandidate {
@@ -828,6 +910,10 @@ export interface PlanningCandidate {
   remainingCapacity?: number;
   /** True when a same-day own-group overlap could not be verified (missing times). */
   conflictUnverified: boolean;
+  /** True when the candidate overlaps the student's own group lesson or regular schedule. */
+  hasGroupConflict?: boolean;
+  /** Human-readable detail about the conflicting own-group lesson/schedule. */
+  groupConflictDetail?: string;
   explanation: string;
   rejectionReasons: string[];
 }
@@ -839,6 +925,7 @@ export interface PlanningSearchInput {
   sessionEnd?: string;
   today: string;
   resolvedGroups: string[];
+  regularSchedule?: string;
   preferredDate: string | null;
   preferredAfter: string | null;
   missedGroup?: string;
@@ -877,6 +964,19 @@ export function buildPlanningCandidates(
 ): PlanningCandidate[] {
   const base = baseLevel(input.level);
   const ownLower = new Set(input.resolvedGroups.map((g) => g.toLowerCase()));
+  const ownCanonical = new Set(
+    input.resolvedGroups
+      .map((g) => formatGroupWithLevel(g, input.level).toLowerCase())
+      .filter(Boolean)
+  );
+  const matchesOwnGroup = (groupName?: string, lessonLevel?: string): boolean => {
+    const rawLower = (groupName || '').trim().toLowerCase();
+    if (!rawLower) return false;
+    if (ownLower.has(rawLower)) return true;
+    if (lessonLevel && base && baseLevel(lessonLevel) !== base) return false;
+    const canon = formatGroupWithLevel(groupName, lessonLevel || input.level).toLowerCase();
+    return Boolean(canon && ownCanonical.has(canon));
+  };
   const sessionStartIso = normalizeIsoBound(input.sessionStart);
   const sessionEndIso = normalizeIsoBound(input.sessionEnd);
   const excludedDates = new Set(
@@ -918,9 +1018,10 @@ export function buildPlanningCandidates(
         (l.groupName || '').toLowerCase() === input.missedGroup.toLowerCase() &&
         isSameCalendarDay(date, input.missedDate)
     );
+    const onExcludedDate = Boolean(hasValidDate && excludedDates.has(date));
     if (isMissedSelf) {
       rejectionReasons.push('Il s’agit du cours manqué lui-même, pas d’une séance de rattrapage.');
-    } else if (hasValidDate && excludedDates.has(date)) {
+    } else if (onExcludedDate) {
       rejectionReasons.push('Même date que le cours manqué — une autre date est requise.');
     }
 
@@ -929,27 +1030,46 @@ export function buildPlanningCandidates(
       !input.missedIdentity || lessonIdentitiesMatch(lessonIdentity(lLessonNum, l.lessonTitle || ''), input.missedIdentity);
 
     let conflictUnverified = false;
-    if (levelOk && dateInRange && !isMissedSelf && identityMatches && ownLower.size > 0 && hasValidDate) {
-      const timed = timetableScoped.filter(
-        (o) =>
-          o.id !== l.id &&
-          ownLower.has((o.groupName || '').toLowerCase()) &&
-          (normalizeIsoBound(o.date) || o.date) === date
-      );
-      if (timed.length > 0) {
-        const verifiedOverlap = timed.some(
+    let hasGroupConflict = false;
+    let groupConflictDetail: string | undefined;
+    if (levelOk && dateInRange && !isMissedSelf && !onExcludedDate && identityMatches && hasValidDate) {
+      if (ownLower.size > 0) {
+        const timed = timetableScoped.filter(
           (o) =>
-            toMinutes(o.startTime) !== null &&
-            toMinutes(l.startTime) !== null &&
-            rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime)
+            o.id !== l.id &&
+            matchesOwnGroup(o.groupName, o.level) &&
+            (normalizeIsoBound(o.date) || o.date) === date
         );
-        const unverifiableOverlap =
-          !verifiedOverlap &&
-          timed.some((o) => toMinutes(o.startTime) === null || toMinutes(l.startTime) === null);
-        if (verifiedOverlap) {
-          rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date}.`);
-        } else if (unverifiableOverlap) {
-          conflictUnverified = true;
+        if (timed.length > 0) {
+          const overlapLesson = timed.find(
+            (o) =>
+              toMinutes(o.startTime) !== null &&
+              toMinutes(l.startTime) !== null &&
+              rangesOverlap(l.startTime, l.endTime, o.startTime, o.endTime)
+          );
+          const unverifiableOverlap =
+            !overlapLesson &&
+            timed.some((o) => toMinutes(o.startTime) === null || toMinutes(l.startTime) === null);
+          if (overlapLesson) {
+            hasGroupConflict = true;
+            groupConflictDetail = `${formatGroupWithLevel(overlapLesson.groupName, overlapLesson.level) || overlapLesson.groupName} · ${overlapLesson.startTime}${overlapLesson.endTime ? `–${overlapLesson.endTime}` : ''}`;
+            rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date}.`);
+          } else if (unverifiableOverlap) {
+            conflictUnverified = true;
+          }
+        }
+      } else if (input.regularSchedule) {
+        const schedHit = regularScheduleOverlapDetail(
+          input.regularSchedule,
+          date,
+          l.dayName,
+          l.startTime,
+          l.endTime
+        );
+        if (schedHit) {
+          hasGroupConflict = true;
+          groupConflictDetail = schedHit;
+          rejectionReasons.push(`Conflit : le groupe de l’élève a déjà cours à cet horaire le ${date} (${schedHit}).`);
         }
       }
     }
@@ -1017,11 +1137,13 @@ export function buildPlanningCandidates(
       maxCapacity: effectiveMax,
       remainingCapacity,
       conflictUnverified,
+      hasGroupConflict,
+      groupConflictDetail,
       explanation: eligible
         ? [
             `Séance réelle du Planning (${displayGroup})`,
             capacityVerified ? `places vérifiées (${remainingCapacity} dispo)` : 'places à confirmer avec l’enseignant',
-            ownLower.size === 0 ? 'conflit de groupe non vérifiable (groupe non résolu)' : null,
+            ownLower.size === 0 && !input.regularSchedule ? 'conflit de groupe non vérifiable (groupe non résolu)' : null,
             conflictUnverified ? 'chevauchement horaire non vérifiable — à confirmer' : null,
           ]
             .filter(Boolean)
@@ -1035,6 +1157,12 @@ export function buildPlanningCandidates(
   const ordered = orderByProximityToMissed(filtered, input.missedDate || null, input.missedTeacher || null);
   return ordered.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    if (!a.eligible) {
+      if (Boolean(a.hasGroupConflict) !== Boolean(b.hasGroupConflict)) return a.hasGroupConflict ? -1 : 1;
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return a.startTime.localeCompare(b.startTime);
+    }
+    if (Boolean(a.conflictUnverified) !== Boolean(b.conflictUnverified)) return a.conflictUnverified ? 1 : -1;
     if (a.eligible && Boolean(a.isSameDay) !== Boolean(b.isSameDay)) return a.isSameDay ? 1 : -1;
     if (a.date !== b.date) return 0;
     return a.startTime.localeCompare(b.startTime);
@@ -1047,12 +1175,24 @@ export function buildPlanningCandidates(
  * unrelated groups' classes never trigger false timetable conflicts.
  */
 export function scopeTimetableForConflict<
-  T extends { schoolSessionId: string; groupName: string },
->(timetable: T[], sessionId: string, resolvedGroups: string[]): T[] {
+  T extends { schoolSessionId: string; groupName: string; level?: string },
+>(timetable: T[], sessionId: string, resolvedGroups: string[], targetLevel?: string): T[] {
   if (!resolvedGroups || resolvedGroups.length === 0) return [];
   const scoped = timetable.filter((t) => t.schoolSessionId === sessionId);
   const lowered = new Set(resolvedGroups.map((g) => g.toLowerCase()));
-  return scoped.filter((t) => lowered.has((t.groupName || '').toLowerCase()));
+  const canonSet = new Set(
+    resolvedGroups
+      .map((g) => formatGroupWithLevel(g, targetLevel || '').toLowerCase())
+      .filter(Boolean)
+  );
+  const targetBase = targetLevel ? baseLevel(targetLevel) : '';
+  return scoped.filter((t) => {
+    const rawLower = (t.groupName || '').trim().toLowerCase();
+    if (lowered.has(rawLower)) return true;
+    if (targetBase && t.level && baseLevel(t.level) !== targetBase) return false;
+    const canon = formatGroupWithLevel(t.groupName, t.level || targetLevel || '').toLowerCase();
+    return Boolean(canon && canonSet.has(canon));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1151,15 +1291,23 @@ export function validatePlanningConfirm(
   }
   if (context?.resolvedGroups && context.resolvedGroups.length > 0 && lesson.startTime && toMinutes(lesson.startTime) !== null) {
     const ownSet = new Set(context.resolvedGroups.map((g) => g.toLowerCase()));
-    const ttConflict = timetable.some(
-      (o) =>
-        o.id !== lesson.id &&
-        o.schoolSessionId === session.id &&
-        ownSet.has((o.groupName || '').toLowerCase()) &&
+    const ownCanonSet = new Set(
+      context.resolvedGroups
+        .map((g) => formatGroupWithLevel(g, effectiveReqLevel).toLowerCase())
+        .filter(Boolean)
+    );
+    const ttConflict = timetable.some((o) => {
+      if (o.id === lesson.id || o.schoolSessionId !== session.id) return false;
+      const rawLower = (o.groupName || '').trim().toLowerCase();
+      const canonLower = formatGroupWithLevel(o.groupName, o.level || effectiveReqLevel).toLowerCase();
+      const isOwn = ownSet.has(rawLower) || (Boolean(canonLower) && ownCanonSet.has(canonLower));
+      return (
+        isOwn &&
         (normalizeIsoBound(o.date) || o.date) === date &&
         toMinutes(o.startTime || '') !== null &&
         rangesOverlap(lesson.startTime || '', lesson.endTime || '', o.startTime || '', o.endTime || '')
-    );
+      );
+    });
     if (ttConflict) {
       return { ok: false, error: 'TIMETABLE_CONFLICT', message: 'Selected lesson conflicts with the student regular group schedule.' };
     }
@@ -1365,7 +1513,7 @@ export type ComputeRecommendationOutcome =
 export function computeRecommendationForRequest(
   data: AppDataPayload,
   requestId: string,
-  opts?: { eligibleOnly?: boolean; referenceDate?: Date }
+  opts?: { eligibleOnly?: boolean; includeGroupConflicts?: boolean; referenceDate?: Date }
 ): ComputeRecommendationOutcome {
   const target = data.requests.find((r) => r.id === requestId);
   if (!target) {
@@ -1461,13 +1609,44 @@ export function computeRecommendationForRequest(
         r.status === 'APPROVED' ||
         (Array.isArray(r.confirmedLessons) && r.confirmedLessons.length > 0))
   );
-  const ownLowerSet = new Set(resolvedGroups.map((g) => g.toLowerCase()));
-  const conflictTimetable =
-    ownLowerSet.size > 0
-      ? scopedTimetable.filter((t) => ownLowerSet.has((t.groupName || '').toLowerCase()))
-      : [];
+  const matchedStudent = (data.students || []).find(
+    (s) =>
+      s.schoolSessionId === target.schoolSessionId &&
+      isSameStudent(
+        {
+          studentId: s.id,
+          studentName: s.fullName,
+          studentPhone: s.phone,
+          studentEmail: s.email,
+        },
+        target
+      )
+  );
+  const conflictGroups = (() => {
+    if (resolvedGroups.length > 0) return resolvedGroups;
+    if (matchedStudent?.regularGroupId) {
+      const stuDet = resolveGroupAgainstPlanning(
+        { regularGroupId: matchedStudent.regularGroupId, level: effectiveLevel },
+        scopedTimetable,
+        session
+      );
+      if (stuDet.candidates.length > 0) return stuDet.candidates;
+    }
+    return [] as string[];
+  })();
+  const conflictTimetable = scopeTimetableForConflict(
+    data.timetable,
+    target.schoolSessionId,
+    conflictGroups,
+    effectiveLevel
+  );
+  const resolvedRegSched = effectiveTarget.regularSchedule || regularSchedule.value || matchedStudent?.regularSchedule || '';
+  const slotEvalTarget =
+    resolvedRegSched !== effectiveTarget.regularSchedule
+      ? { ...effectiveTarget, regularSchedule: resolvedRegSched }
+      : effectiveTarget;
   const recs = evaluateCandidateSlots(
-    effectiveTarget,
+    slotEvalTarget,
     data.slots,
     conflictTimetable,
     otherConfirmedRequests,
@@ -1484,6 +1663,8 @@ export function computeRecommendationForRequest(
       eligible: r.isEligible,
       explanation: r.explanation,
       rejectionReasons: r.rejectionReasons,
+      hasGroupConflict: r.hasGroupConflict,
+      groupConflictDetail: r.groupConflictDetail,
     })),
     missedIdentity,
     missedLabel,
@@ -1528,7 +1709,8 @@ export function computeRecommendationForRequest(
     sessionStart: session.startDate,
     sessionEnd: session.endDate,
     today: todayIso,
-    resolvedGroups,
+    resolvedGroups: conflictGroups,
+    regularSchedule: regularSchedule.value || matchedStudent?.regularSchedule || target.regularSchedule,
     preferredDate,
     preferredAfter,
     missedGroup: missedLesson.found ? missedLesson.groupName : undefined,
@@ -1686,8 +1868,10 @@ export function computeRecommendationForRequest(
     preferredAfter,
   };
 
-  const candidates = opts?.eligibleOnly ? allCandidates.filter((c) => c.eligible) : allCandidates;
-  const planningCandidates = opts?.eligibleOnly ? allPlanningCandidates.filter((c) => c.eligible) : allPlanningCandidates;
+  const includeCandidate = (c: { eligible: boolean; hasGroupConflict?: boolean }) =>
+    opts?.eligibleOnly ? c.eligible || Boolean(opts.includeGroupConflicts && c.hasGroupConflict) : true;
+  const candidates = allCandidates.filter(includeCandidate);
+  const planningCandidates = allPlanningCandidates.filter(includeCandidate);
 
   return {
     ok: true,
@@ -2326,7 +2510,10 @@ export function createTreatmentRouter(requireAuth: express.RequestHandler): expr
         if (seen.has(requestId)) continue;
         seen.add(requestId);
         try {
-          const outcome = computeRecommendationForRequest(data, requestId, { eligibleOnly: true });
+          const outcome = computeRecommendationForRequest(data, requestId, {
+            eligibleOnly: true,
+            includeGroupConflicts: true,
+          });
           if (outcome.ok) {
             items.push({ requestId, ok: true, data: outcome.payload });
           } else {

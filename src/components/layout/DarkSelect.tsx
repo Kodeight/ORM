@@ -9,6 +9,8 @@ export interface DarkSelectOption {
   timeText?: string;
   groupBadge?: string;
   metaText?: string;
+  conflictBadge?: string;
+  conflictVariant?: 'error' | 'warning';
   disabled?: boolean;
 }
 
@@ -250,10 +252,14 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
                     if (!option.disabled) selectValue(option.value);
                   }}
                   className={`odak-select-option flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs ${
-                    option.disabled ? 'cursor-not-allowed opacity-40' : ''
+                    option.disabled
+                      ? option.conflictBadge
+                        ? 'cursor-not-allowed opacity-85 bg-red-500/10'
+                        : 'cursor-not-allowed opacity-40'
+                      : ''
                   }`}
                 >
-                  <span className="min-w-0 flex items-center gap-1.5 truncate">
+                  <span className="min-w-0 flex flex-wrap items-center gap-1.5">
                     {option.dateText ? (
                       <>
                         <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono text-[11px] shrink-0">
@@ -275,6 +281,17 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
                       </>
                     ) : (
                       <span className="truncate">{option.label}</span>
+                    )}
+                    {option.conflictBadge && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-bold text-[10px] shrink-0 ${
+                          option.conflictVariant === 'warning'
+                            ? 'bg-amber-500/20 border border-amber-500/35 text-amber-200'
+                            : 'bg-red-500/20 border border-red-500/40 text-red-200'
+                        }`}
+                      >
+                        ⚠ {option.conflictBadge}
+                      </span>
                     )}
                   </span>
                   {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />}
@@ -322,6 +339,17 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
               )}
               {selectedOption.metaText && (
                 <span className="text-neutral-300 truncate">{selectedOption.metaText}</span>
+              )}
+              {selectedOption.conflictBadge && (
+                <span
+                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] shrink-0 ${
+                    selectedOption.conflictVariant === 'warning'
+                      ? 'bg-amber-500/20 border border-amber-500/35 text-amber-200'
+                      : 'bg-red-500/20 border border-red-500/40 text-red-200'
+                  }`}
+                >
+                  ⚠ {selectedOption.conflictBadge}
+                </span>
               )}
             </>
           ) : (

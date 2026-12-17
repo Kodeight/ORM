@@ -146,6 +146,8 @@ export interface PlanningCandidateDTO {
   maxCapacity?: number;
   remainingCapacity?: number;
   conflictUnverified: boolean;
+  hasGroupConflict?: boolean;
+  groupConflictDetail?: string;
   explanation: string;
   rejectionReasons: string[];
 }

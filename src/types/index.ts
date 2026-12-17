@@ -496,6 +496,8 @@ export interface SlotRecommendation {
     noStudentConflict: boolean;
   };
   explanation: string;
+  hasGroupConflict?: boolean;
+  groupConflictDetail?: string;
 }
 
 export interface ImportPreviewRow {

@@ -29,20 +29,96 @@ function parseHour(timeStr: string): number {
 }
 
 function parseMinutes(timeStr: string): number | null {
-  const m = /^(\d{1,2})[:hH](\d{2})/.exec((timeStr || '').trim());
-  if (!m) return null;
-  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  const s = (timeStr || '').trim();
+  if (!s) return null;
+  const ampm = /^(\d{1,2})(?:[:hH.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)$/i.exec(s);
+  if (ampm) {
+    let h = parseInt(ampm[1], 10);
+    const mins = ampm[2] ? parseInt(ampm[2], 10) : 0;
+    const isPm = /^p/i.test(ampm[3]);
+    if (h === 12) h = isPm ? 12 : 0;
+    else if (isPm) h += 12;
+    return h * 60 + mins;
+  }
+  const hm = /^(\d{1,2})\s*[:hH.]\s*(\d{2})/.exec(s);
+  if (hm) return parseInt(hm[1], 10) * 60 + parseInt(hm[2], 10);
+  const hOnly = /^(\d{1,2})\s*[hH](?:\b|$)/.exec(s);
+  if (hOnly) return parseInt(hOnly[1], 10) * 60;
+  return null;
+}
+
+function parseMinutesRange(startTime: string, endTime?: string): [number, number] | null {
+  const s1 = parseMinutes(startTime);
+  if (s1 === null) return null;
+  let e1 = endTime ? parseMinutes(endTime) : null;
+  if (e1 === null) {
+    const inlineRange = /[-–→]\s*(\d{1,2}(?:[:hH.]\d{2}|[hH])(?:\s*[ap]\.?m\.?)?)/i.exec(startTime || '');
+    if (inlineRange) e1 = parseMinutes(inlineRange[1]);
+  }
+  if (e1 === null || e1 <= s1) e1 = s1 + 120;
+  return [s1, e1];
 }
 
 function timeWindowsOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
-  const s1 = parseMinutes(aStart);
-  const s2 = parseMinutes(bStart);
-  if (s1 === null || s2 === null) {
+  const r1 = parseMinutesRange(aStart, aEnd);
+  const r2 = parseMinutesRange(bStart, bEnd);
+  if (!r1 || !r2) {
     return false;
   }
-  const e1 = parseMinutes(aEnd) ?? s1 + 120;
-  const e2 = parseMinutes(bEnd) ?? s2 + 120;
-  return s1 < e2 && s2 < e1;
+  return r1[0] < r2[1] && r2[0] < r1[1];
+}
+
+const WEEKDAY_TOKENS: Array<[RegExp, number]> = [
+  [/\b(dimanche|sunday|sonntag|dim|sun|so)\b/i, 0],
+  [/\b(lundi|monday|montag|lun|mon|mo)\b/i, 1],
+  [/\b(mardi|tuesday|dienstag|mar|tue|di)\b/i, 2],
+  [/\b(mercredi|wednesday|mittwoch|mer|wed|mi)\b/i, 3],
+  [/\b(jeudi|thursday|donnerstag|jeu|thu|do)\b/i, 4],
+  [/\b(vendredi|friday|freitag|ven|fri|fr)\b/i, 5],
+  [/\b(samedi|saturday|samstag|sam|sat|sa)\b/i, 6],
+];
+
+function slotWeekday(dateIso: string, dayOfWeekText?: string): number | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+    const d = new Date(`${dateIso}T12:00:00Z`);
+    if (!Number.isNaN(d.getTime())) return d.getUTCDay();
+  }
+  const low = (dayOfWeekText || '').toLowerCase();
+  for (const [re, idx] of WEEKDAY_TOKENS) {
+    if (re.test(low)) return idx;
+  }
+  return null;
+}
+
+function regularScheduleConflictsWithSlot(
+  regularSchedule: string,
+  slotDateIso: string,
+  slotDayOfWeek: string,
+  slotStartTime: string,
+  slotEndTime: string
+): string | null {
+  const sched = (regularSchedule || '').trim();
+  if (!sched) return null;
+  const candDay = slotWeekday(slotDateIso, slotDayOfWeek);
+  const candRange = parseMinutesRange(slotStartTime, slotEndTime);
+  if (candDay === null || !candRange) return null;
+
+  const matchedDays: number[] = [];
+  for (const [re, idx] of WEEKDAY_TOKENS) {
+    if (re.test(sched) && !matchedDays.includes(idx)) matchedDays.push(idx);
+  }
+  if (!matchedDays.includes(candDay)) return null;
+
+  const timeMatches = [...sched.matchAll(/(\d{1,2}\s*[:hH.]\s*\d{2}(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[hH]\b)/gi)];
+  if (timeMatches.length === 0) return null;
+  const sMin = parseMinutes(timeMatches[0][1]);
+  if (sMin === null) return null;
+  const eMinCandidate = timeMatches[1] ? parseMinutes(timeMatches[1][1]) : null;
+  const eMin = eMinCandidate !== null && eMinCandidate > sMin ? eMinCandidate : sMin + 120;
+  if (candRange[0] < eMin && sMin < candRange[1]) {
+    return sched;
+  }
+  return null;
 }
 
 /**
@@ -94,10 +170,12 @@ export function evaluateCandidateSlots(
     }
 
     // HARD CONSTRAINT 1b: Never propose past sessions or the missed lesson's original date
-    if (todayIso && slotIso && slotIso < todayIso) {
+    const isPast = Boolean(todayIso && slotIso && slotIso < todayIso);
+    if (isPast) {
       rejectionReasons.push(`Séance passée (${slotIso}).`);
     }
-    if (missedIso && slotIso && slotIso === missedIso) {
+    const isMissedDate = Boolean(missedIso && slotIso && slotIso === missedIso);
+    if (isMissedDate) {
       rejectionReasons.push('Même date que le cours manqué — une autre date est requise.');
     }
 
@@ -133,6 +211,7 @@ export function evaluateCandidateSlots(
     // rows never generate spurious conflict reasons.
     const slotHour = parseHour(slot.startTime);
     let studentHasGroupLessonConflict = false;
+    let groupConflictDetail: string | undefined;
     let conflictWithConfirmedBooking = false;
 
     if (sessionMatch && levelMatch) {
@@ -146,10 +225,29 @@ export function evaluateCandidateSlots(
             : (tt.dayName || '').toLowerCase() === (slot.dayOfWeek || '').toLowerCase();
         if (dayOrDateMatches && timeWindowsOverlap(slot.startTime, slot.endTime, tt.startTime, tt.endTime)) {
           studentHasGroupLessonConflict = true;
+          groupConflictDetail = `${tt.groupName} · ${tt.startTime}${tt.endTime ? `–${tt.endTime}` : ''}`;
           rejectionReasons.push(
             `Conflit d'emploi du temps: l'étudiant a déjà son cours de groupe habituel (${tt.groupName}) le ${slot.dayOfWeek} de ${tt.startTime} à ${tt.endTime}.`
           );
           break;
+        }
+      }
+
+      // Fallback when group timetable is empty/unresolved: check request.regularSchedule weekday+time
+      if (!studentHasGroupLessonConflict && studentTimetable.length === 0 && !isPast && !isMissedDate) {
+        const schedHit = regularScheduleConflictsWithSlot(
+          request.regularSchedule,
+          slotIso,
+          slot.dayOfWeek,
+          slot.startTime,
+          slot.endTime
+        );
+        if (schedHit) {
+          studentHasGroupLessonConflict = true;
+          groupConflictDetail = schedHit;
+          rejectionReasons.push(
+            `Conflit d'emploi du temps: l'étudiant a déjà cours selon son horaire habituel (${schedHit}).`
+          );
         }
       }
 
@@ -258,6 +356,8 @@ export function evaluateCandidateSlots(
         noStudentConflict: !studentHasGroupLessonConflict && !conflictWithConfirmedBooking,
       },
       explanation,
+      hasGroupConflict: Boolean(sessionMatch && levelMatch && !isPast && !isMissedDate && slot.isActive && studentHasGroupLessonConflict),
+      groupConflictDetail,
     });
   }
 

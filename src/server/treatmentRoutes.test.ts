@@ -965,6 +965,7 @@ export function runTreatmentTests(): TreatmentTestSummary {
         level: 'Niveau A2D',
         regularGroupId: 'A2D decembre',
         submittedGroup: 'A2D decembre',
+        regularSchedule: '',
         missedDate: 'le 3',
         missedDateRaw: 'le 3',
         missedLessonTitle: 'Lektion 3',
@@ -1592,6 +1593,238 @@ export function runTreatmentTests(): TreatmentTestSummary {
       (recL7A.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-reg-l7-fut' && c.eligible) &&
       !(recL7A.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-reg-l6-fut' && c.eligible) &&
       (recL7B.payload.planningCandidates || []).some((c: any) => c.lessonId === 'tt-reg-l7-fut' && c.eligible)
+  );
+
+  // -- Own-group schedule conflict detection (Planning + Slots + Bulk) -------
+  const confSess = {
+    id: 'sess-conf',
+    name: 'DEC26',
+    shortCode: 'DEC26',
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+    status: 'ACTIVE' as any,
+    totalStudents: 1,
+    totalRequests: 1,
+  };
+  const confTimetable = [
+    // Student's own missed lesson (tomorrow Dec 18)
+    {
+      id: 'tt-conf-own-missed',
+      schoolSessionId: 'sess-conf',
+      groupId: 'grp-b1k',
+      groupName: 'B1 K',
+      level: 'B1',
+      teacherId: 't-1',
+      teacherName: 'Frau Amina',
+      dayOfWeek: 5,
+      dayName: 'Vendredi',
+      startTime: '18:00',
+      endTime: '20:00',
+      date: '2026-12-18',
+      lessonTitle: 'Lektion 4',
+      lessonNumber: 4,
+      category: 'Lesson',
+    },
+    // Student's OWN group lesson on Dec 19 at 19h-21:00
+    {
+      id: 'tt-conf-own-dec19',
+      schoolSessionId: 'sess-conf',
+      groupId: 'grp-b1k',
+      groupName: 'B1 K',
+      level: 'B1',
+      teacherId: 't-1',
+      teacherName: 'Frau Amina',
+      dayOfWeek: 6,
+      dayName: 'Samedi',
+      startTime: '19h',
+      endTime: '21:00',
+      date: '2026-12-19',
+      lessonTitle: 'Lektion 5',
+      lessonNumber: 5,
+      category: 'Lesson',
+    },
+    // Another group's Lektion 4 on Dec 19 at 19:00-21:00 (CONFLICTS with student's own B1 K lesson at 19h!)
+    {
+      id: 'tt-conf-other-dec19',
+      schoolSessionId: 'sess-conf',
+      groupId: 'grp-b1m',
+      groupName: 'B1M',
+      level: 'B1',
+      teacherId: 't-2',
+      teacherName: 'Herr Karim',
+      dayOfWeek: 6,
+      dayName: 'Samedi',
+      startTime: '19:00',
+      endTime: '21:00',
+      date: '2026-12-19',
+      lessonTitle: 'Lektion 4',
+      lessonNumber: 4,
+      category: 'Lesson',
+    },
+    // Another group's Lektion 4 on Dec 21 at 10:00-12:00 (FREE — no own-group conflict!)
+    {
+      id: 'tt-conf-other-dec21',
+      schoolSessionId: 'sess-conf',
+      groupId: 'grp-b1n',
+      groupName: 'B1N',
+      level: 'B1',
+      teacherId: 't-3',
+      teacherName: 'Frau Lina',
+      dayOfWeek: 1,
+      dayName: 'Lundi',
+      startTime: '10:00',
+      endTime: '12:00',
+      date: '2026-12-21',
+      lessonTitle: 'Lektion 4',
+      lessonNumber: 4,
+      category: 'Lesson',
+    },
+  ];
+  const confSlots = [
+    {
+      id: 'slot-conf-dec19',
+      schoolSessionId: 'sess-conf',
+      lessonId: 'tt-conf-other-dec19',
+      lessonTitle: 'Lektion 4',
+      level: 'B1',
+      teacherId: 't-2',
+      teacherName: 'Herr Karim',
+      date: '2026-12-19',
+      dayOfWeek: 'Samedi',
+      startTime: '19:00',
+      endTime: '21:00',
+      maxCapacity: 5,
+      bookedCount: 0,
+      isActive: true,
+    },
+  ];
+  const confReqCanonical = baseRequest({
+    id: 'REQ-CONF-1',
+    schoolSessionId: 'sess-conf',
+    studentId: 'stu-conf-1',
+    studentName: 'Yanis B',
+    studentPhone: '0555112233',
+    studentEmail: 'yanis@test.dz',
+    level: 'B1',
+    regularGroupId: 'B1K',
+    submittedGroup: 'B1K',
+    missedDate: '2026-12-18',
+    missedDateRaw: '18/12/2026',
+    missedDates: ['2026-12-18'],
+    missedLessonNumber: 4,
+    missedLessonTitle: 'Lektion 4',
+    missedLessonFromDate: false,
+  });
+  const confReqRosterFallback = baseRequest({
+    id: 'REQ-CONF-ROSTER',
+    schoolSessionId: 'sess-conf',
+    studentId: 'stu-conf-1',
+    studentName: 'Yanis B',
+    studentPhone: '0555112233',
+    studentEmail: 'yanis@test.dz',
+    level: 'B1',
+    regularGroupId: '',
+    submittedGroup: 'unknown-group',
+    missedDate: '2026-12-18',
+    missedDateRaw: '18/12/2026',
+    missedDates: ['2026-12-18'],
+    missedLessonNumber: 4,
+    missedLessonTitle: 'Lektion 4',
+    missedLessonFromDate: false,
+  });
+  const confReqSchedFallback = baseRequest({
+    id: 'REQ-CONF-SCHED',
+    schoolSessionId: 'sess-conf',
+    studentId: 'stu-conf-unmatched',
+    studentName: 'Nadia S',
+    studentPhone: '0555445566',
+    studentEmail: 'nadia@test.dz',
+    level: 'B1',
+    regularGroupId: '',
+    submittedGroup: 'Unlisted-B1',
+    regularSchedule: 'Samedi 19:00 - 21:00',
+    missedDate: '2026-12-18',
+    missedDateRaw: '18/12/2026',
+    missedDates: ['2026-12-18'],
+    missedLessonNumber: 4,
+    missedLessonTitle: 'Lektion 4',
+    missedLessonFromDate: false,
+  });
+  const confData = {
+    schoolSessions: [confSess],
+    teachers: [],
+    students: [
+      {
+        id: 'stu-conf-1',
+        schoolSessionId: 'sess-conf',
+        fullName: 'Yanis B',
+        phone: '0555112233',
+        email: 'yanis@test.dz',
+        level: 'B1',
+        regularGroupId: 'B1 K',
+        regularTeacherId: 't-1',
+        regularSchedule: 'Vendredi 18:00 & Samedi 19:00',
+      },
+    ],
+    timetable: confTimetable as any,
+    slots: confSlots as any,
+    requests: [confReqCanonical, confReqRosterFallback, confReqSchedFallback],
+    exceptions: [],
+    schedulingConfig: DEFAULT_SCHEDULING_CONFIG,
+    updatedAt: '2026-12-17T00:00:00Z',
+  };
+  const confRefDate = new Date('2026-12-17T09:00:00Z');
+
+  const confBulkWithConflicts = computeRecommendationForRequest(confData as any, 'REQ-CONF-1', {
+    eligibleOnly: true,
+    includeGroupConflicts: true,
+    referenceDate: confRefDate,
+  });
+  const confBulkStrictEligibleOnly = computeRecommendationForRequest(confData as any, 'REQ-CONF-1', {
+    eligibleOnly: true,
+    referenceDate: confRefDate,
+  });
+  const confRosterRes = computeRecommendationForRequest(confData as any, 'REQ-CONF-ROSTER', {
+    eligibleOnly: true,
+    includeGroupConflicts: true,
+    referenceDate: confRefDate,
+  });
+  const confSchedRes = computeRecommendationForRequest(confData as any, 'REQ-CONF-SCHED', {
+    eligibleOnly: true,
+    includeGroupConflicts: true,
+    referenceDate: confRefDate,
+  });
+
+  const dec19PlanningCand = confBulkWithConflicts.ok
+    ? confBulkWithConflicts.payload.planningCandidates.find((c: any) => c.lessonId === 'tt-conf-other-dec19')
+    : null;
+  const dec21PlanningCand = confBulkWithConflicts.ok
+    ? confBulkWithConflicts.payload.planningCandidates.find((c: any) => c.lessonId === 'tt-conf-other-dec21')
+    : null;
+  const dec19SlotCand = confBulkWithConflicts.ok
+    ? confBulkWithConflicts.payload.candidates.find((c: any) => c.slotId === 'slot-conf-dec19')
+    : null;
+
+  check(
+    'Own-group schedule conflict (19h vs 19:00 and B1K vs B1 K) flags hasGroupConflict=true, eligible=false, sorts after eligible, and is returned when includeGroupConflicts=true',
+    confBulkWithConflicts.ok &&
+      Boolean(dec21PlanningCand && dec21PlanningCand.eligible && !dec21PlanningCand.hasGroupConflict) &&
+      Boolean(dec19PlanningCand && !dec19PlanningCand.eligible && dec19PlanningCand.hasGroupConflict) &&
+      Boolean(dec19SlotCand && !dec19SlotCand.eligible && dec19SlotCand.hasGroupConflict) &&
+      confBulkWithConflicts.payload.planningCandidates[0]?.lessonId === 'tt-conf-other-dec21' &&
+      confBulkStrictEligibleOnly.ok &&
+      confBulkStrictEligibleOnly.payload.planningCandidates.every((c: any) => c.eligible && !c.hasGroupConflict) &&
+      confBulkStrictEligibleOnly.payload.candidates.length === 0
+  );
+
+  check(
+    'Student roster fallback and unresolved regularSchedule fallback both detect Dec 19 own-group conflict',
+    confRosterRes.ok &&
+      confRosterRes.payload.planningCandidates.some((c: any) => c.lessonId === 'tt-conf-other-dec19' && !c.eligible && c.hasGroupConflict) &&
+      confRosterRes.payload.candidates.some((c: any) => c.slotId === 'slot-conf-dec19' && !c.eligible && c.hasGroupConflict) &&
+      confSchedRes.ok &&
+      confSchedRes.payload.planningCandidates.some((c: any) => c.lessonId === 'tt-conf-other-dec19' && !c.eligible && c.hasGroupConflict) &&
+      confSchedRes.payload.candidates.some((c: any) => c.slotId === 'slot-conf-dec19' && !c.eligible && c.hasGroupConflict)
   );
 
   return { passed, failed, logs };

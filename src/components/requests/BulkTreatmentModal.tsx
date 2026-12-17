@@ -182,12 +182,20 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           const missedIso = (data.missedLesson?.date || data.request.missedDate || '').slice(0, 10);
           const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
             Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
-          const eligibleSlots = data.candidates.filter((c) => c.eligible && !isSameDayCand(c));
-          const eligibleLessons = (data.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
+          const eligibleSlots = data.candidates.filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c));
+          const eligibleLessons = (data.planningCandidates || []).filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c));
+          const hasOnlyGroupConflicts =
+            eligibleSlots.length === 0 &&
+            eligibleLessons.length === 0 &&
+            (data.candidates.some((c) => Boolean(c.hasGroupConflict) && !isSameDayCand(c)) ||
+              (data.planningCandidates || []).some((c) => Boolean(c.hasGroupConflict) && !isSameDayCand(c)));
 
           let selected: RowState['selected'] = null;
           let batchNote: string | undefined;
           let sawStudentConflict = false;
+
+          const verifiedLessons = eligibleLessons.filter((c) => !c.conflictUnverified);
+          const unverifiedLessons = eligibleLessons.filter((c) => c.conflictUnverified);
 
           const pool: Array<{ kind: 'slot' | 'lesson'; id: string; date: string; startTime: string; endTime: string }> = [
             ...eligibleSlots.map((c) => ({
@@ -197,7 +205,14 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               startTime: c.startTime || '',
               endTime: c.endTime || '',
             })),
-            ...eligibleLessons.map((c) => ({
+            ...verifiedLessons.map((c) => ({
+              kind: 'lesson' as const,
+              id: c.lessonId,
+              date: (c.date || '').slice(0, 10),
+              startTime: c.startTime || '',
+              endTime: c.endTime || '',
+            })),
+            ...unverifiedLessons.map((c) => ({
               kind: 'lesson' as const,
               id: c.lessonId,
               date: (c.date || '').slice(0, 10),
@@ -230,6 +245,8 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
           if (!selected && pool.length > 0 && sawStudentConflict) {
             batchNote = t.bulk.reasonBatchStudentConflict;
+          } else if (!selected && hasOnlyGroupConflicts) {
+            batchNote = t.treatment.hasGroupLessonAtTime;
           }
 
           const draftOverride = readBulkDraftOverrides()[data.request.id];
@@ -389,35 +406,27 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
 
   // Essential per-student details shared by the desktop table and the mobile
   // cards — identical data, no clipped columns, no horizontal scrolling.
-  const missedLabel = (row: RowState) => {
+  const missedDisplay = (row: RowState) => {
     const rawLesson = rawSubmittedLesson(row.request);
-    if (row.data?.missedLesson?.found) {
-      const base =
-        `${row.data.missedLesson.lessonTitle || ''}` +
-        (typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0
-          ? ` (#${row.data.missedLesson.lessonNumber})`
-          : '');
-      return base || (rawLesson ? displayLessonTitle(rawLesson, row.request.missedDate, row.request.missedDateRaw) : '');
-    }
-    return rawLesson ? displayLessonTitle(rawLesson, row.request.missedDate, row.request.missedDateRaw) : '';
-  };
-
-  const selectedPlannedDate = (row: RowState): string => {
-    if (row.selected && row.data) {
-      if (row.selected.kind === 'slot') {
-        const c = row.data.candidates.find((x) => x.slotId === row.selected!.id);
-        if (c?.date) return c.date;
-      } else {
-        const c = row.data.planningCandidates?.find((x) => x.lessonId === row.selected!.id);
-        if (c?.date) return c.date;
-      }
-    }
-    return (
-      row.request.scheduledDate ||
-      row.request.confirmedLesson?.date ||
-      row.request.confirmedLessons?.[0]?.date ||
-      ''
-    );
+    const literalLesson = rawLesson
+      ? displayLessonTitle(rawLesson, row.request.missedDate, row.request.missedDateRaw)
+      : '';
+    const recognizedTitle = row.data?.missedLesson?.found
+      ? `${row.data.missedLesson.lessonTitle || ''}${
+          typeof row.data.missedLesson.lessonNumber === 'number' && row.data.missedLesson.lessonNumber > 0
+            ? ` (#${row.data.missedLesson.lessonNumber})`
+            : ''
+        }`.trim()
+      : '';
+    const showLiteral =
+      Boolean(literalLesson) &&
+      (!recognizedTitle || literalLesson.toLowerCase() !== recognizedTitle.toLowerCase());
+    return {
+      recognizedTitle,
+      literalLesson: showLiteral ? literalLesson : '',
+      rawLesson,
+      rawDate: rawSubmittedDate(row.request),
+    };
   };
 
   const resolvedGroupHint = (row: RowState): string | null => {
@@ -455,8 +464,9 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
       Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
 
     const options: DarkSelectOption[] = [];
+    // 1. Eligible conflict-free dedicated slots
     row.data.candidates
-      .filter((c) => c.eligible && !isSameDayCand(c))
+      .filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c))
       .forEach((c) => {
         const star = c.matchesPreference || c.satisfiesAfter ? ' ★' : '';
         options.push({
@@ -468,20 +478,63 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
           metaText: `${c.teacherName}${star}`,
         });
       });
+
+    // 2. Eligible Planning lessons (verified conflict-free first, then conflictUnverified)
+    const eligiblePlanning = (row.data.planningCandidates || [])
+      .filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c))
+      .sort((a, b) => Number(Boolean(a.conflictUnverified)) - Number(Boolean(b.conflictUnverified)));
+
+    eligiblePlanning.forEach((c) => {
+      const dispGroup = formatGroupWithLevel(c.groupName, c.level || row.request.level);
+      const star = c.matchesPreference || c.satisfiesAfter ? ' ★' : '';
+      options.push({
+        value: `lesson:${c.lessonId}`,
+        label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName}${star}`,
+        dateText: c.date,
+        timeText: c.startTime,
+        groupBadge: dispGroup || undefined,
+        metaText: `${c.teacherName}${star}`,
+        conflictBadge: c.conflictUnverified ? t.treatment.conflictUnverified : undefined,
+        conflictVariant: c.conflictUnverified ? 'warning' : undefined,
+      });
+    });
+
+    // 3. Conflicting sessions (student already has own group lesson at this time) — ALWAYS LAST among sessions
+    row.data.candidates
+      .filter((c) => !c.eligible && c.hasGroupConflict && !isSameDayCand(c))
+      .forEach((c) => {
+        const detail = c.groupConflictDetail ? ` (${c.groupConflictDetail})` : '';
+        options.push({
+          value: `slot-conflict:${c.slotId}`,
+          label: `${c.date} ${c.startTime} · ${c.teacherName} — ⚠ ${t.treatment.hasGroupLessonAtTime}${detail}`,
+          dateText: c.date,
+          timeText: c.startTime,
+          groupBadge: c.groupLabel || undefined,
+          metaText: `${c.teacherName}${detail}`,
+          conflictBadge: t.treatment.hasGroupLessonAtTime,
+          conflictVariant: 'error',
+          disabled: true,
+        });
+      });
+
     (row.data.planningCandidates || [])
-      .filter((c) => c.eligible && !isSameDayCand(c))
+      .filter((c) => !c.eligible && c.hasGroupConflict && !isSameDayCand(c))
       .forEach((c) => {
         const dispGroup = formatGroupWithLevel(c.groupName, c.level || row.request.level);
-        const star = c.matchesPreference || c.satisfiesAfter ? ' ★' : '';
+        const detail = c.groupConflictDetail ? ` (${c.groupConflictDetail})` : '';
         options.push({
-          value: `lesson:${c.lessonId}`,
-          label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName}${star}`,
+          value: `lesson-conflict:${c.lessonId}`,
+          label: `${c.date} ${c.startTime} · ${dispGroup} · ${c.teacherName} — ⚠ ${t.treatment.hasGroupLessonAtTime}${detail}`,
           dateText: c.date,
           timeText: c.startTime,
           groupBadge: dispGroup || undefined,
-          metaText: `${c.teacherName}${star}`,
+          metaText: `${c.teacherName}${detail}`,
+          conflictBadge: t.treatment.hasGroupLessonAtTime,
+          conflictVariant: 'error',
+          disabled: true,
         });
       });
+
     options.push(
       { value: '__none', label: t.bulk.leaveUntreated },
       { value: '__reject', label: t.treatment.reject },
@@ -531,20 +584,6 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
     );
   };
 
-  const statusBadge = (row: RowState) => {
-    if (row.phase === 'failed') return <span className="text-amber-300 text-[11px] font-bold">{t.bulk.needsManual}</span>;
-    if (row.result) {
-      return row.result.ok
-        ? <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.succeeded}</span>
-        : <span className="text-red-300 text-[11px] font-bold">{t.bulk.failed}</span>;
-    }
-    if (row.reject) return <span className="text-red-300 text-[11px] font-bold">{t.bulk.willReject}</span>;
-    if (row.manualStatus === 'planned_other') return <span className="text-amber-300 text-[11px] font-bold">{t.bulk.planOtherDay}</span>;
-    if (row.manualStatus === 'planned_today') return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.planSameDay}</span>;
-    if (!row.selected) return <span className="text-neutral-300 text-[11px] font-bold">{t.bulk.leaveUntreated}</span>;
-    return <span className="text-emerald-300 text-[11px] font-bold">{t.bulk.ready}</span>;
-  };
-
   return (
     <ModalShell onClose={confirming ? undefined : onClose} ariaLabel={t.bulk.title}>
       <div className="odak-modal-surface max-w-4xl">
@@ -584,17 +623,22 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                       <th className="px-3 py-2">{t.bulk.colGroup}</th>
                       <th className="px-3 py-2">{t.bulk.colMissed}</th>
                       <th className="px-3 py-2">{t.bulk.colProposed}</th>
-                      <th className="px-3 py-2">{t.bulk.colStatus}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
                     {rows.map((row) => {
                       const resolved = resolvedGroupHint(row);
+                      const missed = missedDisplay(row);
                       return (
                         <tr key={row.request.id}>
                           <td className="px-3 py-2">
                             <p className="font-bold text-white">{row.request.studentName}</p>
-                            <p className="text-neutral-400 text-[11px]">{row.request.studentPhone || row.request.studentEmail}</p>
+                            {row.request.studentPhone && (
+                              <p className="text-neutral-400 text-[11px] font-mono">{row.request.studentPhone}</p>
+                            )}
+                            {row.request.studentEmail && (
+                              <p className="text-neutral-400 text-[11px] truncate">{row.request.studentEmail}</p>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-neutral-300">
                             <span className="block">{rawSubmittedGroup(row.request) || '—'}</span>
@@ -603,22 +647,26 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
                             )}
                           </td>
                           <td className="px-3 py-2 text-neutral-300">
-                            {missedLabel(row) && (
-                              <span className="block font-semibold text-neutral-100">{missedLabel(row)}</span>
+                            {missed.recognizedTitle && (
+                              <span className="block font-semibold text-neutral-100">{missed.recognizedTitle}</span>
                             )}
-                            <span className="block text-[11px] text-neutral-400 font-mono">
-                              {rawSubmittedDate(row.request)
-                                ? `${t.requests.requestedDateShort} ${rawSubmittedDate(row.request)}`
-                                : '—'}
-                            </span>
-                            {selectedPlannedDate(row) && (
-                              <span className="block text-[11px] text-emerald-300 font-mono">
-                                {t.requests.plannedDateShort} {selectedPlannedDate(row)}
+                            {missed.literalLesson && (
+                              <span
+                                className={`block break-words ${
+                                  missed.recognizedTitle
+                                    ? 'text-[11px] text-neutral-300'
+                                    : 'font-semibold text-neutral-100'
+                                }`}
+                                title={missed.rawLesson}
+                              >
+                                {missed.literalLesson}
                               </span>
                             )}
+                            <span className="block text-[11px] text-neutral-400 font-mono">
+                              {missed.rawDate || '—'}
+                            </span>
                           </td>
                           <td className="px-3 py-2">{proposedSelect(row)}</td>
-                          <td className="px-3 py-2">{statusBadge(row)}</td>
                         </tr>
                       );
                     })}
@@ -630,37 +678,43 @@ export const BulkTreatmentModal: React.FC<BulkTreatmentModalProps> = ({ requests
               <div className="md:hidden space-y-3">
                 {rows.map((row) => {
                   const resolved = resolvedGroupHint(row);
+                  const missed = missedDisplay(row);
                   return (
                     <div key={row.request.id} className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-bold text-white text-sm truncate">{row.request.studentName}</p>
-                          <p className="text-neutral-400 text-[11px] truncate">
-                            {rawSubmittedGroup(row.request) || '—'} · {row.request.level}
-                            {row.request.studentPhone || row.request.studentEmail
-                              ? ` · ${row.request.studentPhone || row.request.studentEmail}`
-                              : ''}
-                          </p>
-                          {resolved && (
-                            <p className="text-[10px] text-emerald-300 font-semibold truncate">✓ {resolved}</p>
-                          )}
-                        </div>
-                        <div className="shrink-0">{statusBadge(row)}</div>
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-bold text-white text-sm truncate">{row.request.studentName}</p>
+                        <p className="text-neutral-400 text-[11px] truncate">
+                          {rawSubmittedGroup(row.request) || '—'} · {row.request.level}
+                        </p>
+                        {row.request.studentPhone && (
+                          <p className="text-neutral-400 text-[11px] font-mono truncate">{row.request.studentPhone}</p>
+                        )}
+                        {row.request.studentEmail && (
+                          <p className="text-neutral-400 text-[11px] truncate">{row.request.studentEmail}</p>
+                        )}
+                        {resolved && (
+                          <p className="text-[10px] text-emerald-300 font-semibold truncate">✓ {resolved}</p>
+                        )}
                       </div>
                       <div className="text-xs">
-                        {missedLabel(row) && (
-                          <p className="font-semibold text-neutral-100">{missedLabel(row)}</p>
+                        {missed.recognizedTitle && (
+                          <p className="font-semibold text-neutral-100">{missed.recognizedTitle}</p>
                         )}
-                        <p className="text-[11px] text-neutral-400 font-mono">
-                          {rawSubmittedDate(row.request)
-                            ? `${t.requests.requestedDateShort} ${rawSubmittedDate(row.request)}`
-                            : '—'}
-                        </p>
-                        {selectedPlannedDate(row) && (
-                          <p className="text-[11px] text-emerald-300 font-mono">
-                            {t.requests.plannedDateShort} {selectedPlannedDate(row)}
+                        {missed.literalLesson && (
+                          <p
+                            className={`break-words ${
+                              missed.recognizedTitle
+                                ? 'text-[11px] text-neutral-300'
+                                : 'font-semibold text-neutral-100'
+                            }`}
+                            title={missed.rawLesson}
+                          >
+                            {missed.literalLesson}
                           </p>
                         )}
+                        <p className="text-[11px] text-neutral-400 font-mono">
+                          {missed.rawDate || '—'}
+                        </p>
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">

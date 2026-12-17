@@ -60,8 +60,10 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
         const missedIso = (res.missedLesson?.date || res.request.missedDate || '').slice(0, 10);
         const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
           Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
-        const eligibleSlots = res.candidates.filter((c) => c.eligible && !isSameDayCand(c));
-        const eligibleLessons = (res.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
+        const eligibleSlots = res.candidates.filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c));
+        const eligibleLessons = (res.planningCandidates || [])
+          .filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c))
+          .sort((a, b) => Number(Boolean(a.conflictUnverified)) - Number(Boolean(b.conflictUnverified)));
         if (eligibleSlots[0]) setSelected({ kind: 'slot', id: eligibleSlots[0].slotId });
         else if (eligibleLessons[0]) setSelected({ kind: 'lesson', id: eligibleLessons[0].lessonId });
         else setSelected(null);
@@ -512,8 +514,12 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                 const missedIso = (data.missedLesson?.date || data.request.missedDate || '').slice(0, 10);
                 const isSameDayCand = (c: { date?: string; isSameDay?: boolean }) =>
                   Boolean(c.isSameDay || (missedIso && /^\d{4}-\d{2}-\d{2}$/.test(missedIso) && (c.date || '').slice(0, 10) === missedIso));
-                const sortedEligibleSlots = data.candidates.filter((c) => c.eligible && !isSameDayCand(c));
-                const sortedEligiblePlanning = (data.planningCandidates || []).filter((c) => c.eligible && !isSameDayCand(c));
+                const sortedEligibleSlots = data.candidates.filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c));
+                const sortedEligiblePlanning = (data.planningCandidates || [])
+                  .filter((c) => c.eligible && !c.hasGroupConflict && !isSameDayCand(c))
+                  .sort((a, b) => Number(Boolean(a.conflictUnverified)) - Number(Boolean(b.conflictUnverified)));
+                const conflictingSlots = data.candidates.filter((c) => !c.eligible && c.hasGroupConflict && !isSameDayCand(c));
+                const conflictingPlanning = (data.planningCandidates || []).filter((c) => !c.eligible && c.hasGroupConflict && !isSameDayCand(c));
                 return (
                   <>
                     {sortedEligibleSlots.map((c) => {
@@ -618,6 +624,73 @@ export const TreatmentWorkflowModal: React.FC<TreatmentWorkflowModalProps> = ({
                                 <p className="text-neutral-400">{c.explanation}</p>
                               </div>
                             </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {(conflictingSlots.length > 0 || conflictingPlanning.length > 0) && (
+                      <div className="space-y-2 pt-2">
+                        {conflictingSlots.map((c) => (
+                          <div
+                            key={`slot-conflict-${c.slotId}`}
+                            className="flex items-start gap-3 p-3 rounded-xl border border-red-500/30 bg-red-500/5 opacity-85"
+                          >
+                            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                            <div className="text-xs space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono">
+                                  {c.dayOfWeek} {c.date}
+                                </span>
+                                <span className="font-bold text-white tabular-nums">
+                                  {c.startTime}–{c.endTime}
+                                </span>
+                                {c.groupLabel && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] tracking-wide">
+                                    {c.groupLabel}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-200 font-bold text-[10px]">
+                                  ⚠ {t.treatment.hasGroupLessonAtTime}
+                                  {c.groupConflictDetail ? ` · ${c.groupConflictDetail}` : ''}
+                                </span>
+                              </div>
+                              <p className="text-neutral-300">{c.teacherName}</p>
+                            </div>
+                          </div>
+                        ))}
+                        {conflictingPlanning.map((c) => {
+                          const groupBadge = formatGroupWithLevel(c.groupName, c.level || request.level);
+                          return (
+                            <div
+                              key={`lesson-conflict-${c.lessonId}`}
+                              className="flex items-start gap-3 p-3 rounded-xl border border-red-500/30 bg-red-500/5 opacity-85"
+                            >
+                              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                              <div className="text-xs space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold font-mono">
+                                    {c.dayName} {c.date}
+                                  </span>
+                                  <span className="font-bold text-white tabular-nums">
+                                    {c.startTime}–{c.endTime}
+                                  </span>
+                                  {groupBadge && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-white font-bold text-[10px] tracking-wide">
+                                      {groupBadge}
+                                    </span>
+                                  )}
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-200 font-bold text-[10px]">
+                                    ⚠ {t.treatment.hasGroupLessonAtTime}
+                                    {c.groupConflictDetail ? ` · ${c.groupConflictDetail}` : ''}
+                                  </span>
+                                </div>
+                                <p className="text-neutral-300">
+                                  {c.teacherName}
+                                  {c.lessonTitle ? <span className="text-neutral-400"> · {c.lessonTitle}</span> : null}
+                                </p>
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
