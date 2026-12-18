@@ -32,7 +32,8 @@
     "recharts": "^3.10.1",
     "remark-gfm": "^4.0.1",
     "vite": "^8.3.0",
-    "ws": "^8.23.1"
+    "ws": "^8.23.1",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",

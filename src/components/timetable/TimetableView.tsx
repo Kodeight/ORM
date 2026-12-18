@@ -15,16 +15,25 @@ import {
   RefreshCw,
   ChevronLeft,
   ChevronRight,
+  Loader2,
 } from 'lucide-react';
 import { MakeUpRequest, MakeUpSlot, SchoolSession, TimetableSlot } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import {
   parseTimetableJSON,
   parseTimetableCSV,
-  generateExampleJSON,
-  generateExampleCSV,
   countLevelSessionLessons,
 } from '../../services/timetableParser';
+import { ApiClient, isUnauthorizedError } from '../../services/apiClient';
+import {
+  buildPlanningCSV,
+  buildPlanningExportFilename,
+  buildPlanningExportJSON,
+  buildPlanningWorkbookBytes,
+  countExportRows,
+  serializePlanningJSON,
+  type PlanningExportFormat,
+} from '../../services/planningExport';
 import {
   addDaysISO,
   bucketLessonsByDate,
@@ -181,6 +190,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   const [validationResult, setValidationResult] = useState<ReturnType<typeof parseTimetableJSON> | null>(null);
   const [isProcessingFile, setIsProcessingFile] = useState(false);
   const [importSuccessNotice, setImportSuccessNotice] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<PlanningExportFormat | null>(null);
+  const [exportErrorNotice, setExportErrorNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -436,20 +447,74 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     }, 4000);
   };
 
-  // Download template helpers
-  const handleDownloadTemplate = (format: 'json' | 'csv') => {
-    const level = selectedLevel !== 'ALL' ? selectedLevel : 'A1';
-    const content = format === 'json' ? generateExampleJSON(level) : generateExampleCSV(level);
-    const mime = format === 'json' ? 'application/json' : 'text/csv;charset=utf-8;';
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `modele_emploi_du_temps_${level.toLowerCase()}.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  // Live database export (JSON, Excel .xlsx multi-tab workbook, and UTF-8 BOM CSV)
+  const handleExportPlanning = async (format: PlanningExportFormat) => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    setExportErrorNotice(null);
+    setImportSuccessNotice(null);
+
+    try {
+      const liveData = await ApiClient.getAppData();
+      const liveSession =
+        (activeSession?.id
+          ? liveData.schoolSessions.find((s) => s.id === activeSession.id)
+          : undefined) || activeSession || null;
+
+      const exportDate = getTodayInAlgiers();
+      const payload = buildPlanningExportJSON({
+        timetable: liveData.timetable || [],
+        teachers: liveData.teachers || [],
+        activeSession: liveSession,
+        selectedLevel,
+        exportedAt: new Date().toISOString(),
+      });
+
+      let blob: Blob;
+      if (format === 'json') {
+        blob = new Blob([serializePlanningJSON(payload)], { type: 'application/json;charset=utf-8;' });
+      } else if (format === 'csv') {
+        blob = new Blob([buildPlanningCSV(payload)], { type: 'text/csv;charset=utf-8;' });
+      } else {
+        const bytes = buildPlanningWorkbookBytes(payload);
+        blob = new Blob([bytes.buffer as ArrayBuffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = buildPlanningExportFilename(payload.scope, format, exportDate);
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      const rowCount = countExportRows(payload);
+      const scopeLabel = payload.scope === 'ALL' ? 'tous les niveaux' : `le niveau ${payload.scope}`;
+      if (rowCount === 0) {
+        setImportSuccessNotice(
+          `Aucune séance enregistrée pour ${scopeLabel} — fichier ${format.toUpperCase()} exporté avec les en-têtes uniquement.`
+        );
+      } else {
+        setImportSuccessNotice(
+          `Export ${format.toUpperCase()} (${scopeLabel}) téléchargé (${rowCount} ligne${rowCount > 1 ? 's' : ''}).`
+        );
+      }
+    } catch (err: any) {
+      if (isUnauthorizedError(err)) {
+        setExportErrorNotice('Session expirée — reconnectez-vous pour exporter les plannings.');
+      } else {
+        setExportErrorNotice(
+          err?.serverMessage ||
+            err?.message ||
+            'Impossible de récupérer les plannings depuis la base de données.'
+        );
+      }
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   // Delete level timetable confirmation
@@ -474,16 +539,30 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
   return (
     <PageContainer className="space-y-6 max-w-7xl mx-auto">
-      {/* Toast Notification */}
+      {/* Toast Notifications */}
       {importSuccessNotice && (
-        <div className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-800 text-emerald-200 text-xs font-semibold flex items-center justify-between">
+        <div className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-800 text-emerald-200 text-xs font-semibold flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{importSuccessNotice}</span>
           </div>
           <button
             onClick={() => setImportSuccessNotice(null)}
-            className="text-emerald-400 hover:text-emerald-200 text-xs"
+            className="text-emerald-400 hover:text-emerald-200 text-xs shrink-0 cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+      {exportErrorNotice && (
+        <div className="p-4 rounded-xl bg-red-950/80 border border-red-800 text-red-200 text-xs font-semibold flex items-center justify-between gap-2" role="alert">
+          <div className="flex items-center gap-2">
+            <XCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{exportErrorNotice}</span>
+          </div>
+          <button
+            onClick={() => setExportErrorNotice(null)}
+            className="text-red-400 hover:text-red-200 text-xs shrink-0 cursor-pointer"
           >
             Fermer
           </button>
@@ -516,19 +595,48 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="odak-segmented-track flex items-center bg-white/10 p-1 rounded-xl border border-white/10">
               <button
-                onClick={() => handleDownloadTemplate('json')}
-                className="px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white rounded-lg hover:bg-white/5 transition flex items-center gap-1.5"
-                title="Télécharger modèle JSON"
+                type="button"
+                onClick={() => void handleExportPlanning('json')}
+                disabled={exportingFormat !== null}
+                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-white/5 disabled:opacity-50 transition flex items-center gap-1.5 cursor-pointer"
+                title={`Exporter les plannings en JSON (${selectedLevel === 'ALL' ? 'Tous les niveaux' : selectedLevel})`}
+                aria-label="Exporter le planning en JSON"
               >
-                <Download className="w-3.5 h-3.5" />
+                {exportingFormat === 'json' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
                 <span>JSON</span>
               </button>
               <button
-                onClick={() => handleDownloadTemplate('csv')}
-                className="px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white rounded-lg hover:bg-white/5 transition flex items-center gap-1.5"
-                title="Télécharger modèle CSV"
+                type="button"
+                onClick={() => void handleExportPlanning('xlsx')}
+                disabled={exportingFormat !== null}
+                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-white/5 disabled:opacity-50 transition flex items-center gap-1.5 cursor-pointer"
+                title={`Exporter le classeur Excel (.xlsx) (${selectedLevel === 'ALL' ? 'Tous les niveaux — 1 onglet par niveau' : selectedLevel})`}
+                aria-label="Exporter le planning en Excel (.xlsx)"
               >
-                <Download className="w-3.5 h-3.5" />
+                {exportingFormat === 'xlsx' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                )}
+                <span>Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportPlanning('csv')}
+                disabled={exportingFormat !== null}
+                className="px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white rounded-lg hover:bg-white/5 disabled:opacity-50 transition flex items-center gap-1.5 cursor-pointer"
+                title={`Exporter le planning en CSV UTF-8 (${selectedLevel === 'ALL' ? 'Tous les niveaux' : selectedLevel})`}
+                aria-label="Exporter le planning en CSV"
+              >
+                {exportingFormat === 'csv' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
                 <span>CSV</span>
               </button>
             </div>
