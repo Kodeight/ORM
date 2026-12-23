@@ -418,50 +418,51 @@ async function findUserByLoginInternalAsync(loginInput: string): Promise<UserLoo
     }
   }
 
-  // 3. Fallback: Local disk storage (.admin-store.json)
-  try {
-    if (fs.existsSync(CREDENTIALS_FILE)) {
-      const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
-      const data = JSON.parse(raw);
-      if (data && data.email && (data.email.toLowerCase() === normalized || normalized === 'admin' || (data.username && data.username.toLowerCase() === normalized))) {
+  // 3 & 4. Disk / env fallback ONLY when no PostgreSQL database is configured
+  if (!hasAnyDatabaseConfigured()) {
+    try {
+      if (fs.existsSync(CREDENTIALS_FILE)) {
+        const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
+        const data = JSON.parse(raw);
+        if (data && data.email && (data.email.toLowerCase() === normalized || normalized === 'admin' || (data.username && data.username.toLowerCase() === normalized))) {
+          return {
+            user: {
+              id: 'local-admin',
+              username: 'admin',
+              email: data.email,
+              name: data.name || DEFAULT_ADMIN_NAME,
+              password_hash: data.hash,
+              salt: data.salt,
+              role: DEFAULT_ADMIN_ROLE,
+              status: 'active',
+              created_at: data.provisionedAt,
+            },
+            dbOutage: null,
+          };
+        }
+      }
+    } catch {
+      // Disk read failed
+    }
+
+    if (process.env.ADMIN_PASSWORD_HASH && process.env.ADMIN_PASSWORD_SALT) {
+      const envEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).toLowerCase();
+      if (normalized === 'admin' || normalized === envEmail) {
         return {
           user: {
-            id: 'local-admin',
+            id: 'env-admin',
             username: 'admin',
-            email: data.email,
-            name: data.name || DEFAULT_ADMIN_NAME,
-            password_hash: data.hash,
-            salt: data.salt,
+            email: process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
+            name: process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME,
+            password_hash: process.env.ADMIN_PASSWORD_HASH,
+            salt: process.env.ADMIN_PASSWORD_SALT,
             role: DEFAULT_ADMIN_ROLE,
             status: 'active',
-            created_at: data.provisionedAt,
+            created_at: new Date().toISOString(),
           },
           dbOutage: null,
         };
       }
-    }
-  } catch {
-    // Disk read failed
-  }
-
-  // 4. Environment variable configured administrator (secure hash & salt only)
-  if (process.env.ADMIN_PASSWORD_HASH && process.env.ADMIN_PASSWORD_SALT) {
-    const envEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).toLowerCase();
-    if (normalized === 'admin' || normalized === envEmail) {
-      return {
-        user: {
-          id: 'env-admin',
-          username: 'admin',
-          email: process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
-          name: process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME,
-          password_hash: process.env.ADMIN_PASSWORD_HASH,
-          salt: process.env.ADMIN_PASSWORD_SALT,
-          role: DEFAULT_ADMIN_ROLE,
-          status: 'active',
-          created_at: new Date().toISOString(),
-        },
-        dbOutage: null,
-      };
     }
   }
 
