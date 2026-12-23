@@ -52,6 +52,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   );
 
   // Provisioning form state
+  const [setupName, setSetupName] = useState('ODAK Pedago');
+  const [setupEmail, setSetupEmail] = useState('odak.pedago.assistance@gmail.com');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirm, setSetupConfirm] = useState('');
   const [showSetupPassword, setShowSetupPassword] = useState(false);
@@ -72,8 +74,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setIsCheckingStatus(true);
       const status = await ApiClient.getAuthStatus();
       setAuthStatus(status);
-      // Never auto-switch existing users into account-creation mode.
-      setShowSetupForm(false);
+      if (status.adminEmail) {
+        setSetupEmail(status.adminEmail);
+      }
+      if (status.adminName) {
+        setSetupName(status.adminName);
+      }
+      const needsAccountCreation = Boolean(
+        !isReauthOverlay && status.setupRequired && status.dbConfigured !== false
+      );
+      setShowSetupForm(needsAccountCreation);
       if (status.dbConfigured === false && initialReason !== 'SESSION_EXPIRED') {
         setErrorMessage(
           status.message ||
@@ -125,6 +135,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
+    const trimmedEmail = setupEmail.trim() || authStatus?.adminEmail || 'odak.pedago.assistance@gmail.com';
+    const trimmedName = setupName.trim() || authStatus?.adminName || 'ODAK Pedago';
+
     if (setupPassword.length < 8) {
       setErrorMessage(t.auth.passwordLength);
       return;
@@ -139,14 +152,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setIsProvisioning(true);
       const res = await ApiClient.provisionAdmin(
         setupPassword,
-        authStatus?.adminEmail || undefined
+        trimmedEmail,
+        trimmedName
       );
       setSetupSuccessMessage(res.message);
       // Auto-login or refresh status
       setTimeout(async () => {
         try {
           const loginRes = await ApiClient.login(
-            authStatus?.adminEmail || 'admin',
+            trimmedEmail || 'admin',
             setupPassword
           );
           if (loginRes.success && loginRes.user) {
@@ -159,7 +173,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         }
       }, 500);
     } catch (err: any) {
-      setErrorMessage(getLocalizedErrorMessage(err?.code || err?.message));
+      setErrorMessage(err?.serverMessage || getLocalizedErrorMessage(err?.code || err?.message));
     } finally {
       setIsProvisioning(false);
     }
@@ -217,7 +231,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <p className="text-xs text-neutral-400">Vérification de la sécurité du serveur...</p>
           </div>
         ) : showSetupForm && authStatus?.setupRequired && authStatus?.dbConfigured !== false ? (
-          /* PROVISIONING / SETUP REQUIRED VIEW (only on explicit opt-in) */
+          /* PROVISIONING / SETUP REQUIRED VIEW (force-shown until an account exists in the DB) */
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-2.5">
               <KeyRound className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
@@ -227,7 +241,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </span>
                 <p className="text-neutral-300 text-[11px] leading-relaxed">
                   {t.auth.setupDesc ||
-                    'Définissez votre mot de passe administrateur pour sécuriser la plateforme ORM :'}
+                    'Définissez votre compte administrateur pour sécuriser la plateforme ORM (identifiant « admin » activé automatiquement) :'}
                 </p>
               </div>
             </div>
@@ -249,16 +263,37 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <form onSubmit={handleProvisionSubmit} className="space-y-3.5 text-xs">
               <div>
                 <label className="block font-semibold text-neutral-300 mb-1">
-                  Administrateur configuré
+                  Nom complet
                 </label>
-                <div className="flex items-center gap-2 p-2.5 bg-black/60 border border-white/10 rounded-lg text-neutral-400">
-                  <Mail className="w-4 h-4 text-neutral-400" />
-                  <span className="font-mono text-[11px] text-white">
-                    {authStatus?.adminEmail || '—'}
+                <input
+                  type="text"
+                  value={setupName}
+                  onChange={(e) => setSetupName(e.target.value)}
+                  placeholder="ODAK Pedago"
+                  required
+                  className="odak-input text-[11px]"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-neutral-300">
+                    E-mail administrateur
+                  </label>
+                  <span className="text-[10px] font-mono text-amber-400">
+                    Identifiant : admin
                   </span>
-                  <span className="ml-auto text-[10px] font-bold text-amber-400 uppercase">
-                    {authStatus?.adminName || 'ODAK Pedago'}
-                  </span>
+                </div>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    value={setupEmail}
+                    onChange={(e) => setSetupEmail(e.target.value)}
+                    placeholder="odak.pedago.assistance@gmail.com"
+                    required
+                    className="odak-input odak-input-icon font-mono text-[11px]"
+                  />
                 </div>
               </div>
 
@@ -318,16 +353,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <span>{t.auth.setupBtn || 'Initialiser le compte ODAK Pedago'}</span>
                   </>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSetupForm(false);
-                  setErrorMessage(null);
-                }}
-                className="w-full py-2 px-3 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white text-[11px] font-semibold transition cursor-pointer"
-              >
-                Retour à la connexion
               </button>
             </form>
           </div>

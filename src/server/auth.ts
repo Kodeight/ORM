@@ -150,53 +150,6 @@ async function ensureAuthTablesOnRole(pool: DbClientLike, role: DbRole): Promise
   await runInitOnceOn(role, pool, 'auth_tables', async (db) => {
     await ensureAuthTablesOn(db);
     await ensureRlsOnceOn(role, db, ['users', 'user_sessions', 'admin_credentials']);
-
-    // Synchronize configured administrator hash from store or environment into PostgreSQL (primary only)
-    if (role === 'primary') {
-      let seedHash = process.env.ADMIN_PASSWORD_HASH || '';
-      let seedSalt = process.env.ADMIN_PASSWORD_SALT || '';
-      let seedEmail = process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
-      let seedName = process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME;
-      let seedUsername = 'admin';
-
-      if ((!seedHash || !seedSalt) && fs.existsSync(CREDENTIALS_FILE)) {
-        try {
-          const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
-          const data = JSON.parse(raw);
-          if (data && data.hash && data.salt) {
-            seedHash = data.hash;
-            seedSalt = data.salt;
-            seedEmail = data.email || seedEmail;
-            seedName = data.name || seedName;
-            seedUsername = data.username || seedUsername;
-          }
-        } catch {}
-      }
-
-      if (seedHash && seedSalt) {
-        const now = new Date().toISOString();
-        await db.query(
-          `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
-           ON CONFLICT (email) DO UPDATE SET
-             username = $2,
-             password_hash = $5,
-             salt = $6,
-             status = 'active',
-             updated_at = $8`,
-          ['usr-admin-default', seedUsername, seedEmail, seedName, seedHash, seedSalt, DEFAULT_ADMIN_ROLE, now]
-        ).catch(() => {});
-
-        await db.query(
-          `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (email) DO UPDATE SET
-             salt = $3,
-             hash = $4`,
-          [seedEmail, seedName, seedSalt, seedHash, now]
-        ).catch(() => {});
-      }
-    }
   }).catch((err) => {
     if (isOutageError(err)) throw err;
     console.error(`[auth:${role}] Failed to initialize database tables:`, sanitizeDbErrorMessage(err));
@@ -565,6 +518,13 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
         return null;
       });
       if (result) return result;
+      // Database IS configured and reachable, and both users & admin_credentials
+      // are empty: force initial account creation instead of falling back to disk/env.
+      return {
+        configured: false,
+        adminEmail: '',
+        adminName: DEFAULT_ADMIN_NAME,
+      };
     } catch (err) {
       const classified = classifyDbError(err);
       if (err instanceof DatabaseUnavailableError) throw err;
@@ -586,7 +546,7 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
     }
   }
 
-  // Check local disk
+  // Check local disk (only when no database is configured)
   try {
     if (fs.existsSync(CREDENTIALS_FILE)) {
       const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
