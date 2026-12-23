@@ -64,15 +64,9 @@ async function ensureAppDataTableOnRole(pool: DbClientLike, role: DbRole): Promi
     await ensureAppDataTableOn(db);
     await ensureRlsOnceOn(role, db, ['app_data']);
   }).catch((err) => {
+    if (isOutageError(err)) throw err;
     console.error(`[dataStore:${role}] Failed to initialize app_data table:`, sanitizeDbErrorMessage(err));
   });
-}
-
-if (hasAnyDatabaseConfigured()) {
-  const initialPool = getDualDbManager().getPrimaryPool();
-  if (initialPool) {
-    void ensureAppDataTableOnRole(initialPool, 'primary');
-  }
 }
 
 /**

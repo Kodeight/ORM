@@ -99,24 +99,36 @@ export const DB_ROUTE_MAPPING: readonly DbRouteMappingEntry[] = [
 
 const SECONDARY_URL_CANDIDATES = [
   'FALLBACK_DATABASE_URL',
+  'SECONDARY_DATABASE_URL',
   'PRISMA_POSTGRES_DATABASE_URL_POOLED',
   'PRISMA_POSTGRES_POSTGRES_URL',
   'PRISMA_POSTGRES_DATABASE_URL',
   'PRISMA_DATABASE_POSTGRES_URL',
   'PRISMA_POSTGRES_URL',
+  'PRISMA_POSTGRES_DATABASE_URL_UNPOOLED',
+  'PRISMA_POSTGRES_DATABASE_URL_NON_POOLING',
+  'PRISMA_POSTGRES_URL_NON_POOLING',
   'PRISMA_POSTGRES_PRISMA_DATABASE_URL',
   'PRISMA_DATABASE_URL',
+  'POSTGRES_URL_PRISMA',
   'POSTGRES_URL',
 ] as const;
 
 const SECONDARY_DIRECT_CANDIDATES = [
   'FALLBACK_DATABASE_DIRECT_URL',
+  'SECONDARY_DATABASE_DIRECT_URL',
   'PRISMA_POSTGRES_DATABASE_URL',
   'PRISMA_POSTGRES_POSTGRES_URL',
+  'PRISMA_POSTGRES_DATABASE_URL_UNPOOLED',
+  'PRISMA_POSTGRES_DATABASE_URL_NON_POOLING',
+  'PRISMA_POSTGRES_URL_NON_POOLING',
   'PRISMA_POSTGRES_DIRECT_URL',
   'POSTGRES_URL_NON_POOLING',
   'DIRECT_DATABASE_URL',
 ] as const;
+
+const DYNAMIC_SECONDARY_ENV_PATTERN =
+  /^(?:PRISMA_POSTGRES|PRISMA_DATABASE|FALLBACK_DATABASE|SECONDARY_DATABASE).*URL/i;
 
 function cleanEnvValue(raw: string | undefined): string {
   return (raw || '').trim().replace(/^["'](.+)["']$/, '$1');
@@ -173,7 +185,17 @@ export function resolveDualDbConfig(env: NodeJS.ProcessEnv = process.env): DualD
   let secondaryProtocol: DbProtocolKind = 'none';
   let secondaryIssueCode: DualDbEnvConfig['secondaryIssueCode'] = 'SECONDARY_NOT_CONFIGURED';
 
-  for (const varName of SECONDARY_URL_CANDIDATES) {
+  const dynamicCandidates = Object.keys(env)
+    .filter(
+      (k) =>
+        k !== 'DATABASE_URL' &&
+        DYNAMIC_SECONDARY_ENV_PATTERN.test(k) &&
+        !(SECONDARY_URL_CANDIDATES as readonly string[]).includes(k)
+    )
+    .sort();
+  const allSecondaryCandidates = [...SECONDARY_URL_CANDIDATES, ...dynamicCandidates];
+
+  for (const varName of allSecondaryCandidates) {
     const candidate = cleanEnvValue(env[varName]);
     if (!candidate) continue;
 
@@ -227,7 +249,8 @@ export function resolveDualDbConfig(env: NodeJS.ProcessEnv = process.env): DualD
 
   let secondaryDirectUrl = '';
   let secondaryDirectSourceVar: string | null = null;
-  for (const varName of SECONDARY_DIRECT_CANDIDATES) {
+  const allDirectCandidates = [...SECONDARY_DIRECT_CANDIDATES, ...dynamicCandidates];
+  for (const varName of allDirectCandidates) {
     const candidate = cleanEnvValue(env[varName]);
     if (!candidate) continue;
     if (classifyDbProtocol(candidate) !== 'postgres') continue;
@@ -312,7 +335,7 @@ export function getSanitizedDbConfigDiagnostics(
 }
 
 const QUOTA_ERROR_PATTERN =
-  /exceeded the data transfer|data transfer quota|quota exceeded|transfer allowance|bandwidth limit|over quota|account exceeded|project has exceeded|database_quota_exceeded/i;
+  /exceeded the data transfer|data transfer quota|network transfer|transfer limit|compute time quota|usage limit|quota exceeded|transfer allowance|bandwidth limit|over quota|account exceeded|project has exceeded|database_quota_exceeded/i;
 
 /**
  * Detects hard quota exhaustion errors (e.g., Neon data transfer limit).
@@ -361,7 +384,7 @@ export interface ClassifiedDbError {
 }
 
 const CLASSIFIED_OUTAGE_PATTERN =
-  /econnrefused|enotfound|econnreset|etimedout|epipe|eai_again|ehostunreach|enetunreach|connection timeout|timeout expired|connection terminated|socket hang up|server closed the connection|cannot connect now|too many clients|remaining connection slots|compute is suspended|endpoint is disabled|endpoint.*unavailable|control plane|db_probe_timeout|database unavailable|all_databases_unavailable|database_unavailable|no_database_configured/i;
+  /econnrefused|enotfound|econnreset|etimedout|epipe|eai_again|ehostunreach|enetunreach|connection timeout|timeout expired|connection terminated|socket hang up|server closed the connection|cannot connect now|shutting down|too many clients|too many requests|remaining connection slots|compute is suspended|endpoint is disabled|endpoint.*unavailable|service unavailable|\b503\b|control plane|db_probe_timeout|database unavailable|all_databases_unavailable|database_unavailable|no_database_configured/i;
 
 function formatQuotaMessage(sanitized: string): string {
   const lower = sanitized.toLowerCase();

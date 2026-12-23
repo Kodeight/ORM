@@ -194,6 +194,7 @@ async function ensureAuthTablesOnRole(pool: DbClientLike, role: DbRole): Promise
       }
     }
   }).catch((err) => {
+    if (isOutageError(err)) throw err;
     console.error(`[auth:${role}] Failed to initialize database tables:`, sanitizeDbErrorMessage(err));
   });
 }
@@ -208,14 +209,6 @@ export async function ensureDatabaseTables(): Promise<void> {
   const pool = getDualDbManager().getPool(role);
   if (!pool) return;
   await ensureAuthTablesOnRole(pool, role);
-}
-
-// Kick off schema check on primary if configured
-if (hasAnyDatabaseConfigured()) {
-  const initialPrimary = getDualDbManager().getPrimaryPool();
-  if (initialPrimary) {
-    ensureAuthTablesOnRole(initialPrimary, 'primary').catch(() => {});
-  }
 }
 
 /**
@@ -891,9 +884,11 @@ export async function verifyCredentialsAsync(
         success: false,
         user: null,
         errorCode: dbOutage.code,
-        message: dbOutage.isQuota
-          ? 'Le quota de transfert de la base de données est dépassé. Connexion momentanément impossible.'
-          : 'La base de données d’authentification est momentanément indisponible. Réessayez dans quelques instants.',
+        message:
+          dbOutage.message ||
+          (dbOutage.isQuota
+            ? 'Le quota de transfert de la base de données est dépassé. Connexion momentanément impossible.'
+            : 'La base de données d’authentification est momentanément indisponible. Réessayez dans quelques instants.'),
       };
     }
     return {

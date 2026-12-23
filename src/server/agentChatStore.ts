@@ -84,15 +84,9 @@ async function ensureAgentChatTableOnRole(pool: DbClientLike, role: DbRole): Pro
     await ensureAgentChatTableOn(db);
     await ensureRlsOnceOn(role, db, ['agent_chat_history']);
   }).catch((err) => {
+    if (isOutageError(err)) throw err;
     console.error(`[agentChatStore:${role}] Failed to initialize agent_chat_history table:`, sanitizeDbErrorMessage(err));
   });
-}
-
-if (hasAnyDatabaseConfigured()) {
-  const initialPool = getDualDbManager().getPrimaryPool();
-  if (initialPool) {
-    void ensureAgentChatTableOnRole(initialPool, 'primary');
-  }
 }
 
 export function normalizeUserEmailKey(email: string): string {

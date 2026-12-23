@@ -789,7 +789,7 @@ export async function getPendingSyncCounts(manager: DualDatabaseManager): Promis
   };
 
   const primary = manager.getPrimaryPool();
-  if (primary) {
+  if (primary && !manager.isPrimaryQuotaBlocked()) {
     try {
       const res = await primary.query<{ status: string; c: string }>(
         `SELECT status, COUNT(*)::text AS c FROM db_sync_outbox WHERE direction = 'primary_to_secondary' AND status IN ('pending', 'failed') GROUP BY status`

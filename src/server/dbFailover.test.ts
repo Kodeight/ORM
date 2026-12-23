@@ -100,7 +100,13 @@ class FakePgPool implements DbClientLike {
       return { rows: [{ ok: 1 } as unknown as T], rowCount: 1 };
     }
 
-    // COUNT(*) queries
+    // COUNT(*) and EXISTS probes
+    if (upper.startsWith('SELECT EXISTS (SELECT 1 FROM APP_DATA')) {
+      return { rows: [{ present: this.state.app_data.has('main') } as unknown as T], rowCount: 1 };
+    }
+    if (upper.startsWith('SELECT EXISTS (SELECT 1 FROM USERS')) {
+      return { rows: [{ present: this.state.users.size > 0 } as unknown as T], rowCount: 1 };
+    }
     if (upper.startsWith('SELECT COUNT(*)::TEXT AS C FROM APP_DATA')) {
       return { rows: [{ c: String(this.state.app_data.size) } as unknown as T], rowCount: 1 };
     }
@@ -1020,6 +1026,106 @@ export async function runDbFailoverTests(): Promise<DbFailoverTestSummary> {
       classifiedNotRep.code === 'DATABASE_QUOTA_EXCEEDED' &&
         classifiedNotRep.httpStatus === 503 &&
         /pas encore répliquée/i.test(classifiedNotRep.message)
+    );
+  }
+
+  // --- Dynamic secondary env discovery, 503 failover to populated secondary, and strict eco mode ---
+  {
+    const dynamicEnv: NodeJS.ProcessEnv = {
+      DATABASE_URL: 'postgresql://neon_user:secret@ep-old-pooler.aws.neon.tech/neondb?sslmode=require',
+      PRISMA_POSTGRES_PRISMA_DATABASE_URL: 'prisma+postgres://accelerate.prisma-data.net/?api_key=abc',
+      PRISMA_POSTGRES_ALT_POOLED_URL: 'postgresql://prisma_user:secret@alt-pooler.prisma.io:5432/postgres?sslmode=require',
+    };
+    const dynCfg = resolveDualDbConfig(dynamicEnv);
+    check(
+      'Dynamic secondary env discovery resolves custom PRISMA_POSTGRES_*_URL while skipping prisma+postgres://',
+      dynCfg.primarySourceVar === 'DATABASE_URL' &&
+        dynCfg.secondarySourceVar === 'PRISMA_POSTGRES_ALT_POOLED_URL' &&
+        dynCfg.secondaryProtocol === 'postgres' &&
+        dynCfg.secondaryIssueCode === null
+    );
+
+    let clock = 5_000_000;
+    const p503 = new FakePgPool();
+    p503.offlineError = Object.assign(new Error('Service Unavailable'), { status: 503 });
+    const populatedSec = new FakePgPool();
+    populatedSec.state.app_data.set('main', {
+      id: 'main',
+      payload: JSON.stringify({ schoolSessions: [{ id: 's1', name: 'Sept' }] }),
+      updated_at: '2026-10-05T00:00:00.000Z',
+    });
+
+    const mgrPop = new DualDatabaseManager({
+      getPrimaryPool: () => p503,
+      getSecondaryPool: () => populatedSec,
+      circuitCooldownMs: 10_000,
+      quotaCooldownMs: 600_000,
+      now: () => clock,
+      onRecoveryCheck: async () => {
+        throw new Error('UNSOLICITED_RECOVERY_SHOULD_NOT_RUN');
+      },
+    });
+
+    const r1 = await mgrPop.execute('read_app_503', async (pool) =>
+      pool.query(`SELECT payload, updated_at FROM app_data WHERE id = 'main'`)
+    );
+    const primaryQueriesAfterFailover = p503.queryCount;
+
+    // Advance clock past cooldown — strict eco mode must NOT background-poll primary on normal reads.
+    clock += 1_000_000;
+    const r2 = await mgrPop.execute('read_app_eco', async (pool) =>
+      pool.query(`SELECT payload, updated_at FROM app_data WHERE id = 'main'`)
+    );
+    check(
+      'HTTP 503 fails over automatically to populated secondary (even without marker) and eco mode sends zero background retries to primary',
+      r1.role === 'secondary' &&
+        r1.failedOver === true &&
+        r2.role === 'secondary' &&
+        p503.queryCount === primaryQueriesAfterFailover &&
+        mgrPop.getMode() === 'failover_active'
+    );
+
+    // Explicitly failed replication marker (initialCopyVerified: false) must NEVER activate failover even if rows exist.
+    const failedCopySec = new FakePgPool();
+    failedCopySec.state.app_data.set('main', {
+      id: 'main',
+      payload: JSON.stringify({ schoolSessions: [] }),
+      updated_at: '2026-10-05T00:00:00.000Z',
+    });
+    failedCopySec.state.db_sync_state.set('secondary_readiness', {
+      key: 'secondary_readiness',
+      value_json: JSON.stringify({ initialCopyVerified: false, verifiedAt: null, rowCounts: {} }),
+    });
+    const mgrFailedCopy = new DualDatabaseManager({
+      getPrimaryPool: () => p503,
+      getSecondaryPool: () => failedCopySec,
+      now: () => clock,
+    });
+    let blockedFailedCopy = false;
+    try {
+      await mgrFailedCopy.execute('blocked_failed_copy', async (pool) => pool.query('SELECT 1'));
+    } catch (err: any) {
+      blockedFailedCopy = err instanceof DatabaseUnavailableError && mgrFailedCopy.getMode() === 'normal';
+    }
+    check('Explicitly failed replication marker blocks automatic failover safely', blockedFailedCopy);
+
+    // Strict eco mode fast-path skips re-querying quota-blocked primary within cooldown
+    let ecoClock = 9_000_000;
+    const qPrimary = new FakePgPool();
+    qPrimary.offlineError = new Error('Your project has exceeded the data transfer quota');
+    const emptySec = new FakePgPool();
+    const mgrEcoNoRep = new DualDatabaseManager({
+      getPrimaryPool: () => qPrimary,
+      getSecondaryPool: () => emptySec,
+      quotaCooldownMs: 600_000,
+      now: () => ecoClock,
+    });
+    await mgrEcoNoRep.execute('eco_first', async (p) => p.query('SELECT 1')).catch(() => {});
+    const qCountAfterFirst = qPrimary.queryCount;
+    await mgrEcoNoRep.execute('eco_second', async (p) => p.query('SELECT 1')).catch(() => {});
+    check(
+      'Eco mode caches quota block on warm instance and avoids re-hitting Neon on subsequent requests',
+      qCountAfterFirst === 1 && qPrimary.queryCount === 1 && mgrEcoNoRep.isPrimaryQuotaBlocked() === true
     );
   }
 

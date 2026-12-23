@@ -164,8 +164,10 @@ const OUTAGE_NET_CODES = new Set([
   'ECONNABORTED',
 ]);
 
+const OUTAGE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
 const OUTAGE_MESSAGE_PATTERN =
-  /econnrefused|enotfound|econnreset|etimedout|epipe|eai_again|ehostunreach|enetunreach|connection timeout|timeout expired|connection terminated|socket hang up|server closed the connection|cannot connect now|too many clients|remaining connection slots|compute is suspended|endpoint is disabled|endpoint.*unavailable|exceeded the data transfer|data transfer quota|quota exceeded|transfer allowance|control plane|db_probe_timeout|database unavailable|all_databases_unavailable/i;
+  /econnrefused|enotfound|econnreset|etimedout|epipe|eai_again|ehostunreach|enetunreach|connection timeout|timeout expired|connection terminated|socket hang up|server closed the connection|cannot connect now|shutting down|too many clients|too many requests|remaining connection slots|compute is suspended|endpoint is disabled|endpoint.*unavailable|service unavailable|\b503\b|exceeded the data transfer|data transfer quota|network transfer|transfer limit|compute time quota|usage limit|quota exceeded|transfer allowance|bandwidth limit|over quota|account exceeded|project has exceeded|database_quota_exceeded|control plane|db_probe_timeout|database unavailable|all_databases_unavailable/i;
 
 /**
  * Strictly distinguishes real availability/connectivity/quota outages from SQL syntax,
@@ -173,9 +175,10 @@ const OUTAGE_MESSAGE_PATTERN =
  */
 export function isOutageError(err: unknown): boolean {
   if (!err) return false;
-  const anyErr = err as { code?: unknown; message?: unknown; cause?: unknown };
+  const anyErr = err as { code?: unknown; status?: unknown; statusCode?: unknown; message?: unknown; cause?: unknown };
   const msg = String(anyErr?.message || err || '');
   const code = String(anyErr?.code || '').toUpperCase();
+  const httpStatus = Number(anyErr?.status ?? anyErr?.statusCode ?? 0);
 
   // Business-logic / validation error codes never trigger failover.
   if (NON_OUTAGE_ERROR_PREFIXES.some((p) => msg.startsWith(p))) {
@@ -187,7 +190,7 @@ export function isOutageError(err: unknown): boolean {
     return false;
   }
 
-  if (OUTAGE_NET_CODES.has(code) || OUTAGE_SQLSTATES.has(code)) {
+  if (OUTAGE_NET_CODES.has(code) || OUTAGE_SQLSTATES.has(code) || OUTAGE_HTTP_STATUSES.has(httpStatus)) {
     return true;
   }
 
@@ -246,6 +249,28 @@ export async function defaultReadSecondaryReadiness(
   } catch {
     return null;
   }
+}
+
+async function hasPopulatedFallbackData(pool: DbClientLike, timeoutMs: number): Promise<boolean> {
+  try {
+    const appRes = await withTimeout(
+      pool.query<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM app_data WHERE id = 'main') AS present`),
+      timeoutMs
+    );
+    if (appRes.rows?.[0]?.present === true) return true;
+  } catch {
+    /* table may not exist */
+  }
+  try {
+    const userRes = await withTimeout(
+      pool.query<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM users LIMIT 1) AS present`),
+      timeoutMs
+    );
+    if (userRes.rows?.[0]?.present === true) return true;
+  } catch {
+    /* table may not exist */
+  }
+  return false;
 }
 
 export class DualDatabaseManager {
@@ -328,6 +353,10 @@ export class DualDatabaseManager {
 
   public getMode(): FailoverMode {
     return this.mode;
+  }
+
+  public isPrimaryQuotaBlocked(): boolean {
+    return this.primaryQuotaBlocked;
   }
 
   public getActiveRole(): DbRole | 'none' {
@@ -585,18 +614,9 @@ export class DualDatabaseManager {
       throw new Error('NO_DATABASE_CONFIGURED');
     }
 
-    // If currently in failover and cooldown elapsed, kick off background recovery check
-    // while continuing to serve the current request safely from secondary.
-    if (
-      !options?.skipRecoveryCheck &&
-      this.mode === 'failover_active' &&
-      this.nowMs() >= this.circuitOpenUntilMs &&
-      this.recoveryHandler &&
-      !this.recoveryInflight
-    ) {
-      void this.tryRecoverToPrimary(false).catch(() => {});
-    }
-
+    // Strict eco mode: never fire unsolicited background polling/retries against
+    // a quota-blocked or failed primary during normal user requests. Recovery back
+    // to Neon runs only when explicitly invoked via tryRecoverToPrimary(true).
     const activeRole = this.getActiveRole();
     if (activeRole === 'none') {
       throw new Error('NO_DATABASE_CONFIGURED');
@@ -632,6 +652,73 @@ export class DualDatabaseManager {
     // Primary path
     if (!primary) {
       throw new DatabaseUnavailableError('ALL_DATABASES_UNAVAILABLE', 'ALL_DATABASES_UNAVAILABLE');
+    }
+
+    // Helper: validate secondary reachability and data safety before entering failover.
+    const tryActivateSecondary = async (
+      sanitizedPrimaryErr: string,
+      primaryQuotaHit: boolean
+    ): Promise<DualDbExecutionResult<T>> => {
+      const secondaryProbe = await this.probeRole('secondary', true);
+      if (!secondaryProbe.ok) {
+        throw new DatabaseUnavailableError(
+          primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
+          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary unreachable (${secondaryProbe.error || 'unknown'})`,
+          primaryQuotaHit
+        );
+      }
+      const readiness = await this.getSecondaryReadiness(true);
+      const explicitlyFailedCopy = readiness !== null && readiness.initialCopyVerified === false;
+      const verifiedReady = readiness?.initialCopyVerified === true;
+      const populatedWithoutMarker =
+        !explicitlyFailedCopy &&
+        !verifiedReady &&
+        (await hasPopulatedFallbackData(secondary!, this.healthTimeoutMs));
+      if (!verifiedReady && !populatedWithoutMarker) {
+        throw new DatabaseUnavailableError(
+          primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
+          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary reachable but not replicated yet`,
+          primaryQuotaHit
+        );
+      }
+
+      this.enterFailover(sanitizedPrimaryErr, primaryQuotaHit);
+      try {
+        const result = await fn(secondary!, 'secondary');
+        this.secondaryHealthy = true;
+        this.secondaryQuotaBlocked = false;
+        this.secondaryLastCheckMs = this.nowMs();
+        this.secondaryLastError = null;
+        return { result, role: 'secondary', failedOver: true };
+      } catch (secondaryErr) {
+        if (isOutageError(secondaryErr)) {
+          const secQuota = isQuotaError(secondaryErr);
+          this.secondaryHealthy = false;
+          this.secondaryQuotaBlocked = secQuota;
+          this.secondaryLastCheckMs = this.nowMs();
+          this.secondaryLastError = sanitizeDbErrorMessage(secondaryErr);
+          const anyQuota = primaryQuotaHit || secQuota;
+          throw new DatabaseUnavailableError(
+            anyQuota ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
+            `${anyQuota ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary (${sanitizedPrimaryErr}) and secondary (${this.secondaryLastError}) unavailable`,
+            anyQuota
+          );
+        }
+        throw secondaryErr;
+      }
+    };
+
+    // Eco mode fast-path: if primary already hit a hard quota within cooldown on this warm
+    // instance, skip wasting another query on Neon and route directly to secondary.
+    if (
+      this.primaryQuotaBlocked &&
+      options?.allowFailover !== false &&
+      this.failoverEnabled &&
+      secondary &&
+      this.primaryLastCheckMs > 0 &&
+      this.nowMs() - this.primaryLastCheckMs < this.quotaCooldownMs
+    ) {
+      return tryActivateSecondary(this.primaryLastError || 'DATABASE_QUOTA_EXCEEDED', true);
     }
 
     try {
@@ -672,7 +759,9 @@ export class DualDatabaseManager {
       // (skip extra probe if error was already a hard timeout, refused socket, or hard quota).
       const confirmedDown =
         primaryQuotaHit ||
-        /etimedout|econnrefused|enotfound|compute is suspended|endpoint is disabled|quota/i.test(sanitizedPrimaryErr) ||
+        /etimedout|econnrefused|enotfound|compute is suspended|endpoint is disabled|quota|503|service unavailable/i.test(
+          sanitizedPrimaryErr
+        ) ||
         !(await this.probeRole('primary', true)).ok;
 
       if (!confirmedDown) {
@@ -685,48 +774,7 @@ export class DualDatabaseManager {
         return { result: retryResult, role: 'primary', failedOver: false };
       }
 
-      // Verify secondary is reachable AND has a verified initial copy before switching!
-      const secondaryProbe = await this.probeRole('secondary', true);
-      if (!secondaryProbe.ok) {
-        throw new DatabaseUnavailableError(
-          primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
-          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary unreachable (${secondaryProbe.error || 'unknown'})`,
-          primaryQuotaHit
-        );
-      }
-      const readiness = await this.getSecondaryReadiness(true);
-      if (!readiness || readiness.initialCopyVerified !== true) {
-        throw new DatabaseUnavailableError(
-          primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
-          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary reachable but not replicated yet`,
-          primaryQuotaHit
-        );
-      }
-
-      this.enterFailover(sanitizedPrimaryErr, primaryQuotaHit);
-      try {
-        const result = await fn(secondary, 'secondary');
-        this.secondaryHealthy = true;
-        this.secondaryQuotaBlocked = false;
-        this.secondaryLastCheckMs = this.nowMs();
-        this.secondaryLastError = null;
-        return { result, role: 'secondary', failedOver: true };
-      } catch (secondaryErr) {
-        if (isOutageError(secondaryErr)) {
-          const secQuota = isQuotaError(secondaryErr);
-          this.secondaryHealthy = false;
-          this.secondaryQuotaBlocked = secQuota;
-          this.secondaryLastCheckMs = this.nowMs();
-          this.secondaryLastError = sanitizeDbErrorMessage(secondaryErr);
-          const anyQuota = primaryQuotaHit || secQuota;
-          throw new DatabaseUnavailableError(
-            anyQuota ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
-            `${anyQuota ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary (${sanitizedPrimaryErr}) and secondary (${this.secondaryLastError}) unavailable`,
-            anyQuota
-          );
-        }
-        throw secondaryErr;
-      }
+      return tryActivateSecondary(sanitizedPrimaryErr, primaryQuotaHit);
     }
   }
 

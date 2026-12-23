@@ -29,17 +29,36 @@ if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/db.ts is server-only and must never be loaded in browser bundles.');
 }
 
-let primaryPool: pg.Pool | null = null;
-let primaryInitializedUrl = '';
+interface GlobalDualDbState {
+  primaryPool: pg.Pool | null;
+  primaryInitializedUrl: string;
+  fallbackPool: pg.Pool | null;
+  fallbackInitializedUrl: string;
+  initPromises: Map<string, Promise<void>>;
+  rlsAppliedTables: Map<string, Set<string>>;
+  rlsInflightTables: Map<string, Promise<void>>;
+  dualManager: DualDatabaseManager | null;
+}
 
-let fallbackPool: pg.Pool | null = null;
-let fallbackInitializedUrl = '';
+const GLOBAL_STATE_KEY = '__odakDualDbState';
+const g = globalThis as unknown as Record<string, GlobalDualDbState | undefined>;
+if (!g[GLOBAL_STATE_KEY]) {
+  g[GLOBAL_STATE_KEY] = {
+    primaryPool: null,
+    primaryInitializedUrl: '',
+    fallbackPool: null,
+    fallbackInitializedUrl: '',
+    initPromises: new Map<string, Promise<void>>(),
+    rlsAppliedTables: new Map<string, Set<string>>(),
+    rlsInflightTables: new Map<string, Promise<void>>(),
+    dualManager: null,
+  };
+}
+const dbState = g[GLOBAL_STATE_KEY]!;
 
-const initPromises = new Map<string, Promise<void>>();
-const rlsAppliedTables = new Map<string, Set<string>>();
-const rlsInflightTables = new Map<string, Promise<void>>();
-
-let dualManager: DualDatabaseManager | null = null;
+const initPromises = dbState.initPromises;
+const rlsAppliedTables = dbState.rlsAppliedTables;
+const rlsInflightTables = dbState.rlsInflightTables;
 
 function createPgPool(url: string, label: DbRole, maxPool: number): pg.Pool | null {
   try {
@@ -67,33 +86,33 @@ export function getDatabaseUrl(): string {
 export function getPrimaryPool(): pg.Pool | null {
   const cfg = resolveDualDbConfig();
   if (!cfg.primaryUrl) return null;
-  if (primaryPool && primaryInitializedUrl === cfg.primaryUrl) {
-    return primaryPool;
+  if (dbState.primaryPool && dbState.primaryInitializedUrl === cfg.primaryUrl) {
+    return dbState.primaryPool;
   }
-  primaryPool = createPgPool(cfg.primaryUrl, 'primary', cfg.maxPool);
-  primaryInitializedUrl = cfg.primaryUrl;
-  return primaryPool;
+  dbState.primaryPool = createPgPool(cfg.primaryUrl, 'primary', cfg.maxPool);
+  dbState.primaryInitializedUrl = cfg.primaryUrl;
+  return dbState.primaryPool;
 }
 
 export function getFallbackPool(): pg.Pool | null {
   const cfg = resolveDualDbConfig();
   if (!cfg.secondaryUrl) return null;
-  if (fallbackPool && fallbackInitializedUrl === cfg.secondaryUrl) {
-    return fallbackPool;
+  if (dbState.fallbackPool && dbState.fallbackInitializedUrl === cfg.secondaryUrl) {
+    return dbState.fallbackPool;
   }
-  fallbackPool = createPgPool(cfg.secondaryUrl, 'secondary', cfg.maxPool);
-  fallbackInitializedUrl = cfg.secondaryUrl;
-  return fallbackPool;
+  dbState.fallbackPool = createPgPool(cfg.secondaryUrl, 'secondary', cfg.maxPool);
+  dbState.fallbackInitializedUrl = cfg.secondaryUrl;
+  return dbState.fallbackPool;
 }
 
 /**
  * Returns the shared singleton DualDatabaseManager wired with real pg pools
- * and automatic verified recovery back to Neon primary.
+ * and cached on globalThis for warm serverless reuse across all routes.
  */
 export function getDualDbManager(): DualDatabaseManager {
-  if (!dualManager) {
+  if (!dbState.dualManager) {
     const cfg = resolveDualDbConfig();
-    dualManager = new DualDatabaseManager({
+    dbState.dualManager = new DualDatabaseManager({
       getPrimaryPool: () => getPrimaryPool(),
       getSecondaryPool: () => getFallbackPool(),
       failoverEnabled: cfg.failoverEnabled,
@@ -108,7 +127,7 @@ export function getDualDbManager(): DualDatabaseManager {
       },
     });
   }
-  return dualManager;
+  return dbState.dualManager;
 }
 
 export function hasAnyDatabaseConfigured(): boolean {
@@ -123,10 +142,11 @@ export function getActivePool(): pg.Pool | null {
 }
 
 /**
- * Backward-compatible helper returning the active pool (primary Neon when healthy).
+ * Backward-compatible helper returning the active routed pool so legacy callers
+ * also follow warm-instance failover state instead of pinning to primary.
  */
 export function getPgPool(): pg.Pool | null {
-  return getPrimaryPool();
+  return getActivePool();
 }
 
 /**

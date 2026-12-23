@@ -82,6 +82,15 @@ async function checkNeon(): Promise<NeonHealth> {
   if (!rawUrl || !pool) {
     return { configured: false, connected: null, readOk: null, appDataPresent: null, errorCode: null };
   }
+  if (getDualDbManager().isPrimaryQuotaBlocked()) {
+    return {
+      configured: true,
+      connected: false,
+      readOk: false,
+      appDataPresent: null,
+      errorCode: 'NEON_QUOTA_EXCEEDED',
+    };
+  }
   try {
     const res = await pool.query(`SELECT EXISTS (SELECT 1 FROM app_data WHERE id = 'main') AS present`);
     return {
