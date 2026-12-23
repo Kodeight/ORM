@@ -661,7 +661,7 @@ export class DualDatabaseManager {
         if (primaryQuotaHit) {
           throw new DatabaseUnavailableError(
             'DATABASE_QUOTA_EXCEEDED',
-            `DATABASE_QUOTA_EXCEEDED: ${sanitizedPrimaryErr}`,
+            `DATABASE_QUOTA_EXCEEDED: ${sanitizedPrimaryErr}; secondary not configured`,
             true
           );
         }
@@ -686,11 +686,19 @@ export class DualDatabaseManager {
       }
 
       // Verify secondary is reachable AND has a verified initial copy before switching!
-      const secondaryReady = await this.isSecondaryReadyForFailover(true);
-      if (!secondaryReady) {
+      const secondaryProbe = await this.probeRole('secondary', true);
+      if (!secondaryProbe.ok) {
         throw new DatabaseUnavailableError(
           primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
-          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary not verified ready`,
+          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary unreachable (${secondaryProbe.error || 'unknown'})`,
+          primaryQuotaHit
+        );
+      }
+      const readiness = await this.getSecondaryReadiness(true);
+      if (!readiness || readiness.initialCopyVerified !== true) {
+        throw new DatabaseUnavailableError(
+          primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE',
+          `${primaryQuotaHit ? 'DATABASE_QUOTA_EXCEEDED' : 'ALL_DATABASES_UNAVAILABLE'}: primary down (${sanitizedPrimaryErr}); secondary reachable but not replicated yet`,
           primaryQuotaHit
         );
       }

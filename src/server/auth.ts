@@ -536,6 +536,7 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
     try {
       const { result } = await executeDb('auth.is_configured', async (pool, role) => {
         await ensureAuthTablesOnRole(pool, role);
+        let queryError: unknown = null;
         try {
           const res = await pool.query(`SELECT email, name FROM users WHERE status = 'active' LIMIT 1`);
           if (res.rows.length > 0) {
@@ -547,6 +548,7 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
           }
         } catch (err) {
           if (isOutageError(err)) throw err;
+          queryError = err;
         }
         try {
           const legacyRes = await pool.query(`SELECT email, name FROM admin_credentials LIMIT 1`);
@@ -559,7 +561,10 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
           }
         } catch (err) {
           if (isOutageError(err)) throw err;
+          if (queryError) throw queryError;
+          throw err;
         }
+        if (queryError) throw queryError;
         return null;
       });
       if (result) return result;
@@ -577,6 +582,10 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
           classified.isQuota
         );
       }
+      throw new DatabaseUnavailableError(
+        'DATABASE_UNAVAILABLE',
+        'Impossible de vérifier le compte administrateur dans la base de données.'
+      );
     }
   }
 

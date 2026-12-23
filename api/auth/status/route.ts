@@ -1,6 +1,6 @@
-import {
-  isAdministratorConfiguredAsync,
-} from '@/src/server/auth.ts';
+import { isAdministratorConfiguredAsync } from '@/src/server/auth.ts';
+import { hasAnyDatabaseConfigured } from '@/src/server/db.ts';
+import { classifyDbError } from '@/src/server/dbConfig.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,14 +9,33 @@ export const dynamic = 'force-dynamic';
  * Route reporting administrator provisioning status without exposing credentials.
  */
 export async function GET() {
-  const status = await isAdministratorConfiguredAsync();
-  return Response.json({
-    configured: status.configured,
-    setupRequired: !status.configured,
-    adminEmail: status.adminEmail || '',
-    adminName: status.adminName || 'ODAK Pedago',
-    message: status.configured
-      ? 'Système authentifié prêt.'
-      : 'Configuration requise : le compte administrateur doit être initialisé.',
-  });
+  const dbConfigured = hasAnyDatabaseConfigured();
+  try {
+    const status = await isAdministratorConfiguredAsync();
+    const canInitialize = dbConfigured && !status.configured;
+    return Response.json({
+      configured: status.configured,
+      setupRequired: canInitialize,
+      dbConfigured,
+      adminEmail: status.adminEmail || '',
+      adminName: status.adminName || 'ODAK Pedago',
+      message: status.configured
+        ? 'Système authentifié prêt.'
+        : !dbConfigured
+          ? 'Base de données non configurée dans cet environnement.'
+          : 'Configuration requise : le compte administrateur doit être initialisé.',
+    });
+  } catch (err) {
+    const classified = classifyDbError(err);
+    return Response.json(
+      {
+        error: classified.isOutage ? classified.code : 'SERVER_ERROR',
+        retryable: classified.retryable,
+        message: classified.isOutage
+          ? classified.message
+          : 'Impossible de vérifier l’état du serveur d’authentification.',
+      },
+      { status: classified.isOutage ? 503 : 500 }
+    );
+  }
 }

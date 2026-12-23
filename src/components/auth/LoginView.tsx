@@ -40,6 +40,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   // Status check state
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState(true);
+  const [showSetupForm, setShowSetupForm] = useState(false);
 
   // Login form state (empty by default, secure)
   const [email, setEmail] = useState('');
@@ -71,9 +72,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setIsCheckingStatus(true);
       const status = await ApiClient.getAuthStatus();
       setAuthStatus(status);
+      // Never auto-switch existing users into account-creation mode.
+      setShowSetupForm(false);
+      if (status.dbConfigured === false && initialReason !== 'SESSION_EXPIRED') {
+        setErrorMessage(
+          status.message ||
+            'La base de données n’est pas configurée dans cet environnement. Impossible de vérifier votre compte.'
+        );
+      }
     } catch (err: any) {
       if (initialReason !== 'SESSION_EXPIRED') {
-        setErrorMessage(getLocalizedErrorMessage(err?.code || err?.message));
+        setErrorMessage(
+          err?.serverMessage || getLocalizedErrorMessage(err?.code || err?.message)
+        );
       }
     } finally {
       setIsCheckingStatus(false);
@@ -104,7 +115,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
     } catch (err: any) {
       const code = err?.code || err?.message;
-      setErrorMessage(getLocalizedErrorMessage(code));
+      setErrorMessage(err?.serverMessage || getLocalizedErrorMessage(code));
     } finally {
       setIsLoading(false);
     }
@@ -205,8 +216,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <div className="w-6 h-6 border-2 border-white/20 border-t-red-600 rounded-full animate-spin" />
             <p className="text-xs text-neutral-400">Vérification de la sécurité du serveur...</p>
           </div>
-        ) : authStatus?.setupRequired ? (
-          /* PROVISIONING / SETUP REQUIRED VIEW */
+        ) : showSetupForm && authStatus?.setupRequired && authStatus?.dbConfigured !== false ? (
+          /* PROVISIONING / SETUP REQUIRED VIEW (only on explicit opt-in) */
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-2.5">
               <KeyRound className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
@@ -243,7 +254,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <div className="flex items-center gap-2 p-2.5 bg-black/60 border border-white/10 rounded-lg text-neutral-400">
                   <Mail className="w-4 h-4 text-neutral-400" />
                   <span className="font-mono text-[11px] text-white">
-                    {authStatus?.adminEmail || 'odak.pedago.assistance@gmail.com'}
+                    {authStatus?.adminEmail || '—'}
                   </span>
                   <span className="ml-auto text-[10px] font-bold text-amber-400 uppercase">
                     {authStatus?.adminName || 'ODAK Pedago'}
@@ -307,6 +318,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <span>{t.auth.setupBtn || 'Initialiser le compte ODAK Pedago'}</span>
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSetupForm(false);
+                  setErrorMessage(null);
+                }}
+                className="w-full py-2 px-3 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white text-[11px] font-semibold transition cursor-pointer"
+              >
+                Retour à la connexion
               </button>
             </form>
           </div>

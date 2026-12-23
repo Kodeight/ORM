@@ -99,14 +99,20 @@ export const DB_ROUTE_MAPPING: readonly DbRouteMappingEntry[] = [
 
 const SECONDARY_URL_CANDIDATES = [
   'FALLBACK_DATABASE_URL',
+  'PRISMA_POSTGRES_DATABASE_URL_POOLED',
+  'PRISMA_POSTGRES_POSTGRES_URL',
+  'PRISMA_POSTGRES_DATABASE_URL',
   'PRISMA_DATABASE_POSTGRES_URL',
   'PRISMA_POSTGRES_URL',
+  'PRISMA_POSTGRES_PRISMA_DATABASE_URL',
   'PRISMA_DATABASE_URL',
   'POSTGRES_URL',
 ] as const;
 
 const SECONDARY_DIRECT_CANDIDATES = [
   'FALLBACK_DATABASE_DIRECT_URL',
+  'PRISMA_POSTGRES_DATABASE_URL',
+  'PRISMA_POSTGRES_POSTGRES_URL',
   'PRISMA_POSTGRES_DIRECT_URL',
   'POSTGRES_URL_NON_POOLING',
   'DIRECT_DATABASE_URL',
@@ -357,16 +363,31 @@ export interface ClassifiedDbError {
 const CLASSIFIED_OUTAGE_PATTERN =
   /econnrefused|enotfound|econnreset|etimedout|epipe|eai_again|ehostunreach|enetunreach|connection timeout|timeout expired|connection terminated|socket hang up|server closed the connection|cannot connect now|too many clients|remaining connection slots|compute is suspended|endpoint is disabled|endpoint.*unavailable|control plane|db_probe_timeout|database unavailable|all_databases_unavailable|database_unavailable|no_database_configured/i;
 
+function formatQuotaMessage(sanitized: string): string {
+  const lower = sanitized.toLowerCase();
+  if (lower.includes('not replicated') || lower.includes('not verified ready')) {
+    return 'Le quota de transfert de Neon est dépassé et la base secondaire Prisma Postgres n’est pas encore répliquée/vérifiée. Lancez la réplication initiale pour activer le basculement automatique.';
+  }
+  if (lower.includes('secondary not configured')) {
+    return 'Le quota de transfert de Neon est dépassé et aucune base secondaire compatible (postgresql://) n’est détectée.';
+  }
+  if (lower.includes('secondary unreachable')) {
+    return 'Le quota de transfert de Neon est dépassé et la base secondaire Prisma Postgres est actuellement injoignable.';
+  }
+  return 'Le quota de transfert de la base de données est dépassé. Veuillez réessayer après réinitialisation du quota ou bascule vers la base secondaire.';
+}
+
 /**
  * Classifies database errors into clean HTTP status codes and user-safe messages
  * without exposing connection strings, hosts, or credentials.
  */
 export function classifyDbError(err: unknown): ClassifiedDbError {
   if (err instanceof DatabaseUnavailableError) {
+    const sanitized = sanitizeDbErrorMessage(err.message);
     return {
       code: err.code,
       httpStatus: 503,
-      message: sanitizeDbErrorMessage(err.message),
+      message: err.isQuota ? formatQuotaMessage(sanitized) : sanitized,
       isOutage: true,
       isQuota: err.isQuota,
       retryable: true,
@@ -379,8 +400,7 @@ export function classifyDbError(err: unknown): ClassifiedDbError {
     return {
       code: 'DATABASE_QUOTA_EXCEEDED',
       httpStatus: 503,
-      message:
-        'Le quota de transfert de la base de données est dépassé. Veuillez réessayer après réinitialisation du quota ou bascule vers la base secondaire.',
+      message: formatQuotaMessage(sanitized),
       isOutage: true,
       isQuota: true,
       retryable: true,

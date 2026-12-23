@@ -12,6 +12,7 @@ import { AuthenticatedUser } from '../server/auth.ts';
 export interface AuthStatusResponse {
   configured: boolean;
   setupRequired: boolean;
+  dbConfigured?: boolean;
   adminEmail: string;
   adminName: string;
   message: string;
@@ -467,8 +468,11 @@ export class ApiClient {
       );
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
-        const err = new Error('SERVER_UNAVAILABLE');
-        (err as any).code = 'SERVER_UNAVAILABLE';
+        const code = (data as any)?.error || 'SERVER_UNAVAILABLE';
+        const err = new Error(code);
+        (err as any).code = code;
+        (err as any).status = res.status;
+        (err as any).serverMessage = (data as any)?.message;
         throw err;
       }
       return data;

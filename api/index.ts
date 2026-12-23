@@ -43,6 +43,7 @@ import { createSheetsRouter } from '../src/server/sheetsRoutes.ts';
 import { getHealth } from '../src/server/health.ts';
 import { createDbStatusRouter } from '../src/server/dbStatusRoutes.ts';
 import { classifyDbError, sanitizeDbErrorMessage } from '../src/server/dbConfig.ts';
+import { hasAnyDatabaseConfigured } from '../src/server/db.ts';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -57,18 +58,23 @@ const requireAuth = createRequireAuthMiddleware();
 
 // Authentication Endpoints
 app.get('/api/auth/status', async (req, res) => {
+  const dbConfigured = hasAnyDatabaseConfigured();
   try {
     const status = await isAdministratorConfiguredAsync();
+    const canInitialize = dbConfigured && !status.configured;
     res.json({
       configured: status.configured,
-      setupRequired: !status.configured,
+      setupRequired: canInitialize,
+      dbConfigured,
       adminEmail: status.adminEmail || '',
       adminName: status.adminName || 'ODAK Pedago',
       // Deployment revision marker (proves which build serves the API).
       revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
       message: status.configured
         ? 'Système authentifié prêt.'
-        : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
+        : !dbConfigured
+          ? 'Base de données non configurée dans cet environnement.'
+          : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
     });
   } catch (err: any) {
     const classified = classifyDbError(err);
@@ -82,6 +88,20 @@ app.get('/api/auth/status', async (req, res) => {
 
 app.post('/api/auth/provision', async (req, res) => {
   try {
+    const existingStatus = await isAdministratorConfiguredAsync();
+    if (existingStatus.configured) {
+      return res.status(403).json({
+        error: 'ALREADY_PROVISIONED',
+        message: 'Un compte administrateur existe déjà. Veuillez vous connecter.',
+      });
+    }
+    if (!hasAnyDatabaseConfigured()) {
+      return res.status(503).json({
+        error: 'DATABASE_NOT_CONFIGURED',
+        message: 'Base de données non configurée dans cet environnement.',
+      });
+    }
+
     const { password, email, name } = req.body;
     if (!password || typeof password !== 'string' || password.length < 8) {
       return res.status(400).json({
@@ -93,9 +113,12 @@ app.post('/api/auth/provision', async (req, res) => {
     const result = await provisionAdministratorAsync(password, email, name);
     res.json(result);
   } catch (err: any) {
-    res.status(403).json({
-      error: 'PROVISIONING_FAILED',
-      message: err.message || 'Impossible de provisionner l’administrateur.',
+    const classified = classifyDbError(err);
+    res.status(classified.isOutage ? 503 : 403).json({
+      error: classified.isOutage ? classified.code : 'PROVISIONING_FAILED',
+      message: classified.isOutage
+        ? classified.message
+        : err.message || 'Impossible de provisionner l’administrateur.',
     });
   }
 });

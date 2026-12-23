@@ -986,5 +986,42 @@ export async function runDbFailoverTests(): Promise<DbFailoverTestSummary> {
     }
   }
 
+  // --- Exact Vercel Prisma Postgres env vars (from production screenshot) ---
+  {
+    const vercelEnv: NodeJS.ProcessEnv = {
+      DATABASE_URL: 'postgresql://neon_user:secret@ep-old-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require',
+      DATABASE_POSTGRES_URL: 'postgresql://neon_user:secret@ep-old-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require',
+      DATABASE_URL_UNPOOLED: 'postgresql://neon_user:secret@ep-old.us-east-2.aws.neon.tech/neondb?sslmode=require',
+      PRISMA_POSTGRES_PRISMA_DATABASE_URL: 'prisma+postgres://accelerate.prisma-data.net/?api_key=abc',
+      PRISMA_POSTGRES_DATABASE_URL_POOLED: 'postgresql://prisma_user:secret@db-pooler.prisma.io:5432/postgres?sslmode=require',
+      PRISMA_POSTGRES_POSTGRES_URL: 'postgresql://prisma_user:secret@db.prisma.io:5432/postgres?sslmode=require',
+      PRISMA_POSTGRES_DATABASE_URL: 'postgresql://prisma_user:secret@db.prisma.io:5432/postgres?sslmode=require',
+    };
+    const resolved = resolveDualDbConfig(vercelEnv);
+    const diag = getSanitizedDbConfigDiagnostics(vercelEnv);
+    check(
+      'Resolves Vercel PRISMA_POSTGRES_DATABASE_URL_POOLED + direct URL while preserving Neon DATABASE_URL',
+      resolved.primarySourceVar === 'DATABASE_URL' &&
+        resolved.secondarySourceVar === 'PRISMA_POSTGRES_DATABASE_URL_POOLED' &&
+        resolved.secondaryDirectSourceVar === 'PRISMA_POSTGRES_DATABASE_URL' &&
+        resolved.secondaryProtocol === 'postgres' &&
+        resolved.secondaryIssueCode === null &&
+        diag.secondaryConfigured === true
+    );
+
+    const notReplicatedErr = new DatabaseUnavailableError(
+      'DATABASE_QUOTA_EXCEEDED',
+      'DATABASE_QUOTA_EXCEEDED: primary down (exceeded data transfer quota); secondary reachable but not replicated yet',
+      true
+    );
+    const classifiedNotRep = classifyDbError(notReplicatedErr);
+    check(
+      'Quota error distinguishes reachable-but-not-replicated secondary clearly',
+      classifiedNotRep.code === 'DATABASE_QUOTA_EXCEEDED' &&
+        classifiedNotRep.httpStatus === 503 &&
+        /pas encore répliquée/i.test(classifiedNotRep.message)
+    );
+  }
+
   return { passed, failed, logs };
 }
