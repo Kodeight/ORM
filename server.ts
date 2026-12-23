@@ -41,10 +41,12 @@ import {
 import { createAIRouter } from './src/server/aiRoutes.ts';
 import { createTreatmentRouter } from './src/server/treatmentRoutes.ts';
 import { createTimetableRouter } from './src/server/timetableRoutes.ts';
+import { classifyDbError, sanitizeDbErrorMessage } from './src/server/dbConfig.ts';
 import { dataWriteLimit, devLimit } from './src/server/rateLimit.ts';
 import { appWaf } from './src/server/waf.ts';
 import { createSheetsRouter } from './src/server/sheetsRoutes.ts';
 import { getHealth } from './src/server/health.ts';
+import { createDbStatusRouter } from './src/server/dbStatusRoutes.ts';
 import { attachLiveVoiceWebSocketServer } from './src/server/liveVoiceService.ts';
 
 dotenv.config();
@@ -89,9 +91,13 @@ app.get('/api/auth/status', async (req, res) => {
         : 'Configuration requise : le mot de passe initial de l’administrateur ODAK Pedago doit être défini.',
     });
   } catch (err: any) {
-    res.status(500).json({
-      error: 'SERVER_ERROR',
-      message: 'Impossible de vérifier l’état du serveur d’authentification.',
+    const classified = classifyDbError(err);
+    res.status(classified.isOutage ? 503 : 500).json({
+      error: classified.isOutage ? classified.code : 'SERVER_ERROR',
+      retryable: classified.retryable,
+      message: classified.isOutage
+        ? classified.message
+        : 'Impossible de vérifier l’état du serveur d’authentification.',
     });
   }
 });
@@ -149,6 +155,20 @@ app.post('/api/auth/login', async (req, res) => {
     const authResult = await verifyCredentialsAsync(email, password);
 
     if (!authResult.success || !authResult.user) {
+      if (
+        authResult.errorCode === 'DATABASE_QUOTA_EXCEEDED' ||
+        authResult.errorCode === 'DATABASE_UNAVAILABLE' ||
+        authResult.errorCode === 'ALL_DATABASES_UNAVAILABLE' ||
+        authResult.errorCode === 'SERVER_ERROR'
+      ) {
+        return res.status(503).json({
+          error: authResult.errorCode,
+          retryable: true,
+          message:
+            authResult.message ||
+            'La base de données est momentanément indisponible. Réessayez dans quelques instants.',
+        });
+      }
       recordFailedAttempt(clientIdentifier);
       if (authResult.errorCode === 'ACCOUNT_DISABLED') {
         return res.status(403).json({
@@ -175,10 +195,14 @@ app.post('/api/auth/login', async (req, res) => {
       message: 'Authentification réussie.',
     });
   } catch (err: any) {
-    console.error('[auth] Login error:', err);
-    res.status(500).json({
-      error: 'SERVER_ERROR',
-      message: 'Le serveur est momentanément indisponible. Réessayez dans quelques instants.',
+    const classified = classifyDbError(err);
+    console.error('[auth] Login error:', sanitizeDbErrorMessage(err));
+    res.status(classified.isOutage ? 503 : 500).json({
+      error: classified.isOutage ? classified.code : 'SERVER_ERROR',
+      retryable: true,
+      message: classified.isOutage
+        ? classified.message
+        : 'Le serveur est momentanément indisponible. Réessayez dans quelques instants.',
     });
   }
 });
@@ -221,8 +245,9 @@ app.get('/api/auth/me', async (req, res) => {
 
   if (refreshed.status === 'transient_error') {
     return res.status(503).json({
-      error: 'SERVER_UNAVAILABLE',
-      message: 'Le serveur est momentanément indisponible.',
+      error: refreshed.errorCode || 'SERVER_UNAVAILABLE',
+      retryable: true,
+      message: refreshed.message || 'Le serveur est momentanément indisponible.',
     });
   }
 
@@ -264,8 +289,9 @@ app.post('/api/auth/refresh', async (req, res) => {
 
   if (refreshed.status === 'transient_error') {
     return res.status(503).json({
-      error: 'SERVER_UNAVAILABLE',
-      message: 'Le serveur est momentanément indisponible.',
+      error: refreshed.errorCode || 'SERVER_UNAVAILABLE',
+      retryable: true,
+      message: refreshed.message || 'Le serveur est momentanément indisponible.',
     });
   }
 
@@ -365,10 +391,14 @@ app.get('/api/data/version', requireAuth, async (req, res) => {
     }
     res.json({ updatedAt, etag });
   } catch (err: any) {
-    console.error('[api/data/version] GET failed:', err);
-    res.status(500).json({
-      error: 'VERSION_READ_FAILED',
-      message: 'Impossible de vérifier la version des données.',
+    const classified = classifyDbError(err);
+    console.error('[api/data/version] GET failed:', sanitizeDbErrorMessage(err));
+    res.status(classified.isOutage ? 503 : 500).json({
+      error: classified.isOutage ? classified.code : 'VERSION_READ_FAILED',
+      retryable: classified.retryable,
+      message: classified.isOutage
+        ? classified.message
+        : 'Impossible de vérifier la version des données.',
     });
   }
 });
@@ -399,10 +429,14 @@ app.get('/api/data', requireAuth, async (req, res) => {
     }
     res.json(data);
   } catch (err: any) {
-    console.error('[api/data] GET failed:', err);
-    res.status(500).json({
-      error: 'DATA_READ_FAILED',
-      message: 'Impossible de charger les données persistées.',
+    const classified = classifyDbError(err);
+    console.error('[api/data] GET failed:', sanitizeDbErrorMessage(err));
+    res.status(classified.isOutage ? 503 : 500).json({
+      error: classified.isOutage ? classified.code : 'DATA_READ_FAILED',
+      retryable: classified.retryable,
+      message: classified.isOutage
+        ? classified.message
+        : 'Impossible de charger les données persistées.',
     });
   }
 });
@@ -425,19 +459,23 @@ app.put('/api/data', requireAuth, dataWriteLimit(), async (req, res) => {
     const updated = await saveAppDataAsync(req.body, opId);
     res.json({ success: true, data: updated });
   } catch (err: any) {
-    console.error('[api/data] PUT failed:', err);
-    const status =
-      err.message === 'REFUSES_SILENT_SESSION_DELETE' ? 409 : 500;
+    const classified = classifyDbError(err);
+    console.error('[api/data] PUT failed:', sanitizeDbErrorMessage(err));
+    const isConflict = err.message === 'REFUSES_SILENT_SESSION_DELETE';
+    const status = isConflict ? 409 : classified.isOutage ? 503 : 500;
     res.status(status).json({
-      error:
-        err.message === 'DATABASE_WRITE_FAILED'
-          ? 'DATABASE_WRITE_FAILED'
-          : err.message === 'REFUSES_SILENT_SESSION_DELETE'
-            ? 'SESSION_DELETE_BLOCKED'
+      error: isConflict
+        ? 'SESSION_DELETE_BLOCKED'
+        : classified.isOutage
+          ? classified.code
+          : err.message === 'DATABASE_WRITE_FAILED'
+            ? 'DATABASE_WRITE_FAILED'
             : 'DATA_WRITE_FAILED',
-      message:
-        err.message === 'REFUSES_SILENT_SESSION_DELETE'
-          ? 'Suppression de session bloquée : des enregistrements dépendants existent.'
+      retryable: classified.retryable,
+      message: isConflict
+        ? 'Suppression de session bloquée : des enregistrements dépendants existent.'
+        : classified.isOutage
+          ? classified.message
           : 'Échec de l’enregistrement des données. Aucune modification n’a été validée.',
     });
   }
@@ -545,6 +583,7 @@ app.use('/api/sheets', createSheetsRouter(requireAuth));
 app.use('/api/ai', createAIRouter(requireAuth));
 app.use('/api/treatment', createTreatmentRouter(requireAuth));
 app.use('/api/timetable', createTimetableRouter(requireAuth));
+app.use('/api/admin/db', createDbStatusRouter(requireAuth));
 
 /**
  * GET /api/health — live integration health (Google Sheets + Neon).

@@ -2,6 +2,7 @@ import {
   createSessionAsync,
   verifyCredentialsAsync,
 } from '../../../src/server/auth.ts';
+import { classifyDbError } from '../../../src/server/dbConfig.ts';
 import { buildSessionCookieHeaders } from '../../../src/server/sessionHttp.ts';
 
 export const dynamic = 'force-dynamic';
@@ -22,6 +23,23 @@ export async function POST(req: Request) {
 
     const authResult = await verifyCredentialsAsync(email, password);
     if (!authResult.success || !authResult.user) {
+      if (
+        authResult.errorCode === 'DATABASE_QUOTA_EXCEEDED' ||
+        authResult.errorCode === 'DATABASE_UNAVAILABLE' ||
+        authResult.errorCode === 'ALL_DATABASES_UNAVAILABLE' ||
+        authResult.errorCode === 'SERVER_ERROR'
+      ) {
+        return Response.json(
+          {
+            error: authResult.errorCode,
+            retryable: true,
+            message:
+              authResult.message ||
+              'La base de données est momentanément indisponible. Réessayez dans quelques instants.',
+          },
+          { status: 503 }
+        );
+      }
       if (authResult.errorCode === 'ACCOUNT_DISABLED') {
         return Response.json(
           { error: 'ACCOUNT_DISABLED', message: 'Ce compte est désactivé.' },
@@ -54,10 +72,17 @@ export async function POST(req: Request) {
       },
       { headers }
     );
-  } catch {
+  } catch (err) {
+    const classified = classifyDbError(err);
     return Response.json(
-      { error: 'SERVER_ERROR', message: 'Échec de traitement de la demande de connexion.' },
-      { status: 500 }
+      {
+        error: classified.isOutage ? classified.code : 'SERVER_ERROR',
+        retryable: true,
+        message: classified.isOutage
+          ? classified.message
+          : 'Échec de traitement de la demande de connexion.',
+      },
+      { status: classified.isOutage ? 503 : 500 }
     );
   }
 }

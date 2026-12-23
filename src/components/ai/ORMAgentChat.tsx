@@ -256,6 +256,9 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
   const pendingDeletedIdsRef = useRef<Set<string>>(new Set());
   const lastServerFetchAtRef = useRef<number>(0);
   const historySaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const historySyncPausedUntilRef = useRef<number>(0);
+  const historySyncFailuresRef = useRef<number>(0);
+  const historyDirtyRef = useRef<boolean>(false);
   const prevIsOpenRef = useRef<boolean>(false);
   const scrollToBottomOnOpenRef = useRef<boolean>(false);
 
@@ -272,6 +275,28 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
     voiceMutedRef.current = callMuted;
   }, [callMuted]);
 
+  const recordHistorySyncFailure = useCallback((err: unknown) => {
+    const anyErr = err as { status?: number; message?: string } | null;
+    const msg = String(anyErr?.message || '').toUpperCase();
+    const isQuota = msg.includes('DATABASE_QUOTA_EXCEEDED');
+    historySyncFailuresRef.current += 1;
+    const failures = historySyncFailuresRef.current;
+    // Eco mode: pause aggressively on hard quota (10 min), otherwise exponential backoff 30s -> 2m -> 5m
+    const delayMs = isQuota
+      ? 10 * 60_000
+      : failures === 1
+        ? 30_000
+        : failures === 2
+          ? 2 * 60_000
+          : 5 * 60_000;
+    historySyncPausedUntilRef.current = Date.now() + delayMs;
+  }, []);
+
+  const resetHistorySyncBackoff = useCallback(() => {
+    historySyncFailuresRef.current = 0;
+    historySyncPausedUntilRef.current = 0;
+  }, []);
+
   const pushHistoryToServer = useCallback(
     async (
       convsSnapshot: ArchivedConversation[],
@@ -281,6 +306,10 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       if (!userEmailKey) return;
       for (const id of extraDeletedIds) {
         if (id && id.trim()) pendingDeletedIdsRef.current.add(id.trim());
+      }
+      if (Date.now() < historySyncPausedUntilRef.current) {
+        historyDirtyRef.current = true;
+        return;
       }
       const deletedIds = [...pendingDeletedIdsRef.current];
       const payloadConvs = convsSnapshot
@@ -295,6 +324,8 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
           activeConversationId: nextActiveId,
           deletedIds: deletedIds.length > 0 ? deletedIds : undefined,
         });
+        resetHistorySyncBackoff();
+        historyDirtyRef.current = false;
         for (const id of deletedIds) {
           pendingDeletedIdsRef.current.delete(id);
         }
@@ -311,18 +342,22 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
             return [...drafts, ...merged.filter((m) => !drafts.some((d) => d.id === m.id))];
           });
         }
-      } catch {
-        /* local cache remains intact if network is temporarily unavailable */
+      } catch (err) {
+        historyDirtyRef.current = true;
+        recordHistorySyncFailure(err);
+        /* local cache remains intact while server sync backs off */
       }
     },
-    [userEmailKey]
+    [userEmailKey, recordHistorySyncFailure, resetHistorySyncBackoff]
   );
 
   const hydrateHistoryFromServer = useCallback(async () => {
     if (!userEmailKey) return;
+    if (Date.now() < historySyncPausedUntilRef.current) return;
     lastServerFetchAtRef.current = Date.now();
     try {
       const res = await AIClient.getAgentHistory();
+      resetHistorySyncBackoff();
       const serverConvs = (res.conversations || []) as ArchivedConversation[];
       const serverDeleted = [...(res.deletedIds || []), ...pendingDeletedIdsRef.current];
       const localCached = loadArchivedConversations(userEmailKey);
@@ -388,10 +423,11 @@ export const ORMAgentChat: React.FC<ORMAgentChatProps> = ({
       if (needsUpload) {
         void pushHistoryToServer(merged, targetConv?.id || currentActive || null);
       }
-    } catch {
-      /* fallback cleanly to cached local conversations */
+    } catch (err) {
+      recordHistorySyncFailure(err);
+      /* fallback cleanly to cached local conversations while backing off */
     }
-  }, [userEmailKey, effectiveSessionId, pushHistoryToServer]);
+  }, [userEmailKey, effectiveSessionId, pushHistoryToServer, recordHistorySyncFailure, resetHistorySyncBackoff]);
 
   // Load cached archives on mount / account change (starting on a fresh New Chat), then hydrate unified history
   useEffect(() => {

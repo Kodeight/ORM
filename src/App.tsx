@@ -366,6 +366,10 @@ export default function App() {
   const lastDataLoadAtRef = useRef(0);
   const lastAppliedAppDataRef = useRef<unknown>(null);
   const [pollPaused, setPollPaused] = useState(false);
+  const [sessionVerifyError, setSessionVerifyError] = useState<{
+    errorCode?: string;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -470,41 +474,51 @@ export default function App() {
   }, [currentUser, pollPaused, reauthRequired]);
 
   // 1. Initial Session Verification (Server-Side)
+  const verifySession = useCallback(async (isActive: () => boolean = () => aliveRef.current) => {
+    setIsVerifyingSession(true);
+    try {
+      const me = await ApiClient.getCurrentUser();
+      if (!isActive()) return;
+      if (me.authenticated && me.user) {
+        currentUserRef.current = me.user;
+        expirationHandledRef.current = false;
+        setSessionVerifyError(null);
+        setLoginReason(null);
+        setCurrentUser(me.user);
+        void loadPersistedData();
+      } else if (me.transientError) {
+        // Never drop user into an empty dashboard or pretend session is revoked on 503/quota outage.
+        setSessionVerifyError({
+          errorCode: me.errorCode || 'SERVER_UNAVAILABLE',
+          message:
+            me.message ||
+            'La base de données est momentanément indisponible. Vérifiez la connexion ou le quota.',
+        });
+      } else {
+        setSessionVerifyError(null);
+        currentUserRef.current = null;
+        setCurrentUser(null);
+      }
+    } catch {
+      if (isActive()) {
+        setSessionVerifyError({
+          errorCode: 'SERVER_UNAVAILABLE',
+          message:
+            'Impossible de joindre le serveur pour vérifier la session. Réessayez dans un instant.',
+        });
+      }
+    } finally {
+      if (isActive()) setIsVerifyingSession(false);
+    }
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
-    async function verifySession() {
-      try {
-        const me = await ApiClient.getCurrentUser();
-        if (isMounted) {
-          if (me.authenticated && me.user) {
-            currentUserRef.current = me.user;
-            expirationHandledRef.current = false;
-            setLoginReason(null);
-            setCurrentUser(me.user);
-            // Load persisted records asynchronously so the workspace shell and
-            // DashboardView skeletons render immediately without stalling on
-            // a fullscreen dark screen.
-            void loadPersistedData();
-          } else {
-            currentUserRef.current = null;
-            setCurrentUser(null);
-          }
-        }
-      } catch {
-        if (isMounted) {
-          currentUserRef.current = null;
-          setCurrentUser(null);
-        }
-      } finally {
-        if (isMounted) setIsVerifyingSession(false);
-      }
-    }
-
-    verifySession();
+    void verifySession(() => isMounted);
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [verifySession]);
 
   // Load real records from server persistence (Neon PostgreSQL first).
   // Never auto-switches the selected session: keeps the current selection
@@ -578,9 +592,15 @@ export default function App() {
       }
       setDataError(err.serverMessage || err.message || 'Échec du chargement des données.');
       loadFailuresRef.current += 1;
-      if (shouldPausePolling(loadFailuresRef.current) && !pollPaused) {
+      const isQuota = err.code === 'DATABASE_QUOTA_EXCEEDED';
+      if ((isQuota || shouldPausePolling(loadFailuresRef.current)) && !pollPaused) {
         setPollPaused(true);
-        showToast('Synchronisation en pause après des échecs répétés. Actualisez manuellement.', 'error');
+        showToast(
+          isQuota
+            ? 'Quota base de données atteint : synchronisation en pause (mode éco).'
+            : 'Synchronisation en pause après des échecs répétés. Actualisez manuellement.',
+          'error'
+        );
       }
       return false;
     }
@@ -1201,6 +1221,45 @@ export default function App() {
         <p className="text-xs text-neutral-400 font-medium">
           Vérification de la session administrateur...
         </p>
+      </div>
+    );
+  }
+
+  // 2b. Explicit actionable database/connection outage state on reload (never drops to 0-count dashboard)
+  if (sessionVerifyError && !currentUser) {
+    const isQuota = sessionVerifyError.errorCode === 'DATABASE_QUOTA_EXCEEDED';
+    return (
+      <div className="min-h-lvh w-full bg-[#08080A] lg:fixed lg:inset-0 flex flex-col justify-center items-center p-6 text-white">
+        <div className="w-full max-w-md rounded-2xl border border-red-900/50 bg-[#111114] p-6 text-center shadow-2xl">
+          <h1 className="text-lg font-semibold text-white mb-2">
+            {isQuota ? 'Quota de base de données atteint' : 'Connexion au serveur indisponible'}
+          </h1>
+          <p className="text-sm text-neutral-300 mb-5 leading-relaxed">
+            {sessionVerifyError.message}
+          </p>
+          <p className="text-xs text-neutral-500 mb-5 font-mono">
+            {sessionVerifyError.errorCode || 'SERVER_UNAVAILABLE'}
+          </p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => void verifySession()}
+              className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-medium transition-colors"
+            >
+              Réessayer
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSessionVerifyError(null);
+                setCurrentUser(null);
+              }}
+              className="px-4 py-2 rounded-xl border border-neutral-700 hover:bg-neutral-800 text-neutral-200 text-sm font-medium transition-colors"
+            >
+              Aller à la connexion
+            </button>
+          </div>
+        </div>
       </div>
     );
   }

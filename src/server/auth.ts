@@ -12,7 +12,22 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
-import { ensureRlsOnce, getDatabaseUrl, getPgPool, runInitOnce } from './db.ts';
+import {
+  ensureRlsOnceOn,
+  executeDb,
+  getDatabaseUrl,
+  getDualDbManager,
+  hasAnyDatabaseConfigured,
+  runInitOnceOn,
+} from './db.ts';
+import { ensureAuthTablesOn, type DbClientLike } from './dbSchema.ts';
+import { recordMutationAndSync } from './dbReplication.ts';
+import { isOutageError, type DbRole } from './dbFailover.ts';
+import {
+  classifyDbError,
+  DatabaseUnavailableError,
+  sanitizeDbErrorMessage,
+} from './dbConfig.ts';
 
 // Defensive check: prevent client-side execution
 if (typeof window !== 'undefined') {
@@ -58,7 +73,14 @@ export interface DatabaseUserRecord {
 export interface VerifyResult {
   success: boolean;
   user: AuthenticatedUser | null;
-  errorCode?: 'INVALID_CREDENTIALS' | 'ACCOUNT_DISABLED' | 'SERVER_ERROR' | 'MISSING_FIELDS';
+  errorCode?:
+    | 'INVALID_CREDENTIALS'
+    | 'ACCOUNT_DISABLED'
+    | 'SERVER_ERROR'
+    | 'DATABASE_QUOTA_EXCEEDED'
+    | 'DATABASE_UNAVAILABLE'
+    | 'ALL_DATABASES_UNAVAILABLE'
+    | 'MISSING_FIELDS';
   message?: string;
 }
 
@@ -89,131 +111,111 @@ function markSessionRevokedInMemory(sessionId: string | undefined): void {
   revokedSessionIds.add(sessionId);
 }
 
-// Secret key for HMAC token signing (env secret first, DB-derived deterministic key second, CSPRNG fallback third)
-const rawDbUrl = getDatabaseUrl();
-const SIGNING_SECRET =
-  process.env.SESSION_SECRET?.trim() ||
-  (rawDbUrl
-    ? crypto.createHash('sha256').update(`${rawDbUrl}::odak-session-hmac-v1`).digest('hex')
-    : crypto.randomBytes(32).toString('hex'));
+// Secret key resolution for HMAC token signing:
+// Prefers explicit SESSION_SECRET; accepts PREVIOUS_SESSION_SECRET (and DATABASE_URL-derived
+// legacy key) for verification so Vercel env drift never invalidates valid sessions silently.
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
-// Shared PostgreSQL Pool for Neon
-const pgPool = getPgPool();
+function getActiveSigningSecret(): string {
+  const explicit = process.env.SESSION_SECRET?.trim();
+  if (explicit) return explicit;
+  const dbUrl = getDatabaseUrl();
+  if (dbUrl) {
+    return crypto.createHash('sha256').update(`${dbUrl}::odak-session-hmac-v1`).digest('hex');
+  }
+  return EPHEMERAL_FALLBACK_SECRET;
+}
 
-let tablesInitialized = false;
+function getVerificationSigningSecrets(): string[] {
+  const secrets: string[] = [];
+  const add = (val: string | undefined) => {
+    const clean = val?.trim();
+    if (clean && !secrets.includes(clean)) secrets.push(clean);
+  };
+  add(process.env.SESSION_SECRET);
+  add(process.env.PREVIOUS_SESSION_SECRET);
+  const dbUrl = getDatabaseUrl();
+  if (dbUrl) {
+    add(crypto.createHash('sha256').update(`${dbUrl}::odak-session-hmac-v1`).digest('hex'));
+  }
+  add(EPHEMERAL_FALLBACK_SECRET);
+  return secrets;
+}
 
-/**
- * Initializes database schemas (users, user_sessions, admin_credentials) in Neon PostgreSQL if needed.
- */
-export async function ensureDatabaseTables(): Promise<void> {
-  if (!pgPool || tablesInitialized) return;
+async function ensureAuthTablesOnRole(pool: DbClientLike, role: DbRole): Promise<void> {
+  await runInitOnceOn(role, pool, 'auth_tables', async (db) => {
+    await ensureAuthTablesOn(db);
+    await ensureRlsOnceOn(role, db, ['users', 'user_sessions', 'admin_credentials']);
 
-  await runInitOnce('auth_tables', async (pool) => {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        username TEXT UNIQUE,
-        email TEXT UNIQUE NOT NULL,
-        name TEXT NOT NULL,
-        password_hash TEXT NOT NULL,
-        salt TEXT,
-        role TEXT NOT NULL DEFAULT 'Administrateur',
-        status TEXT NOT NULL DEFAULT 'active',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
+    // Synchronize configured administrator hash from store or environment into PostgreSQL (primary only)
+    if (role === 'primary') {
+      let seedHash = process.env.ADMIN_PASSWORD_HASH || '';
+      let seedSalt = process.env.ADMIN_PASSWORD_SALT || '';
+      let seedEmail = process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
+      let seedName = process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME;
+      let seedUsername = 'admin';
 
-      CREATE TABLE IF NOT EXISTS user_sessions (
-        token TEXT PRIMARY KEY,
-        session_id TEXT,
-        refresh_token TEXT,
-        refresh_expires_at BIGINT,
-        revoked BOOLEAN NOT NULL DEFAULT FALSE,
-        user_id TEXT NOT NULL,
-        email TEXT NOT NULL,
-        name TEXT NOT NULL,
-        role TEXT NOT NULL,
-        expires_at BIGINT NOT NULL,
-        created_at BIGINT NOT NULL
-      );
+      if ((!seedHash || !seedSalt) && fs.existsSync(CREDENTIALS_FILE)) {
+        try {
+          const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
+          const data = JSON.parse(raw);
+          if (data && data.hash && data.salt) {
+            seedHash = data.hash;
+            seedSalt = data.salt;
+            seedEmail = data.email || seedEmail;
+            seedName = data.name || seedName;
+            seedUsername = data.username || seedUsername;
+          }
+        } catch {}
+      }
 
-      CREATE TABLE IF NOT EXISTS admin_credentials (
-        id SERIAL PRIMARY KEY,
-        email TEXT UNIQUE NOT NULL,
-        name TEXT NOT NULL,
-        salt TEXT NOT NULL,
-        hash TEXT NOT NULL,
-        provisioned_at TEXT NOT NULL
-      );
-    `);
+      if (seedHash && seedSalt) {
+        const now = new Date().toISOString();
+        await db.query(
+          `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
+           ON CONFLICT (email) DO UPDATE SET
+             username = $2,
+             password_hash = $5,
+             salt = $6,
+             status = 'active',
+             updated_at = $8`,
+          ['usr-admin-default', seedUsername, seedEmail, seedName, seedHash, seedSalt, DEFAULT_ADMIN_ROLE, now]
+        ).catch(() => {});
 
-    // Idempotent migrations & query indexes (safe to re-run on cold start).
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`).catch(() => {});
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`).catch(() => {});
-    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS session_id TEXT`).catch(() => {});
-    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_token TEXT`).catch(() => {});
-    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_expires_at BIGINT`).catch(() => {});
-    await pool.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked BOOLEAN NOT NULL DEFAULT FALSE`).catch(() => {});
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_sessions_refresh_token ON user_sessions (refresh_token)`).catch(() => {});
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_sessions_session_id ON user_sessions (session_id)`).catch(() => {});
-
-    // Row Level Security lockdown (best-effort, once per process).
-    await ensureRlsOnce(['users', 'user_sessions', 'admin_credentials']).catch(() => {});
-
-    // Synchronize configured administrator hash from store or environment into PostgreSQL
-    let seedHash = process.env.ADMIN_PASSWORD_HASH || '';
-    let seedSalt = process.env.ADMIN_PASSWORD_SALT || '';
-    let seedEmail = process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
-    let seedName = process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME;
-    let seedUsername = 'admin';
-
-    if ((!seedHash || !seedSalt) && fs.existsSync(CREDENTIALS_FILE)) {
-      try {
-        const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8');
-        const data = JSON.parse(raw);
-        if (data && data.hash && data.salt) {
-          seedHash = data.hash;
-          seedSalt = data.salt;
-          seedEmail = data.email || seedEmail;
-          seedName = data.name || seedName;
-          seedUsername = data.username || seedUsername;
-        }
-      } catch {}
+        await db.query(
+          `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (email) DO UPDATE SET
+             salt = $3,
+             hash = $4`,
+          [seedEmail, seedName, seedSalt, seedHash, now]
+        ).catch(() => {});
+      }
     }
-
-    if (seedHash && seedSalt) {
-      const now = new Date().toISOString();
-      await pool.query(
-        `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
-         ON CONFLICT (email) DO UPDATE SET
-           username = $2,
-           password_hash = $5,
-           salt = $6,
-           status = 'active',
-           updated_at = $8`,
-        ['usr-admin-default', seedUsername, seedEmail, seedName, seedHash, seedSalt, DEFAULT_ADMIN_ROLE, now]
-      ).catch(() => {});
-
-      await pool.query(
-        `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (email) DO UPDATE SET
-           salt = $3,
-           hash = $4`,
-        [seedEmail, seedName, seedSalt, seedHash, now]
-      ).catch(() => {});
-    }
-
-    tablesInitialized = true;
   }).catch((err) => {
-    console.error('[auth] Failed to initialize database tables:', err);
+    console.error(`[auth:${role}] Failed to initialize database tables:`, sanitizeDbErrorMessage(err));
   });
 }
 
-// Kick off schema check
-if (pgPool) {
-  ensureDatabaseTables().catch(() => {});
+/**
+ * Initializes database schemas (users, user_sessions, admin_credentials) on the active PostgreSQL database.
+ */
+export async function ensureDatabaseTables(): Promise<void> {
+  if (!hasAnyDatabaseConfigured()) return;
+  const role = getDualDbManager().getActiveRole();
+  if (role === 'none') return;
+  const pool = getDualDbManager().getPool(role);
+  if (!pool) return;
+  await ensureAuthTablesOnRole(pool, role);
+}
+
+// Kick off schema check on primary if configured
+if (hasAnyDatabaseConfigured()) {
+  const initialPrimary = getDualDbManager().getPrimaryPool();
+  if (initialPrimary) {
+    ensureAuthTablesOnRole(initialPrimary, 'primary').catch(() => {});
+  }
 }
 
 /**
@@ -274,24 +276,30 @@ export function verifyPassword(passwordInput: string, storedHash: string, stored
     return false;
   }
 
+  const cleanHash = storedHash.trim();
+  const cleanSalt = typeof storedSalt === 'string' ? storedSalt.trim() : null;
+  if (!cleanHash) return false;
+
   // 1. Bcrypt hash check ($2a$, $2b$, $2y$)
-  if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
+  if (cleanHash.startsWith('$2a$') || cleanHash.startsWith('$2b$') || cleanHash.startsWith('$2y$')) {
     try {
-      return bcrypt.compareSync(passwordInput, storedHash);
+      return bcrypt.compareSync(passwordInput, cleanHash);
     } catch {
       return false;
     }
   }
 
   // 2. Scrypt with composite string format (salt:hash)
-  if (storedHash.includes(':')) {
+  if (cleanHash.includes(':')) {
     try {
-      const [saltPart, hashPart] = storedHash.split(':');
+      const sepIdx = cleanHash.indexOf(':');
+      const saltPart = cleanHash.slice(0, sepIdx).trim();
+      const hashPart = cleanHash.slice(sepIdx + 1).trim().toLowerCase();
       if (saltPart && hashPart) {
-        const testHash = hashPassword(passwordInput, saltPart);
+        const testHash = hashPassword(passwordInput, saltPart).toLowerCase();
         const testBuf = Buffer.from(testHash, 'hex');
         const storedBuf = Buffer.from(hashPart, 'hex');
-        if (testBuf.length === storedBuf.length) {
+        if (testBuf.length > 0 && testBuf.length === storedBuf.length) {
           return crypto.timingSafeEqual(testBuf, storedBuf);
         }
       }
@@ -301,12 +309,12 @@ export function verifyPassword(passwordInput: string, storedHash: string, stored
   }
 
   // 3. Scrypt with separate salt
-  if (storedSalt && typeof storedSalt === 'string') {
+  if (cleanSalt) {
     try {
-      const testHash = hashPassword(passwordInput, storedSalt);
+      const testHash = hashPassword(passwordInput, cleanSalt).toLowerCase();
       const testBuf = Buffer.from(testHash, 'hex');
-      const storedBuf = Buffer.from(storedHash, 'hex');
-      if (testBuf.length === storedBuf.length) {
+      const storedBuf = Buffer.from(cleanHash.toLowerCase(), 'hex');
+      if (testBuf.length > 0 && testBuf.length === storedBuf.length) {
         return crypto.timingSafeEqual(testBuf, storedBuf);
       }
     } catch {
@@ -320,98 +328,143 @@ export function verifyPassword(passwordInput: string, storedHash: string, stored
 /**
  * Query user record from Neon PostgreSQL or fallback local storage.
  */
-export async function findUserByLoginAsync(loginInput: string): Promise<DatabaseUserRecord | null> {
+interface UserLookupOutcome {
+  user: DatabaseUserRecord | null;
+  dbOutage: DatabaseUnavailableError | null;
+}
+
+async function findUserByLoginInternalAsync(loginInput: string): Promise<UserLookupOutcome> {
   const normalized = (loginInput || '').trim().toLowerCase();
-  if (!normalized) return null;
+  if (!normalized) return { user: null, dbOutage: null };
 
-  if (pgPool) {
-    await ensureDatabaseTables();
+  let lastDbOutage: DatabaseUnavailableError | null = null;
 
+  if (hasAnyDatabaseConfigured()) {
     // 1. Search users table by email or username (never select password secrets into logs)
     try {
-      try {
-        const res = await pgPool.query(
-          `SELECT id, username, email, name, password_hash, salt, role, status, avatar_url, created_at, updated_at
-           FROM users
-           WHERE LOWER(email) = $1 OR LOWER(username) = $1
-           LIMIT 1`,
-          [normalized]
-        );
+      const { result: found } = await executeDb('auth.find_user', async (pool, role) => {
+        await ensureAuthTablesOnRole(pool, role);
+        try {
+          const res = await pool.query(
+            `SELECT id, username, email, name, password_hash, salt, role, status, avatar_url, created_at, updated_at
+             FROM users
+             WHERE LOWER(email) = $1 OR LOWER(username) = $1
+             LIMIT 1`,
+            [normalized]
+          );
 
-        if (res.rows.length > 0) {
-          const r = res.rows[0];
-          return {
-            id: r.id,
-            username: r.username,
-            email: r.email,
-            name: r.name,
-            password_hash: r.password_hash,
-            salt: r.salt,
-            role: r.role || DEFAULT_ADMIN_ROLE,
-            status: r.status || 'active',
-            avatar_url: r.avatar_url ?? null,
-            avatarUrl: r.avatar_url ?? undefined,
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-          };
-        }
-      } catch (queryErr: any) {
-        // Databases created before the avatar_url migration: retry without the column.
-        if (!/avatar_url/i.test(String(queryErr?.message || ''))) throw queryErr;
-        const res = await pgPool.query(
-          `SELECT id, username, email, name, password_hash, salt, role, status, created_at, updated_at
-           FROM users
-           WHERE LOWER(email) = $1 OR LOWER(username) = $1
-           LIMIT 1`,
-          [normalized]
-        );
+          if (res.rows.length > 0) {
+            const r = res.rows[0];
+            return {
+              id: r.id,
+              username: r.username,
+              email: r.email,
+              name: r.name,
+              password_hash: r.password_hash,
+              salt: r.salt,
+              role: r.role || DEFAULT_ADMIN_ROLE,
+              status: r.status || 'active',
+              avatar_url: r.avatar_url ?? null,
+              avatarUrl: r.avatar_url ?? undefined,
+              created_at: r.created_at,
+              updated_at: r.updated_at,
+            } as DatabaseUserRecord;
+          }
+        } catch (queryErr: any) {
+          // Databases created before the avatar_url migration: retry without the column.
+          if (!/avatar_url/i.test(String(queryErr?.message || ''))) throw queryErr;
+          const res = await pool.query(
+            `SELECT id, username, email, name, password_hash, salt, role, status, created_at, updated_at
+             FROM users
+             WHERE LOWER(email) = $1 OR LOWER(username) = $1
+             LIMIT 1`,
+            [normalized]
+          );
 
-        if (res.rows.length > 0) {
-          const r = res.rows[0];
-          return {
-            id: r.id,
-            username: r.username,
-            email: r.email,
-            name: r.name,
-            password_hash: r.password_hash,
-            salt: r.salt,
-            role: r.role || DEFAULT_ADMIN_ROLE,
-            status: r.status || 'active',
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-          };
+          if (res.rows.length > 0) {
+            const r = res.rows[0];
+            return {
+              id: r.id,
+              username: r.username,
+              email: r.email,
+              name: r.name,
+              password_hash: r.password_hash,
+              salt: r.salt,
+              role: r.role || DEFAULT_ADMIN_ROLE,
+              status: r.status || 'active',
+              created_at: r.created_at,
+              updated_at: r.updated_at,
+            } as DatabaseUserRecord;
+          }
         }
-      }
+        return null;
+      });
+      if (found) return { user: found, dbOutage: null };
     } catch (err) {
-      console.error('[auth] Error querying users table:', err);
+      console.error('[auth] Error querying users table:', sanitizeDbErrorMessage(err));
+      const classified = classifyDbError(err);
+      if (err instanceof DatabaseUnavailableError) {
+        lastDbOutage = err;
+      } else if (classified.isOutage || isOutageError(err)) {
+        lastDbOutage = new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
+      }
     }
 
-    // 2. Search legacy admin_credentials table
-    try {
-      const legacyRes = await pgPool.query(
-        `SELECT id, email, name, salt, hash, provisioned_at
-         FROM admin_credentials
-         WHERE LOWER(email) = $1 OR ($1 = 'admin')
-         LIMIT 1`,
-        [normalized]
-      );
+    // 2. Search legacy admin_credentials table (only if active DB did not just report a hard outage)
+    if (!lastDbOutage) {
+      try {
+        const { result: legacy } = await executeDb('auth.find_legacy_admin', async (pool, role) => {
+          await ensureAuthTablesOnRole(pool, role);
+          const legacyRes = await pool.query(
+            `SELECT id, email, name, salt, hash, provisioned_at
+             FROM admin_credentials
+             WHERE LOWER(email) = $1 OR ($1 = 'admin')
+             LIMIT 1`,
+            [normalized]
+          );
 
-      if (legacyRes.rows.length > 0) {
-        const r = legacyRes.rows[0];
-        return {
-          id: `legacy-${r.id}`,
-          username: 'admin',
-          email: r.email,
-          name: r.name,
-          password_hash: r.hash,
-          salt: r.salt,
-          role: DEFAULT_ADMIN_ROLE,
-          status: 'active',
-          created_at: r.provisioned_at,
-        };
+          if (legacyRes.rows.length > 0) {
+            const r = legacyRes.rows[0];
+            return {
+              id: `legacy-${r.id}`,
+              username: 'admin',
+              email: r.email,
+              name: r.name,
+              password_hash: r.hash,
+              salt: r.salt,
+              role: DEFAULT_ADMIN_ROLE,
+              status: 'active',
+              created_at: r.provisioned_at,
+            } as DatabaseUserRecord;
+          }
+          return null;
+        });
+        if (legacy) return { user: legacy, dbOutage: null };
+      } catch (err) {
+        console.error('[auth] Error querying admin_credentials table:', sanitizeDbErrorMessage(err));
+        const classified = classifyDbError(err);
+        if (err instanceof DatabaseUnavailableError) {
+          lastDbOutage = err;
+        } else if (classified.isOutage || isOutageError(err)) {
+          lastDbOutage = new DatabaseUnavailableError(
+            classified.isQuota
+              ? 'DATABASE_QUOTA_EXCEEDED'
+              : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+                ? 'ALL_DATABASES_UNAVAILABLE'
+                : 'DATABASE_UNAVAILABLE',
+            classified.message,
+            classified.isQuota
+          );
+        }
       }
-    } catch (err) {
-      console.error('[auth] Error querying admin_credentials table:', err);
     }
   }
 
@@ -422,15 +475,18 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
       const data = JSON.parse(raw);
       if (data && data.email && (data.email.toLowerCase() === normalized || normalized === 'admin' || (data.username && data.username.toLowerCase() === normalized))) {
         return {
-          id: 'local-admin',
-          username: 'admin',
-          email: data.email,
-          name: data.name || DEFAULT_ADMIN_NAME,
-          password_hash: data.hash,
-          salt: data.salt,
-          role: DEFAULT_ADMIN_ROLE,
-          status: 'active',
-          created_at: data.provisionedAt,
+          user: {
+            id: 'local-admin',
+            username: 'admin',
+            email: data.email,
+            name: data.name || DEFAULT_ADMIN_NAME,
+            password_hash: data.hash,
+            salt: data.salt,
+            role: DEFAULT_ADMIN_ROLE,
+            status: 'active',
+            created_at: data.provisionedAt,
+          },
+          dbOutage: null,
         };
       }
     }
@@ -443,52 +499,85 @@ export async function findUserByLoginAsync(loginInput: string): Promise<Database
     const envEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).toLowerCase();
     if (normalized === 'admin' || normalized === envEmail) {
       return {
-        id: 'env-admin',
-        username: 'admin',
-        email: process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
-        name: process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME,
-        password_hash: process.env.ADMIN_PASSWORD_HASH,
-        salt: process.env.ADMIN_PASSWORD_SALT,
-        role: DEFAULT_ADMIN_ROLE,
-        status: 'active',
-        created_at: new Date().toISOString(),
+        user: {
+          id: 'env-admin',
+          username: 'admin',
+          email: process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
+          name: process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME,
+          password_hash: process.env.ADMIN_PASSWORD_HASH,
+          salt: process.env.ADMIN_PASSWORD_SALT,
+          role: DEFAULT_ADMIN_ROLE,
+          status: 'active',
+          created_at: new Date().toISOString(),
+        },
+        dbOutage: null,
       };
     }
   }
 
-  return null;
+  return { user: null, dbOutage: lastDbOutage };
+}
+
+/**
+ * Query user record from Neon PostgreSQL (or verified secondary) or fallback local storage.
+ */
+export async function findUserByLoginAsync(loginInput: string): Promise<DatabaseUserRecord | null> {
+  const { user } = await findUserByLoginInternalAsync(loginInput);
+  return user;
 }
 
 /**
  * Asynchronously checks if at least one administrator account is configured.
+ * Throws DatabaseUnavailableError when a configured DB is unreachable/quota-blocked
+ * so callers never falsely display the initial setup screen during an outage.
  */
 export async function isAdministratorConfiguredAsync(): Promise<{ configured: boolean; adminEmail: string; adminName: string }> {
-  if (pgPool) {
-    await ensureDatabaseTables();
-
-    // Check users table
+  if (hasAnyDatabaseConfigured()) {
     try {
-      const res = await pgPool.query(`SELECT email, name FROM users WHERE status = 'active' LIMIT 1`);
-      if (res.rows.length > 0) {
-        return {
-          configured: true,
-          adminEmail: res.rows[0].email,
-          adminName: res.rows[0].name,
-        };
+      const { result } = await executeDb('auth.is_configured', async (pool, role) => {
+        await ensureAuthTablesOnRole(pool, role);
+        try {
+          const res = await pool.query(`SELECT email, name FROM users WHERE status = 'active' LIMIT 1`);
+          if (res.rows.length > 0) {
+            return {
+              configured: true,
+              adminEmail: res.rows[0].email,
+              adminName: res.rows[0].name,
+            };
+          }
+        } catch (err) {
+          if (isOutageError(err)) throw err;
+        }
+        try {
+          const legacyRes = await pool.query(`SELECT email, name FROM admin_credentials LIMIT 1`);
+          if (legacyRes.rows.length > 0) {
+            return {
+              configured: true,
+              adminEmail: legacyRes.rows[0].email,
+              adminName: legacyRes.rows[0].name,
+            };
+          }
+        } catch (err) {
+          if (isOutageError(err)) throw err;
+        }
+        return null;
+      });
+      if (result) return result;
+    } catch (err) {
+      const classified = classifyDbError(err);
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
       }
-    } catch {}
-
-    // Check admin_credentials table
-    try {
-      const legacyRes = await pgPool.query(`SELECT email, name FROM admin_credentials LIMIT 1`);
-      if (legacyRes.rows.length > 0) {
-        return {
-          configured: true,
-          adminEmail: legacyRes.rows[0].email,
-          adminName: legacyRes.rows[0].name,
-        };
-      }
-    } catch {}
+    }
   }
 
   // Check local disk
@@ -505,6 +594,14 @@ export async function isAdministratorConfiguredAsync(): Promise<{ configured: bo
       }
     }
   } catch {}
+
+  if (process.env.ADMIN_PASSWORD_HASH && process.env.ADMIN_PASSWORD_SALT) {
+    return {
+      configured: true,
+      adminEmail: process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
+      adminName: process.env.ADMIN_NAME || DEFAULT_ADMIN_NAME,
+    };
+  }
 
   return {
     configured: false,
@@ -556,34 +653,63 @@ export async function createUserAsync(userData: {
   const passwordHash = hashPassword(password, salt);
   const now = new Date().toISOString();
 
-  if (pgPool) {
-    await ensureDatabaseTables();
+  if (hasAnyDatabaseConfigured()) {
+    const { role: writtenRole } = await executeDb('auth.create_user', async (pool, role) => {
+      await ensureAuthTablesOnRole(pool, role);
+      await pool.query(
+        `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
+         ON CONFLICT (email) DO UPDATE SET
+           username = EXCLUDED.username,
+           name = EXCLUDED.name,
+           password_hash = EXCLUDED.password_hash,
+           salt = EXCLUDED.salt,
+           role = EXCLUDED.role,
+           status = 'active',
+           updated_at = EXCLUDED.updated_at`,
+        [userId, normalizedUsername, normalizedEmail, name, passwordHash, salt, userRole, now]
+      );
 
-    await pgPool.query(
-      `INSERT INTO users (id, username, email, name, password_hash, salt, role, status, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
-       ON CONFLICT (email) DO UPDATE SET
-         username = EXCLUDED.username,
-         name = EXCLUDED.name,
-         password_hash = EXCLUDED.password_hash,
-         salt = EXCLUDED.salt,
-         role = EXCLUDED.role,
-         status = 'active',
-         updated_at = EXCLUDED.updated_at`,
-      [userId, normalizedUsername, normalizedEmail, name, passwordHash, salt, userRole, now]
-    );
+      // Also populate legacy admin_credentials for backwards compatibility
+      await pool.query(
+        `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (email) DO UPDATE SET
+           name = EXCLUDED.name,
+           salt = EXCLUDED.salt,
+           hash = EXCLUDED.hash,
+           provisioned_at = EXCLUDED.provisioned_at`,
+        [normalizedEmail, name, salt, passwordHash, now]
+      ).catch(() => {});
+    });
 
-    // Also populate legacy admin_credentials for backwards compatibility
-    await pgPool.query(
-      `INSERT INTO admin_credentials (email, name, salt, hash, provisioned_at)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (email) DO UPDATE SET
-         name = EXCLUDED.name,
-         salt = EXCLUDED.salt,
-         hash = EXCLUDED.hash,
-         provisioned_at = EXCLUDED.provisioned_at`,
-      [normalizedEmail, name, salt, passwordHash, now]
-    ).catch(() => {});
+    const ts = Date.parse(now) || Date.now();
+    await recordMutationAndSync(getDualDbManager(), writtenRole, {
+      tableName: 'users',
+      recordKey: normalizedEmail,
+      operation: 'UPSERT',
+      payload: {
+        id: userId,
+        username: normalizedUsername,
+        email: normalizedEmail,
+        name,
+        password_hash: passwordHash,
+        salt,
+        role: userRole,
+        status: 'active',
+        avatar_url: null,
+        created_at: now,
+        updated_at: now,
+      },
+      updatedAtTs: ts,
+    });
+    await recordMutationAndSync(getDualDbManager(), writtenRole, {
+      tableName: 'admin_credentials',
+      recordKey: normalizedEmail,
+      operation: 'UPSERT',
+      payload: { email: normalizedEmail, name, salt, hash: passwordHash, provisioned_at: now },
+      updatedAtTs: ts,
+    });
   }
 
   // Also persist to local file for offline / non-DB fallback
@@ -659,13 +785,13 @@ export function provisionAdministrator(password: string): { success: boolean; me
     throw new Error(err.message || 'Échec de l’écriture des identifiants sécurisés.');
   }
 
-  if (pgPool) {
+  if (hasAnyDatabaseConfigured()) {
     createUserAsync({
       email: DEFAULT_ADMIN_EMAIL,
       name: DEFAULT_ADMIN_NAME,
       password,
     }).catch(err => {
-      console.error('[auth] Background DB provisioning failed:', err);
+      console.error('[auth] Background DB provisioning failed:', sanitizeDbErrorMessage(err));
     });
   }
 
@@ -679,34 +805,38 @@ export function provisionAdministrator(password: string): { success: boolean; me
  * List all registered users (passwords omitted).
  */
 export async function listUsersAsync(): Promise<AuthenticatedUser[]> {
-  if (pgPool) {
-    await ensureDatabaseTables();
-    // Password secrets are never selected here: password_hash/salt stay out of listings.
+  if (hasAnyDatabaseConfigured()) {
     try {
-      const res = await pgPool.query(
-        `SELECT id, name, email, role, status, avatar_url FROM users ORDER BY created_at DESC`
-      );
-      return res.rows.map(r => ({
-        id: r.id,
-        name: r.name,
-        email: r.email,
-        role: r.role,
-        status: r.status,
-        avatarUrl: r.avatar_url ?? undefined,
-      }));
-    } catch {}
-    try {
-      // Fallback for databases created before the avatar_url migration.
-      const res = await pgPool.query(
-        `SELECT id, name, email, role, status FROM users ORDER BY created_at DESC`
-      );
-      return res.rows.map(r => ({
-        id: r.id,
-        name: r.name,
-        email: r.email,
-        role: r.role,
-        status: r.status,
-      }));
+      const { result } = await executeDb('auth.list_users', async (pool, role) => {
+        await ensureAuthTablesOnRole(pool, role);
+        // Password secrets are never selected here: password_hash/salt stay out of listings.
+        try {
+          const res = await pool.query(
+            `SELECT id, name, email, role, status, avatar_url FROM users ORDER BY created_at DESC`
+          );
+          return res.rows.map(r => ({
+            id: r.id,
+            name: r.name,
+            email: r.email,
+            role: r.role,
+            status: r.status,
+            avatarUrl: r.avatar_url ?? undefined,
+          }));
+        } catch (err: any) {
+          if (!/avatar_url/i.test(String(err?.message || ''))) throw err;
+          const res = await pool.query(
+            `SELECT id, name, email, role, status FROM users ORDER BY created_at DESC`
+          );
+          return res.rows.map(r => ({
+            id: r.id,
+            name: r.name,
+            email: r.email,
+            role: r.role,
+            status: r.status,
+          }));
+        }
+      });
+      return result;
     } catch {}
   }
 
@@ -745,8 +875,18 @@ export async function verifyCredentialsAsync(
     };
   }
 
-  const userRecord = await findUserByLoginAsync(loginInput);
+  const { user: userRecord, dbOutage } = await findUserByLoginInternalAsync(loginInput);
   if (!userRecord) {
+    if (dbOutage) {
+      return {
+        success: false,
+        user: null,
+        errorCode: dbOutage.code,
+        message: dbOutage.isQuota
+          ? 'Le quota de transfert de la base de données est dépassé. Connexion momentanément impossible.'
+          : 'La base de données d’authentification est momentanément indisponible. Réessayez dans quelques instants.',
+      };
+    }
     return {
       success: false,
       user: null,
@@ -846,7 +986,7 @@ function signToken(
     })
   ).toString('base64url');
 
-  const hmac = crypto.createHmac('sha256', SIGNING_SECRET).update(payload).digest('base64url');
+  const hmac = crypto.createHmac('sha256', getActiveSigningSecret()).update(payload).digest('base64url');
   return `${payload}.${hmac}`;
 }
 
@@ -856,12 +996,18 @@ function decodeVerifiedClaims(token: string | undefined): SignedTokenClaims | nu
   if (parts.length !== 2) return null;
 
   const [payloadBase64, providedHmac] = parts;
-  const expectedHmac = crypto.createHmac('sha256', SIGNING_SECRET).update(payloadBase64).digest('base64url');
-
   const providedBuf = Buffer.from(providedHmac);
-  const expectedBuf = Buffer.from(expectedHmac);
 
-  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+  let signatureValid = false;
+  for (const secret of getVerificationSigningSecrets()) {
+    const expectedHmac = crypto.createHmac('sha256', secret).update(payloadBase64).digest('base64url');
+    const expectedBuf = Buffer.from(expectedHmac);
+    if (providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      signatureValid = true;
+      break;
+    }
+  }
+  if (!signatureValid) {
     return null;
   }
 
@@ -901,9 +1047,23 @@ function verifyToken(token: string): UserSession | null {
 }
 
 function persistSessionToDb(session: UserSession): Promise<void> {
-  if (!pgPool) return Promise.resolve();
-  return pgPool
-    .query(
+  if (!hasAnyDatabaseConfigured()) return Promise.resolve();
+  const payload = {
+    token: session.token,
+    session_id: session.sessionId || null,
+    refresh_token: session.refreshToken || null,
+    refresh_expires_at: session.refreshExpiresAt || null,
+    revoked: false,
+    user_id: session.user.id || session.user.email,
+    email: session.user.email,
+    name: session.user.name,
+    role: session.user.role,
+    expires_at: session.expiresAt,
+    created_at: session.createdAt,
+  };
+  return executeDb('auth.persist_session', async (pool, role) => {
+    await ensureAuthTablesOnRole(pool, role);
+    await pool.query(
       `INSERT INTO user_sessions (token, session_id, refresh_token, refresh_expires_at, revoked, user_id, email, name, role, expires_at, created_at)
        VALUES ($1, $2, $3, $4, FALSE, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (token) DO UPDATE SET
@@ -913,17 +1073,27 @@ function persistSessionToDb(session: UserSession): Promise<void> {
          expires_at = EXCLUDED.expires_at,
          revoked = FALSE`,
       [
-        session.token,
-        session.sessionId || null,
-        session.refreshToken || null,
-        session.refreshExpiresAt || null,
-        session.user.id || session.user.email,
-        session.user.email,
-        session.user.name,
-        session.user.role,
-        session.expiresAt,
-        session.createdAt,
+        payload.token,
+        payload.session_id,
+        payload.refresh_token,
+        payload.refresh_expires_at,
+        payload.user_id,
+        payload.email,
+        payload.name,
+        payload.role,
+        payload.expires_at,
+        payload.created_at,
       ]
+    );
+  })
+    .then(({ role }) =>
+      recordMutationAndSync(getDualDbManager(), role, {
+        tableName: 'user_sessions',
+        recordKey: payload.token.slice(0, 80),
+        operation: 'UPSERT',
+        payload,
+        updatedAtTs: session.createdAt,
+      })
     )
     .then(() => undefined)
     .catch(() => undefined);
@@ -1016,17 +1186,20 @@ export function validateSession(token: string | undefined): UserSession | null {
 }
 
 async function isSessionRevokedInDb(sessionId?: string, token?: string): Promise<boolean> {
-  if (!pgPool || (!sessionId && !token)) return false;
+  if (!hasAnyDatabaseConfigured() || (!sessionId && !token)) return false;
   try {
-    await ensureDatabaseTables();
-    const res = await pgPool.query(
-      `SELECT revoked FROM user_sessions
-       WHERE ($1::text IS NOT NULL AND session_id = $1 AND revoked = TRUE)
-          OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2) AND revoked = TRUE)
-       LIMIT 1`,
-      [sessionId || null, token || null]
-    );
-    if (res.rows.length > 0) {
+    const { result } = await executeDb('auth.check_revoked', async (pool, role) => {
+      await ensureAuthTablesOnRole(pool, role);
+      const res = await pool.query(
+        `SELECT revoked FROM user_sessions
+         WHERE ($1::text IS NOT NULL AND session_id = $1 AND revoked = TRUE)
+            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2) AND revoked = TRUE)
+         LIMIT 1`,
+        [sessionId || null, token || null]
+      );
+      return res.rows.length > 0;
+    });
+    if (result) {
       if (sessionId) markSessionRevokedInMemory(sessionId);
       return true;
     }
@@ -1039,7 +1212,7 @@ async function isSessionRevokedInDb(sessionId?: string, token?: string): Promise
 export async function validateSessionAsync(token: string | undefined): Promise<UserSession | null> {
   const session = validateSession(token);
   if (!session) return null;
-  if (pgPool && (await isSessionRevokedInDb(session.sessionId, token))) {
+  if (hasAnyDatabaseConfigured() && (await isSessionRevokedInDb(session.sessionId, token))) {
     if (token) memorySessionStore.delete(token);
     return null;
   }
@@ -1049,7 +1222,7 @@ export async function validateSessionAsync(token: string | undefined): Promise<U
 export type RefreshSessionResult =
   | { status: 'ok'; session: UserSession }
   | { status: 'invalid' }
-  | { status: 'transient_error' };
+  | { status: 'transient_error'; errorCode?: string; message?: string };
 
 /**
  * Refreshes an active or recently-expired session using a valid persistent refresh token
@@ -1095,22 +1268,27 @@ export async function refreshSessionAsync(input: {
     return { status: 'invalid' };
   }
 
-  if (pgPool) {
+  if (hasAnyDatabaseConfigured()) {
     try {
-      await ensureDatabaseTables();
-      const revCheck = await pgPool.query(
-        `SELECT revoked FROM user_sessions
-         WHERE ($1::text IS NOT NULL AND session_id = $1 AND revoked = TRUE)
-            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2) AND revoked = TRUE)
-         LIMIT 1`,
-        [matchedClaims.sid || null, matchedRawToken || null]
-      );
-      if (revCheck.rows.length > 0) {
+      const { result: isRevoked } = await executeDb('auth.refresh_revcheck', async (pool, role) => {
+        await ensureAuthTablesOnRole(pool, role);
+        const revCheck = await pool.query(
+          `SELECT revoked FROM user_sessions
+           WHERE ($1::text IS NOT NULL AND session_id = $1 AND revoked = TRUE)
+              OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2) AND revoked = TRUE)
+           LIMIT 1`,
+          [matchedClaims!.sid || null, matchedRawToken || null]
+        );
+        return revCheck.rows.length > 0;
+      });
+      if (isRevoked) {
         markSessionRevokedInMemory(matchedClaims.sid);
         return { status: 'invalid' };
       }
 
-      const dbUser = await findUserByLoginAsync(matchedClaims.email);
+      // Profile hydration is best-effort after revocation check succeeds —
+      // never fail refresh purely because a secondary avatar/profile read blipped.
+      const dbUser = await findUserByLoginAsync(matchedClaims.email).catch(() => null);
       if (dbUser && (dbUser.status === 'disabled' || dbUser.status === 'inactive')) {
         markSessionRevokedInMemory(matchedClaims.sid);
         return { status: 'invalid' };
@@ -1134,8 +1312,19 @@ export async function refreshSessionAsync(input: {
       const fresh = await createSessionAsync(hydratedUser, matchedClaims.sid);
       return { status: 'ok', session: fresh };
     } catch (err) {
-      console.error('[auth] Transient DB error during session refresh:', err);
-      return { status: 'transient_error' };
+      const classified = classifyDbError(err);
+      console.error('[auth] Transient DB error during session refresh:', sanitizeDbErrorMessage(err));
+      return {
+        status: 'transient_error',
+        errorCode: classified.isQuota
+          ? 'DATABASE_QUOTA_EXCEEDED'
+          : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+            ? 'ALL_DATABASES_UNAVAILABLE'
+            : 'SERVER_UNAVAILABLE',
+        message: classified.isQuota
+          ? 'Le quota de transfert de la base de données est dépassé. Votre session est conservée.'
+          : 'La base de données est momentanément indisponible. Votre session est conservée.',
+      };
     }
   }
 
@@ -1157,19 +1346,22 @@ export async function refreshSessionAsync(input: {
  * refresh. Best-effort: never throws, returns the input user on any failure.
  */
 export async function refreshSessionUserFromDb(user: AuthenticatedUser): Promise<AuthenticatedUser> {
-  if (!user || user.avatarUrl || !pgPool) return user;
+  if (!user || user.avatarUrl || !hasAnyDatabaseConfigured()) return user;
   try {
     const id = (user.id || '').trim();
-    const res = id
-      ? await pgPool.query(`SELECT avatar_url, status FROM users WHERE id = $1 LIMIT 1`, [id])
-      : { rows: [] as Array<{ avatar_url?: string | null; status?: string }> };
-    let row = res.rows[0] || null;
-    if (!row && user.email) {
-      const byEmail = await pgPool.query(`SELECT avatar_url, status FROM users WHERE email = $1 LIMIT 1`, [
-        user.email.trim().toLowerCase(),
-      ]);
-      row = byEmail.rows[0] || null;
-    }
+    const { result: row } = await executeDb('auth.refresh_user', async (pool) => {
+      const res = id
+        ? await pool.query(`SELECT avatar_url, status FROM users WHERE id = $1 LIMIT 1`, [id])
+        : { rows: [] as Array<{ avatar_url?: string | null; status?: string }> };
+      let found = res.rows[0] || null;
+      if (!found && user.email) {
+        const byEmail = await pool.query(`SELECT avatar_url, status FROM users WHERE email = $1 LIMIT 1`, [
+          user.email.trim().toLowerCase(),
+        ]);
+        found = byEmail.rows[0] || null;
+      }
+      return found;
+    });
     if (!row) return user;
     return {
       ...user,
@@ -1179,6 +1371,36 @@ export async function refreshSessionUserFromDb(user: AuthenticatedUser): Promise
   } catch {
     return user;
   }
+}
+
+async function revokeSessionInDb(
+  token: string | undefined,
+  refreshToken: string | undefined,
+  sid: string | null
+): Promise<void> {
+  if (!hasAnyDatabaseConfigured()) return;
+  const { role } = await executeDb('auth.revoke_session', async (pool, activeRole) => {
+    await ensureAuthTablesOnRole(pool, activeRole);
+    await pool.query(
+      `UPDATE user_sessions SET revoked = TRUE
+       WHERE ($1::text IS NOT NULL AND (token = $1 OR refresh_token = $1))
+          OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2))
+          OR ($3::text IS NOT NULL AND session_id = $3)`,
+      [token || null, refreshToken || null, sid]
+    );
+  });
+  await recordMutationAndSync(getDualDbManager(), role, {
+    tableName: 'user_sessions',
+    recordKey: sid || (token || refreshToken || 'unknown').slice(0, 80),
+    operation: 'UPSERT',
+    payload: {
+      __opMode: 'revoke',
+      token: token || null,
+      refresh_token: refreshToken || null,
+      session_id: sid,
+    },
+    updatedAtTs: Date.now(),
+  });
 }
 
 /**
@@ -1194,18 +1416,7 @@ export function invalidateSession(token: string | undefined, refreshToken?: stri
   if (token) memorySessionStore.delete(token);
   if (sid) markSessionRevokedInMemory(sid);
 
-  if (pgPool) {
-    pgPool
-      .query(
-        `UPDATE user_sessions SET revoked = TRUE
-         WHERE ($1::text IS NOT NULL AND (token = $1 OR refresh_token = $1))
-            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2))
-            OR ($3::text IS NOT NULL AND session_id = $3)`,
-        [token || null, refreshToken || null, sid]
-      )
-      .catch(() => {});
-  }
-
+  void revokeSessionInDb(token, refreshToken, sid).catch(() => {});
   return true;
 }
 
@@ -1222,18 +1433,7 @@ export async function invalidateSessionAsync(
   if (token) memorySessionStore.delete(token);
   if (sid) markSessionRevokedInMemory(sid);
 
-  if (pgPool) {
-    await pgPool
-      .query(
-        `UPDATE user_sessions SET revoked = TRUE
-         WHERE ($1::text IS NOT NULL AND (token = $1 OR refresh_token = $1))
-            OR ($2::text IS NOT NULL AND (token = $2 OR refresh_token = $2))
-            OR ($3::text IS NOT NULL AND session_id = $3)`,
-        [token || null, refreshToken || null, sid]
-      )
-      .catch(() => {});
-  }
-
+  await revokeSessionInDb(token, refreshToken, sid).catch(() => {});
   return true;
 }
 
@@ -1375,26 +1575,27 @@ export async function updateProfileAsync(
   if (patch?.name === undefined && patch?.avatarDataUrl === undefined) {
     throw new Error('PROFILE_NOTHING_TO_UPDATE');
   }
-  if (!pgPool) {
+  if (!hasAnyDatabaseConfigured()) {
     throw new Error('PROFILE_STORE_UNAVAILABLE');
   }
-  await ensureDatabaseTables();
 
-  let row: any = null;
-  try {
-    const res = await pgPool.query(
-      `SELECT id, name, email, role, status, avatar_url FROM users WHERE id = $1 LIMIT 1`,
-      [callerUserId]
-    );
-    row = res.rows[0] || null;
-  } catch (err: any) {
-    if (!/avatar_url/i.test(String(err?.message || ''))) throw err;
-    const res = await pgPool.query(
-      `SELECT id, name, email, role, status FROM users WHERE id = $1 LIMIT 1`,
-      [callerUserId]
-    );
-    row = res.rows[0] || null;
-  }
+  const { result: row } = await executeDb('auth.profile_read', async (pool, role) => {
+    await ensureAuthTablesOnRole(pool, role);
+    try {
+      const res = await pool.query(
+        `SELECT id, name, email, role, status, avatar_url FROM users WHERE id = $1 LIMIT 1`,
+        [callerUserId]
+      );
+      return res.rows[0] || null;
+    } catch (err: any) {
+      if (!/avatar_url/i.test(String(err?.message || ''))) throw err;
+      const res = await pool.query(
+        `SELECT id, name, email, role, status FROM users WHERE id = $1 LIMIT 1`,
+        [callerUserId]
+      );
+      return res.rows[0] || null;
+    }
+  });
   if (!row) {
     throw new Error('PROFILE_NOT_FOUND');
   }
@@ -1410,17 +1611,34 @@ export async function updateProfileAsync(
   const preview = buildProfileUpdatePreview(currentUser, patch);
 
   const now = new Date().toISOString();
-  if (patch.avatarDataUrl !== undefined) {
-    await pgPool.query(
-      `UPDATE users SET name = $1, avatar_url = $2, updated_at = $3 WHERE id = $4`,
-      [preview.name, preview.avatarUrl || null, now, callerUserId]
-    );
-  } else {
-    await pgPool.query(
-      `UPDATE users SET name = $1, updated_at = $2 WHERE id = $3`,
-      [preview.name, now, callerUserId]
-    );
-  }
+  const { role: writtenRole } = await executeDb('auth.profile_update', async (pool, role) => {
+    await ensureAuthTablesOnRole(pool, role);
+    if (patch.avatarDataUrl !== undefined) {
+      await pool.query(
+        `UPDATE users SET name = $1, avatar_url = $2, updated_at = $3 WHERE id = $4`,
+        [preview.name, preview.avatarUrl || null, now, callerUserId]
+      );
+    } else {
+      await pool.query(
+        `UPDATE users SET name = $1, updated_at = $2 WHERE id = $3`,
+        [preview.name, now, callerUserId]
+      );
+    }
+  });
+  await recordMutationAndSync(getDualDbManager(), writtenRole, {
+    tableName: 'users',
+    recordKey: callerUserId,
+    operation: 'UPSERT',
+    payload: {
+      __opMode: 'profile_update',
+      id: callerUserId,
+      name: preview.name,
+      has_avatar: patch.avatarDataUrl !== undefined,
+      avatar_url: preview.avatarUrl || null,
+      updated_at: now,
+    },
+    updatedAtTs: Date.parse(now) || Date.now(),
+  });
   // Never log secrets or avatar payloads here.
   return preview;
 }

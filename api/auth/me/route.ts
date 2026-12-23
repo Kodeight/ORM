@@ -50,7 +50,11 @@ export async function GET(req: Request) {
 
   if (refreshed.status === 'transient_error') {
     return Response.json(
-      { error: 'SERVER_UNAVAILABLE', message: 'Le serveur est momentanément indisponible.' },
+      {
+        error: refreshed.errorCode || 'SERVER_UNAVAILABLE',
+        retryable: true,
+        message: refreshed.message || 'Le serveur est momentanément indisponible.',
+      },
       { status: 503 }
     );
   }

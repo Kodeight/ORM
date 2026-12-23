@@ -1,5 +1,6 @@
 import { validateSessionAsync } from '@/src/server/auth.ts';
 import { getAppDataAsync, saveAppDataAsync } from '@/src/server/dataStore.ts';
+import { classifyDbError } from '@/src/server/dbConfig.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,8 +29,22 @@ export async function GET(req: Request) {
     );
   }
 
-  const data = await getAppDataAsync(`route-get-${Date.now().toString(36)}`);
-  return Response.json(data);
+  try {
+    const data = await getAppDataAsync(`route-get-${Date.now().toString(36)}`);
+    return Response.json(data);
+  } catch (err) {
+    const classified = classifyDbError(err);
+    return Response.json(
+      {
+        error: classified.isOutage ? classified.code : 'DATA_READ_FAILED',
+        retryable: classified.retryable,
+        message: classified.isOutage
+          ? classified.message
+          : 'Impossible de charger les données persistées.',
+      },
+      { status: classified.isOutage ? 503 : 500 }
+    );
+  }
 }
 
 export async function PUT(req: Request) {
@@ -43,7 +58,28 @@ export async function PUT(req: Request) {
     );
   }
 
-  const payload = await req.json();
-  const saved = await saveAppDataAsync(payload, `route-put-${Date.now().toString(36)}`);
-  return Response.json({ success: true, data: saved });
+  try {
+    const payload = await req.json();
+    const saved = await saveAppDataAsync(payload, `route-put-${Date.now().toString(36)}`);
+    return Response.json({ success: true, data: saved });
+  } catch (err: any) {
+    const classified = classifyDbError(err);
+    const isConflict = err?.message === 'REFUSES_SILENT_SESSION_DELETE';
+    return Response.json(
+      {
+        error: isConflict
+          ? 'SESSION_DELETE_BLOCKED'
+          : classified.isOutage
+            ? classified.code
+            : 'DATA_WRITE_FAILED',
+        retryable: classified.retryable,
+        message: isConflict
+          ? 'Suppression de session bloquée : des enregistrements dépendants existent.'
+          : classified.isOutage
+            ? classified.message
+            : 'Échec de l’enregistrement des données.',
+      },
+      { status: isConflict ? 409 : classified.isOutage ? 503 : 500 }
+    );
+  }
 }

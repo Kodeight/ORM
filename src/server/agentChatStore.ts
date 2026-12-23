@@ -7,7 +7,21 @@
 
 import fs from 'fs';
 import path from 'path';
-import { ensureRlsOnce, getPgPool, runInitOnce } from './db.ts';
+import {
+  ensureRlsOnceOn,
+  executeDb,
+  getDualDbManager,
+  hasAnyDatabaseConfigured,
+  runInitOnceOn,
+} from './db.ts';
+import { ensureAgentChatTableOn, type DbClientLike } from './dbSchema.ts';
+import { recordMutationAndSync } from './dbReplication.ts';
+import { isOutageError, type DbRole } from './dbFailover.ts';
+import {
+  classifyDbError,
+  DatabaseUnavailableError,
+  sanitizeDbErrorMessage,
+} from './dbConfig.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/agentChatStore.ts is server-only and must never be loaded in browser bundles.');
@@ -18,6 +32,7 @@ const MAX_CONVERSATIONS = 40;
 const MAX_MESSAGES_PER_CONVERSATION = 120;
 const MAX_MESSAGE_TEXT_CHARS = 60_000;
 const MAX_DELETED_TOMBSTONES = 100;
+const MAX_SERIALIZED_HISTORY_BYTES = 4 * 1024 * 1024; // 4 MB safety ceiling
 
 export interface StoredAttachmentMeta {
   id: string;
@@ -64,26 +79,20 @@ export interface AgentChatStoreOptions {
   usePg?: boolean;
 }
 
-const pgPool = getPgPool();
-
-async function ensureAgentChatTable(): Promise<void> {
-  if (!pgPool) return;
-  await runInitOnce('agent_chat_history', async (pool) => {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS agent_chat_history (
-        user_email VARCHAR(255) PRIMARY KEY,
-        payload TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
-    await ensureRlsOnce(['agent_chat_history']);
+async function ensureAgentChatTableOnRole(pool: DbClientLike, role: DbRole): Promise<void> {
+  await runInitOnceOn(role, pool, 'agent_chat_history', async (db) => {
+    await ensureAgentChatTableOn(db);
+    await ensureRlsOnceOn(role, db, ['agent_chat_history']);
   }).catch((err) => {
-    console.error('Failed to initialize agent_chat_history table in PostgreSQL:', err);
+    console.error(`[agentChatStore:${role}] Failed to initialize agent_chat_history table:`, sanitizeDbErrorMessage(err));
   });
 }
 
-if (pgPool) {
-  void ensureAgentChatTable();
+if (hasAnyDatabaseConfigured()) {
+  const initialPool = getDualDbManager().getPrimaryPool();
+  if (initialPool) {
+    void ensureAgentChatTableOnRole(initialPool, 'primary');
+  }
 }
 
 export function normalizeUserEmailKey(email: string): string {
@@ -336,22 +345,38 @@ export async function getUserChatHistoryVersionAsync(
   options?: AgentChatStoreOptions
 ): Promise<string | null> {
   const emailKey = normalizeUserEmailKey(userEmail);
-  const usePg = options?.usePg !== false && Boolean(pgPool);
+  const usePg = options?.usePg !== false && hasAnyDatabaseConfigured();
   const diskPath = options?.diskPath || DEFAULT_CHAT_DATA_FILE;
 
-  if (usePg && pgPool) {
+  if (usePg) {
     try {
-      await ensureAgentChatTable();
-      const res = await pgPool.query(
-        `SELECT updated_at FROM agent_chat_history WHERE user_email = $1 LIMIT 1`,
-        [emailKey]
-      );
-      if (res.rows.length > 0 && res.rows[0].updated_at) {
-        return String(res.rows[0].updated_at);
+      const { result } = await executeDb('agent_chat.version', async (pool, role) => {
+        await ensureAgentChatTableOnRole(pool, role);
+        const res = await pool.query(
+          `SELECT updated_at FROM agent_chat_history WHERE user_email = $1 LIMIT 1`,
+          [emailKey]
+        );
+        if (res.rows.length > 0 && res.rows[0].updated_at) {
+          return String(res.rows[0].updated_at);
+        }
+        return null;
+      });
+      return result;
+    } catch (err) {
+      const classified = classifyDbError(err);
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
       }
-      return null;
-    } catch {
-      /* fallback to disk */
+      throw err;
     }
   }
 
@@ -364,22 +389,40 @@ export async function getUserChatHistoryAsync(
   options?: AgentChatStoreOptions
 ): Promise<UserChatHistoryPayload> {
   const emailKey = normalizeUserEmailKey(userEmail);
-  const usePg = options?.usePg !== false && Boolean(pgPool);
+  const usePg = options?.usePg !== false && hasAnyDatabaseConfigured();
   const diskPath = options?.diskPath || DEFAULT_CHAT_DATA_FILE;
 
-  if (usePg && pgPool) {
+  if (usePg) {
     try {
-      await ensureAgentChatTable();
-      const res = await pgPool.query(
-        `SELECT payload FROM agent_chat_history WHERE user_email = $1 LIMIT 1`,
-        [emailKey]
-      );
-      if (res.rows.length > 0 && res.rows[0].payload) {
-        const raw = typeof res.rows[0].payload === 'string' ? JSON.parse(res.rows[0].payload) : res.rows[0].payload;
-        return sanitizeStoredPayload(raw);
-      }
+      const { result } = await executeDb('agent_chat.read', async (pool, role) => {
+        await ensureAgentChatTableOnRole(pool, role);
+        const res = await pool.query(
+          `SELECT payload FROM agent_chat_history WHERE user_email = $1 LIMIT 1`,
+          [emailKey]
+        );
+        if (res.rows.length > 0 && res.rows[0].payload) {
+          const raw = typeof res.rows[0].payload === 'string' ? JSON.parse(res.rows[0].payload) : res.rows[0].payload;
+          return sanitizeStoredPayload(raw);
+        }
+        return null;
+      });
+      return result || emptyPayload();
     } catch (err) {
-      console.error('[agentChatStore] PostgreSQL read failed, falling back to disk:', err);
+      const classified = classifyDbError(err);
+      console.error('[agentChatStore] PostgreSQL read FAILED:', sanitizeDbErrorMessage(err));
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
+      }
+      throw err;
     }
   }
 
@@ -397,22 +440,53 @@ export async function syncUserChatHistoryAsync(
   options?: AgentChatStoreOptions
 ): Promise<UserChatHistoryPayload> {
   const emailKey = normalizeUserEmailKey(userEmail);
-  const usePg = options?.usePg !== false && Boolean(pgPool);
+  const usePg = options?.usePg !== false && hasAnyDatabaseConfigured();
   const diskPath = options?.diskPath || DEFAULT_CHAT_DATA_FILE;
 
+  // Read existing strictly from the same active store (throws 503 cleanly on outage
+  // instead of silently merging against an empty array).
   const existing = await getUserChatHistoryAsync(emailKey, options);
   const merged = mergeUserChatHistory(existing, incoming);
+  const payloadStr = JSON.stringify(merged);
 
-  if (usePg && pgPool) {
+  if (Buffer.byteLength(payloadStr, 'utf-8') > MAX_SERIALIZED_HISTORY_BYTES) {
+    throw new Error('PAYLOAD_TOO_LARGE');
+  }
+
+  if (usePg) {
     try {
-      await ensureAgentChatTable();
-      await pgPool.query(
-        `INSERT INTO agent_chat_history (user_email, payload, updated_at) VALUES ($1, $2, $3)
-         ON CONFLICT (user_email) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
-        [emailKey, JSON.stringify(merged), merged.updatedAt]
-      );
+      const { role } = await executeDb('agent_chat.write', async (pool, activeRole) => {
+        await ensureAgentChatTableOnRole(pool, activeRole);
+        await pool.query(
+          `INSERT INTO agent_chat_history (user_email, payload, updated_at) VALUES ($1, $2, $3)
+           ON CONFLICT (user_email) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
+          [emailKey, payloadStr, merged.updatedAt]
+        );
+      });
+      await recordMutationAndSync(getDualDbManager(), role, {
+        tableName: 'agent_chat_history',
+        recordKey: emailKey,
+        operation: 'UPSERT',
+        payload: { user_email: emailKey, payload: payloadStr, updated_at: merged.updatedAt },
+        updatedAtTs: Date.parse(merged.updatedAt) || Date.now(),
+      }).catch((outboxErr) => {
+        console.warn('[agentChatStore] Outbox mirror warning after commit:', sanitizeDbErrorMessage(outboxErr));
+      });
     } catch (err) {
-      console.error('[agentChatStore] PostgreSQL write failed:', err);
+      const classified = classifyDbError(err);
+      console.error('[agentChatStore] PostgreSQL write FAILED:', sanitizeDbErrorMessage(err));
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
+      }
       throw new Error('DATABASE_WRITE_FAILED');
     }
   }

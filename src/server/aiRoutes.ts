@@ -40,6 +40,7 @@ import {
 } from './geminiService.ts';
 import { AuthenticatedUser } from './auth.ts';
 import { AppDataPayload, getAppDataAsync, saveAppDataAsync } from './dataStore.ts';
+import { classifyDbError, sanitizeDbErrorMessage } from './dbConfig.ts';
 import {
   getUserChatHistoryAsync,
   getUserChatHistoryVersionAsync,
@@ -192,10 +193,26 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         updatedAt: history.updatedAt,
       });
     } catch (err: any) {
-      console.error('[ai/agent/history] GET failed:', err?.message);
-      return res.status(500).json({
-        error: 'HISTORY_READ_FAILED',
-        message: 'Impossible de charger l’historique de conversation.',
+      const classified = classifyDbError(err);
+      console.error('[ai/agent/history] GET failed:', sanitizeDbErrorMessage(err));
+      const status =
+        classified.httpStatus === 400 || classified.httpStatus === 413 || classified.isOutage
+          ? classified.httpStatus
+          : 500;
+      return res.status(status).json({
+        error:
+          status === 503
+            ? classified.code
+            : status === 400 || status === 413
+              ? classified.code
+              : 'HISTORY_READ_FAILED',
+        retryable: classified.retryable,
+        message:
+          status === 503
+            ? classified.message
+            : status === 400
+              ? classified.message
+              : 'Impossible de charger l’historique de conversation.',
       });
     }
   });
@@ -247,10 +264,28 @@ export function createAIRouter(requireAuth: express.RequestHandler): express.Rou
         updatedAt: saved.updatedAt,
       });
     } catch (err: any) {
-      console.error('[ai/agent/history] PUT failed:', err?.message);
-      return res.status(500).json({
-        error: 'HISTORY_WRITE_FAILED',
-        message: 'Impossible d’enregistrer l’historique de conversation.',
+      const classified = classifyDbError(err);
+      console.error('[ai/agent/history] PUT failed:', sanitizeDbErrorMessage(err));
+      const status =
+        classified.httpStatus === 400 || classified.httpStatus === 413 || classified.isOutage
+          ? classified.httpStatus
+          : 500;
+      return res.status(status).json({
+        error:
+          status === 503
+            ? classified.code
+            : status === 400 || status === 413
+              ? classified.code
+              : 'HISTORY_WRITE_FAILED',
+        retryable: classified.retryable,
+        message:
+          status === 503
+            ? classified.message
+            : status === 413
+              ? 'Historique de conversation trop volumineux.'
+              : status === 400
+                ? classified.message
+                : 'Impossible d’enregistrer l’historique de conversation.',
       });
     }
   });

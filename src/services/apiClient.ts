@@ -33,6 +33,9 @@ export interface MeResponse {
   user: AuthenticatedUser | null;
   token?: string;
   expiresAt?: number;
+  transientError?: boolean;
+  errorCode?: string;
+  message?: string;
 }
 
 export type RefreshOutcome = 'REFRESHED' | 'REVOKED' | 'TRANSIENT_ERROR';
@@ -226,6 +229,9 @@ export function getLocalizedAuthErrorMessage(
   switch (code) {
     case 'SERVER_UNAVAILABLE':
     case 'SERVER_ERROR':
+    case 'DATABASE_QUOTA_EXCEEDED':
+    case 'DATABASE_UNAVAILABLE':
+    case 'ALL_DATABASES_UNAVAILABLE':
     case 'REQUEST_TIMEOUT':
     case 'NETWORK_ERROR':
       return authT.serverUnavailable;
@@ -550,6 +556,18 @@ export class ApiClient {
           8000
         );
         if (!res.ok) {
+          if (res.status >= 500 || res.status === 429) {
+            const errJson = await res.json().catch(() => null);
+            return {
+              authenticated: false,
+              user: null,
+              transientError: true,
+              errorCode: (errJson as any)?.error || 'SERVER_UNAVAILABLE',
+              message:
+                (errJson as any)?.message ||
+                'La base de données est momentanément indisponible. Votre session est conservée.',
+            };
+          }
           return { authenticated: false, user: null };
         }
         const json = await res.json().catch(() => null);
@@ -576,8 +594,16 @@ export class ApiClient {
           token: (json as MeResponse).token,
           expiresAt: (json as MeResponse).expiresAt,
         };
-      } catch {
-        return { authenticated: false, user: null };
+      } catch (err: unknown) {
+        const norm = normalizeClientError(err, 'SERVER_UNAVAILABLE');
+        return {
+          authenticated: false,
+          user: null,
+          transientError: true,
+          errorCode: (norm as any).code || 'SERVER_UNAVAILABLE',
+          message:
+            'Impossible de joindre le serveur pour vérifier la session. Vérifiez la connexion ou le quota base de données.',
+        };
       }
     });
   }
@@ -636,10 +662,19 @@ export class ApiClient {
 
       const json = await res.json().catch(() => null);
       if (!res.ok || !json || !Array.isArray((json as AppDataPayload).schoolSessions)) {
+        const code =
+          res.status === 413
+            ? 'PAYLOAD_TOO_LARGE'
+            : (json as any)?.error || (res.status >= 500 ? 'SERVER_UNAVAILABLE' : 'DATA_READ_FAILED');
         const err = new Error(
-          res.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'Échec du chargement des données.'
+          res.status === 413
+            ? 'PAYLOAD_TOO_LARGE'
+            : (json as any)?.message || 'Échec du chargement des données.'
         );
+        (err as any).code = code;
         (err as any).status = res.status;
+        (err as any).serverMessage = (json as any)?.message;
+        (err as any).retryable = (json as any)?.retryable === true || res.status >= 500;
         throw err;
       }
 

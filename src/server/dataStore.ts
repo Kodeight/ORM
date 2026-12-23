@@ -7,7 +7,21 @@
 
 import fs from 'fs';
 import path from 'path';
-import { ensureRlsOnce, getPgPool, runInitOnce } from './db.ts';
+import {
+  ensureRlsOnceOn,
+  executeDb,
+  getDualDbManager,
+  hasAnyDatabaseConfigured,
+  runInitOnceOn,
+} from './db.ts';
+import { ensureAppDataTableOn, type DbClientLike } from './dbSchema.ts';
+import { recordMutationAndSync } from './dbReplication.ts';
+import { isOutageError, type DbRole } from './dbFailover.ts';
+import {
+  classifyDbError,
+  DatabaseUnavailableError,
+  sanitizeDbErrorMessage,
+} from './dbConfig.ts';
 import {
   ExceptionItem,
   MakeUpRequest,
@@ -45,27 +59,20 @@ export interface AppDataPayload {
   updatedAt: string;
 }
 
-// Shared PostgreSQL Pool if DATABASE_URL is provided
-const pgPool = getPgPool();
-
-async function ensureAppDataTable(): Promise<void> {
-  if (!pgPool) return;
-  await runInitOnce('app_data_table', async (pool) => {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS app_data (
-        id VARCHAR(50) PRIMARY KEY,
-        payload TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
-    await ensureRlsOnce(['app_data']);
+async function ensureAppDataTableOnRole(pool: DbClientLike, role: DbRole): Promise<void> {
+  await runInitOnceOn(role, pool, 'app_data_table', async (db) => {
+    await ensureAppDataTableOn(db);
+    await ensureRlsOnceOn(role, db, ['app_data']);
   }).catch((err) => {
-    console.error('Failed to initialize app_data table in PostgreSQL:', err);
+    console.error(`[dataStore:${role}] Failed to initialize app_data table:`, sanitizeDbErrorMessage(err));
   });
 }
 
-if (pgPool) {
-  void ensureAppDataTable();
+if (hasAnyDatabaseConfigured()) {
+  const initialPool = getDualDbManager().getPrimaryPool();
+  if (initialPool) {
+    void ensureAppDataTableOnRole(initialPool, 'primary');
+  }
 }
 
 /**
@@ -150,18 +157,31 @@ export function computeAppDataEtag(updatedAt: string): string {
  * without transferring the monolithic JSON `payload` from Neon.
  */
 export async function getAppDataVersionAsync(): Promise<string | null> {
-  if (pgPool) {
+  if (hasAnyDatabaseConfigured()) {
     try {
-      await ensureAppDataTable();
-      const res = await pgPool.query(
-        `SELECT updated_at FROM app_data WHERE id = 'main' LIMIT 1`
-      );
-      if (res.rows.length > 0 && res.rows[0].updated_at) {
-        return String(res.rows[0].updated_at);
+      const { result } = await executeDb('app_data.version', async (pool, role) => {
+        await ensureAppDataTableOnRole(pool, role);
+        const res = await pool.query(
+          `SELECT updated_at FROM app_data WHERE id = 'main' LIMIT 1`
+        );
+        if (res.rows.length > 0 && res.rows[0].updated_at) {
+          return String(res.rows[0].updated_at);
+        }
+        return null;
+      });
+      return result;
+    } catch (err) {
+      const classified = classifyDbError(err);
+      console.error('[dataStore:version] Database version read failed:', sanitizeDbErrorMessage(err));
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota ? 'DATABASE_QUOTA_EXCEEDED' : classified.code === 'ALL_DATABASES_UNAVAILABLE' ? 'ALL_DATABASES_UNAVAILABLE' : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
       }
-      return null;
-    } catch {
-      /* fallback to disk */
+      throw err;
     }
   }
   const disk = readDiskData();
@@ -169,37 +189,61 @@ export async function getAppDataVersionAsync(): Promise<string | null> {
 }
 
 /**
- * Authoritative async read: Neon PostgreSQL first, disk fallback, empty last.
- * Never returns mock data. Enriches chronological session status.
+ * Authoritative async read: Primary Neon PostgreSQL -> verified Prisma Postgres fallback
+ * on genuine outage. NEVER returns silent empty 0-count dashboards when a configured
+ * database fails — throws DatabaseUnavailableError so the API returns 503 honestly.
+ * Disk fallback is used strictly when no database is configured (local dev).
  */
 export async function getAppDataAsync(opId = 'read'): Promise<AppDataPayload> {
-  // 1. PostgreSQL (source of truth when DATABASE_URL is set)
-  if (pgPool) {
+  // 1. Dual-DB routed PostgreSQL read (primary Neon, automatic fallback to verified secondary)
+  if (hasAnyDatabaseConfigured()) {
     try {
-      await ensureAppDataTable();
-      const res = await pgPool.query(
-        `SELECT payload, updated_at FROM app_data WHERE id = 'main' LIMIT 1`
-      );
-      if (res.rows.length > 0 && res.rows[0].payload) {
-        const raw = res.rows[0].payload;
-        const parsed: AppDataPayload =
-          typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && Array.isArray(parsed.schoolSessions)) {
-          if (!parsed.updatedAt && res.rows[0].updated_at) {
-            parsed.updatedAt = String(res.rows[0].updated_at);
+      const { result, role, failedOver } = await executeDb(`app_data.read:${opId}`, async (pool, activeRole) => {
+        await ensureAppDataTableOnRole(pool, activeRole);
+        const res = await pool.query(
+          `SELECT payload, updated_at FROM app_data WHERE id = 'main' LIMIT 1`
+        );
+        if (res.rows.length > 0 && res.rows[0].payload) {
+          const raw = res.rows[0].payload;
+          const parsed: AppDataPayload =
+            typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (parsed && Array.isArray(parsed.schoolSessions)) {
+            if (!parsed.updatedAt && res.rows[0].updated_at) {
+              parsed.updatedAt = String(res.rows[0].updated_at);
+            }
+            return parsed;
           }
-          console.log(
-            `[dataStore:${opId}] READ ok from PostgreSQL (${parsed.schoolSessions.length} sessions)`
-          );
-          return applyEnvMigrationAndStatus(parsed);
         }
+        return null;
+      });
+      if (result) {
+        console.log(
+          `[dataStore:${opId}] READ ok from PostgreSQL (${role}${failedOver ? ':failover' : ''}, ${result.schoolSessions.length} sessions)`
+        );
+        return applyEnvMigrationAndStatus(result);
       }
+      // Database responded cleanly with no app_data row yet (genuine empty DB)
+      return applyEnvMigrationAndStatus(getCleanEmptyData());
     } catch (err) {
-      console.error(`[dataStore:${opId}] PostgreSQL read failed, falling back to disk:`, err);
+      const classified = classifyDbError(err);
+      console.error(`[dataStore:${opId}] PostgreSQL read FAILED:`, sanitizeDbErrorMessage(err));
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
+      }
+      throw err;
     }
   }
 
-  // 2. Disk fallback (local dev)
+  // 2. Disk fallback strictly when NO database is configured (local dev)
   const disk = readDiskData();
   if (disk) {
     console.log(`[dataStore:${opId}] READ ok from disk (${disk.schoolSessions.length} sessions)`);
@@ -232,15 +276,30 @@ export function saveAppData(data: Partial<AppDataPayload>): AppDataPayload {
 
   writeDiskData(merged);
 
-  // Save to PostgreSQL if connected
-  if (pgPool) {
-    pgPool.query(
-      `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
-       ON CONFLICT (id) DO UPDATE SET payload = $1, updated_at = $2`,
-      [JSON.stringify(merged), merged.updatedAt]
-    ).catch(err => {
-      console.error('Failed to persist app_data to PostgreSQL:', err);
-    });
+  // Save to active PostgreSQL database if connected (routed with failover + outbox)
+  if (hasAnyDatabaseConfigured()) {
+    const payloadStr = JSON.stringify(merged);
+    executeDb('app_data.save_sync', async (pool, role) => {
+      await ensureAppDataTableOnRole(pool, role);
+      await pool.query(
+        `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
+         ON CONFLICT (id) DO UPDATE SET payload = $1, updated_at = $2`,
+        [payloadStr, merged.updatedAt]
+      );
+      return role;
+    })
+      .then(({ role }) =>
+        recordMutationAndSync(getDualDbManager(), role, {
+          tableName: 'app_data',
+          recordKey: 'main',
+          operation: 'UPSERT',
+          payload: { id: 'main', payload: payloadStr, updated_at: merged.updatedAt },
+          updatedAtTs: Date.parse(merged.updatedAt) || Date.now(),
+        })
+      )
+      .catch((err) => {
+        console.error('Failed to persist app_data to PostgreSQL:', sanitizeDbErrorMessage(err));
+      });
   }
 
   return merged;
@@ -307,21 +366,46 @@ export async function saveAppDataAsync(
     );
   }
 
-  // Commit to PostgreSQL FIRST (authoritative). Await it — success is only
-  // returned after the commit resolves.
-  if (pgPool) {
+  // Commit to active PostgreSQL database FIRST (authoritative, routed with failover).
+  // Await commit AND durable outbox entry — success is only returned after commit resolves.
+  if (hasAnyDatabaseConfigured()) {
+    const payloadStr = JSON.stringify(merged);
     try {
-      await ensureAppDataTable();
-      await pgPool.query(
-        `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
-         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
-        [JSON.stringify(merged), merged.updatedAt]
-      );
+      const { role, failedOver } = await executeDb(`app_data.write:${opId}`, async (pool, activeRole) => {
+        await ensureAppDataTableOnRole(pool, activeRole);
+        await pool.query(
+          `INSERT INTO app_data (id, payload, updated_at) VALUES ('main', $1, $2)
+           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
+          [payloadStr, merged.updatedAt]
+        );
+      });
+      await recordMutationAndSync(getDualDbManager(), role, {
+        tableName: 'app_data',
+        recordKey: 'main',
+        operation: 'UPSERT',
+        payload: { id: 'main', payload: payloadStr, updated_at: merged.updatedAt },
+        updatedAtTs: Date.parse(merged.updatedAt) || Date.now(),
+      }).catch((outboxErr) => {
+        console.warn(`[dataStore:${opId}] Outbox mirror warning after commit:`, sanitizeDbErrorMessage(outboxErr));
+      });
       console.log(
-        `[dataStore:${opId}] WRITE committed to PostgreSQL (${merged.schoolSessions.length} sessions)`
+        `[dataStore:${opId}] WRITE committed to PostgreSQL (${role}${failedOver ? ':failover' : ''}, ${merged.schoolSessions.length} sessions)`
       );
     } catch (err) {
-      console.error(`[dataStore:${opId}] PostgreSQL write FAILED:`, err);
+      const classified = classifyDbError(err);
+      console.error(`[dataStore:${opId}] PostgreSQL write FAILED:`, sanitizeDbErrorMessage(err));
+      if (err instanceof DatabaseUnavailableError) throw err;
+      if (classified.isOutage || isOutageError(err)) {
+        throw new DatabaseUnavailableError(
+          classified.isQuota
+            ? 'DATABASE_QUOTA_EXCEEDED'
+            : classified.code === 'ALL_DATABASES_UNAVAILABLE'
+              ? 'ALL_DATABASES_UNAVAILABLE'
+              : 'DATABASE_UNAVAILABLE',
+          classified.message,
+          classified.isQuota
+        );
+      }
       throw new Error('DATABASE_WRITE_FAILED');
     }
   }
