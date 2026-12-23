@@ -7,7 +7,7 @@ import {
   nextFailureCount,
   shouldPausePolling,
 } from './pollBackoff.ts';
-import { ApiClient, clearInflight } from './apiClient.ts';
+import { ApiClient, clearInflight, resetClientCircuitBreakers } from './apiClient.ts';
 
 export interface PollBackoffTestSummary {
   passed: number;
@@ -89,7 +89,7 @@ export async function runPollBackoffTests(): Promise<PollBackoffTestSummary> {
       clearInflight();
       const settled = await Promise.allSettled([ApiClient.getAppData(), ApiClient.getAppData()]);
       const rejected = settled.filter((s) => s.status === 'rejected').length;
-      await ApiClient.getAppData().then(
+      await ApiClient.getAppData({ bypassCooldown: true }).then(
         () => 'resolved',
         () => 'rejected'
       );
@@ -99,6 +99,7 @@ export async function runPollBackoffTests(): Promise<PollBackoffTestSummary> {
         `rejected=${rejected} calls=${calls}`
       );
     } finally {
+      resetClientCircuitBreakers();
       (globalThis as Record<string, unknown>).fetch = prev;
     }
   }

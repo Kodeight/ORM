@@ -16,6 +16,7 @@ import {
   isUnauthorizedError,
   normalizeClientError,
   refreshSessionIfNeeded,
+  resetClientCircuitBreakers,
   resetSessionExpiredNotification,
   setAuthToken,
   subscribeSessionExpired,
@@ -146,6 +147,7 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
     } catch (err: any) {
       check('GET garbage never propagates as data', err.message !== 'UNAUTHORIZED');
     } finally {
+      resetClientCircuitBreakers();
       restore();
     }
   }
@@ -369,6 +371,7 @@ export async function runApiClientTests(): Promise<ApiClientTestSummary> {
         `codes=${authStatusErr?.code}/${loginErr?.code}/${dataErr?.code}`
       );
     } finally {
+      resetClientCircuitBreakers();
       (globalThis as Record<string, unknown>).fetch = prev;
     }
   }

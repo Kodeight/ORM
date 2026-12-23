@@ -403,15 +403,14 @@ export default function App() {
     return subscribeSessionExpired(handleSessionExpired);
   }, [handleSessionExpired]);
 
-  // Proactive silent session keepalive: renews cookies/tokens before expiry
-  // on periodic activity, tab return, and network reconnect without interrupting work.
+  // Proactive silent session keepalive: only renews when near expiry (never spams /api/auth/refresh).
   useEffect(() => {
     if (!currentUser) return;
     const keepAlive = () => {
       if (!currentUserRef.current || isLoggingOutRef.current || reauthRequiredRef.current || expirationHandledRef.current) {
         return;
       }
-      void ApiClient.refreshSessionIfNeeded(true);
+      void ApiClient.refreshSessionIfNeeded(false);
     };
     const interval = setInterval(keepAlive, 10 * 60 * 1000);
     const onVisibility = () => {
@@ -432,17 +431,11 @@ export default function App() {
     };
   }, [currentUser]);
 
-  // Background polling every 30 seconds (paused when tab is hidden) &
-  // debounced window focus / visibility refresh for live dashboard updates
+  // Eco mode foreground sync: no background polling loop; only refreshes on tab return
+  // after cooldown and halts immediately when paused due to quota/outage errors.
   useEffect(() => {
     if (!currentUser || pollPaused || reauthRequired) return;
-    const POLL_FOCUS_COOLDOWN_MS = 15000;
-
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (!currentUserRef.current || isLoggingOutRef.current || expirationHandledRef.current || reauthRequiredRef.current) return;
-      void loadPersistedData();
-    }, 30000);
+    const POLL_FOCUS_COOLDOWN_MS = 60_000;
 
     const triggerForegroundRefresh = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -451,22 +444,16 @@ export default function App() {
       void loadPersistedData();
     };
 
-    const handleFocus = () => {
-      triggerForegroundRefresh();
-    };
     const handleVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         triggerForegroundRefresh();
       }
     };
 
-    window.addEventListener('focus', handleFocus);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility);
     }
     return () => {
-      clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
@@ -593,12 +580,19 @@ export default function App() {
       setDataError(err.serverMessage || err.message || 'Échec du chargement des données.');
       loadFailuresRef.current += 1;
       const isQuota = err.code === 'DATABASE_QUOTA_EXCEEDED';
-      if ((isQuota || shouldPausePolling(loadFailuresRef.current)) && !pollPaused) {
+      const isDbOutage =
+        isQuota ||
+        err.code === 'DATABASE_UNAVAILABLE' ||
+        err.code === 'ALL_DATABASES_UNAVAILABLE' ||
+        err.status === 503;
+      if ((isDbOutage || shouldPausePolling(loadFailuresRef.current)) && !pollPaused) {
         setPollPaused(true);
         showToast(
           isQuota
             ? 'Quota base de données atteint : synchronisation en pause (mode éco).'
-            : 'Synchronisation en pause après des échecs répétés. Actualisez manuellement.',
+            : isDbOutage
+              ? 'Base de données momentanément indisponible : synchronisation en pause.'
+              : 'Synchronisation en pause après des échecs répétés. Actualisez manuellement.',
           'error'
         );
       }

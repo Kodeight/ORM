@@ -1,8 +1,8 @@
 /**
  * @file db.ts
  * Server-only shared PostgreSQL pool manager for the dual-database architecture:
- * - PRIMARY:   Neon PostgreSQL (DATABASE_URL — unchanged)
- * - SECONDARY: Prisma Postgres (automatic fallback when verified ready)
+ * - PRIMARY:   Prisma Postgres (active operational DB when configured)
+ * - SECONDARY: Neon PostgreSQL (DATABASE_URL — preserved as fallback/failover)
  *
  * Keeps backward-compatible helpers (`getDatabaseUrl`, `getPgPool`, `runInitOnce`,
  * `ensureRlsOnce`) while exposing centralized routed execution (`executeDb`,
@@ -23,7 +23,7 @@ import {
   type DualDbExecutionResult,
 } from './dbFailover.ts';
 import { runRecoveryToPrimary } from './dbReplication.ts';
-import type { DbClientLike } from './dbSchema.ts';
+import { ensureAllOrmTablesOn, ORM_DATA_TABLES, SYNC_METADATA_TABLES, type DbClientLike } from './dbSchema.ts';
 
 if (typeof window !== 'undefined') {
   throw new Error('FATAL: src/server/db.ts is server-only and must never be loaded in browser bundles.');
@@ -159,6 +159,30 @@ export async function executeDb<T>(
   options?: { allowFailover?: boolean; skipRecoveryCheck?: boolean }
 ): Promise<DualDbExecutionResult<T>> {
   return getDualDbManager().execute(opName, fn, options);
+}
+
+/**
+ * Ensures all 7 ORM + sync tables exist on the active primary database
+ * (strictly additive `CREATE TABLE IF NOT EXISTS`, runs at most once per process).
+ */
+export async function ensureAllTablesOnPrimary(): Promise<{
+  ensured: boolean;
+  provider: string;
+  tables: string[];
+}> {
+  const cfg = resolveDualDbConfig();
+  const pool = getPrimaryPool();
+  if (!pool) {
+    return { ensured: false, provider: cfg.primaryProvider, tables: [] };
+  }
+  await runInitOnceOn('primary', pool, 'all_orm_tables', async (db) => {
+    await ensureAllOrmTablesOn(db, { applyRls: true });
+  });
+  return {
+    ensured: true,
+    provider: cfg.primaryProvider,
+    tables: [...ORM_DATA_TABLES, ...SYNC_METADATA_TABLES],
+  };
 }
 
 /**

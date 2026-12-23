@@ -359,6 +359,21 @@ export class DualDatabaseManager {
     return this.primaryQuotaBlocked;
   }
 
+  public isSecondaryQuotaBlocked(): boolean {
+    if (!this.secondaryQuotaBlocked) return false;
+    if (this.secondaryLastCheckMs > 0 && this.nowMs() - this.secondaryLastCheckMs >= this.quotaCooldownMs) {
+      return false;
+    }
+    return true;
+  }
+
+  public markSecondaryQuotaBlocked(reason: string): void {
+    this.secondaryHealthy = false;
+    this.secondaryQuotaBlocked = true;
+    this.secondaryLastCheckMs = this.nowMs();
+    this.secondaryLastError = sanitizeDbErrorMessage(reason);
+  }
+
   public getActiveRole(): DbRole | 'none' {
     const primary = this.getPrimaryPool();
     const secondary = this.getSecondaryPool();

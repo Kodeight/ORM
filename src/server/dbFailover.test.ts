@@ -25,13 +25,14 @@ import {
 } from './dbFailover.ts';
 import { verifyPassword, hashPassword, generateSalt } from './auth.ts';
 import { createAIRouter } from './aiRoutes.ts';
-import { ApiClient } from '../services/apiClient.ts';
+import { ApiClient, refreshSessionSingleFlight, resetClientCircuitBreakers } from '../services/apiClient.ts';
 import bcrypt from 'bcryptjs';
 import {
   buildOutboxOpKey,
   drainOutbox,
   getPendingSyncCounts,
   recordMutationAndSync,
+  replicateEssentialPrimaryToSecondary,
   replicatePrimaryToSecondary,
   runRecoveryToPrimary,
 } from './dbReplication.ts';
@@ -206,6 +207,10 @@ class FakePgPool implements DbClientLike {
       throw this.failTableReadError.error;
     }
     if (upper.startsWith('SELECT ID, PAYLOAD, UPDATED_AT FROM APP_DATA')) {
+      if (upper.includes("WHERE ID = 'MAIN'")) {
+        const r = this.state.app_data.get('main');
+        return { rows: r ? ([r] as unknown as T[]) : [], rowCount: r ? 1 : 0 };
+      }
       const rows = [...this.state.app_data.values()].sort((a, b) => a.id.localeCompare(b.id));
       return { rows: rows as unknown as T[], rowCount: rows.length };
     }
@@ -455,9 +460,11 @@ function makeManager(
     getConfigDiagnostics: () => ({
       primaryConfigured: Boolean(primary),
       primarySourceVar: primary ? 'DATABASE_URL' : null,
+      primaryProvider: primary ? 'neon' : 'none',
       primarySslMode: primary ? 'require' : 'none',
       secondaryConfigured: Boolean(secondary),
       secondarySourceVar: secondary ? 'FALLBACK_DATABASE_URL' : null,
+      secondaryProvider: secondary ? 'custom' : 'none',
       secondarySslMode: secondary ? 'require' : 'none',
       secondaryDirectConfigured: Boolean(secondary),
       secondaryProtocol: secondary ? 'postgres' : 'none',
@@ -1004,15 +1011,21 @@ export async function runDbFailoverTests(): Promise<DbFailoverTestSummary> {
       PRISMA_POSTGRES_DATABASE_URL: 'postgresql://prisma_user:secret@db.prisma.io:5432/postgres?sslmode=require',
     };
     const resolved = resolveDualDbConfig(vercelEnv);
+    const resolvedNeonFirst = resolveDualDbConfig({ ...vercelEnv, DB_PRIMARY_PROVIDER: 'neon' });
     const diag = getSanitizedDbConfigDiagnostics(vercelEnv);
     check(
-      'Resolves Vercel PRISMA_POSTGRES_DATABASE_URL_POOLED + direct URL while preserving Neon DATABASE_URL',
-      resolved.primarySourceVar === 'DATABASE_URL' &&
-        resolved.secondarySourceVar === 'PRISMA_POSTGRES_DATABASE_URL_POOLED' &&
-        resolved.secondaryDirectSourceVar === 'PRISMA_POSTGRES_DATABASE_URL' &&
+      'Promotes Vercel PRISMA_POSTGRES_DATABASE_URL_POOLED to PRIMARY and keeps Neon DATABASE_URL as SECONDARY fallback (with DB_PRIMARY_PROVIDER=neon override)',
+      resolved.primarySourceVar === 'PRISMA_POSTGRES_DATABASE_URL_POOLED' &&
+        resolved.primaryProvider === 'prisma_postgres' &&
+        resolved.secondarySourceVar === 'DATABASE_URL' &&
+        resolved.secondaryProvider === 'neon' &&
         resolved.secondaryProtocol === 'postgres' &&
         resolved.secondaryIssueCode === null &&
-        diag.secondaryConfigured === true
+        diag.primaryProvider === 'prisma_postgres' &&
+        diag.secondaryProvider === 'neon' &&
+        diag.secondaryConfigured === true &&
+        resolvedNeonFirst.primarySourceVar === 'DATABASE_URL' &&
+        resolvedNeonFirst.secondarySourceVar === 'PRISMA_POSTGRES_DATABASE_URL_POOLED'
     );
 
     const notReplicatedErr = new DatabaseUnavailableError(
@@ -1038,11 +1051,47 @@ export async function runDbFailoverTests(): Promise<DbFailoverTestSummary> {
     };
     const dynCfg = resolveDualDbConfig(dynamicEnv);
     check(
-      'Dynamic secondary env discovery resolves custom PRISMA_POSTGRES_*_URL while skipping prisma+postgres://',
-      dynCfg.primarySourceVar === 'DATABASE_URL' &&
-        dynCfg.secondarySourceVar === 'PRISMA_POSTGRES_ALT_POOLED_URL' &&
+      'Dynamic Prisma env discovery promotes custom PRISMA_POSTGRES_*_URL to PRIMARY while skipping prisma+postgres://',
+      dynCfg.primarySourceVar === 'PRISMA_POSTGRES_ALT_POOLED_URL' &&
+        dynCfg.primaryProvider === 'prisma_postgres' &&
+        dynCfg.secondarySourceVar === 'DATABASE_URL' &&
+        dynCfg.secondaryProvider === 'neon' &&
         dynCfg.secondaryProtocol === 'postgres' &&
         dynCfg.secondaryIssueCode === null
+    );
+
+    // Eco mode on Prisma-primary writes: once Neon secondary returns a quota error,
+    // subsequent saves stop mirroring to Neon immediately while keeping Prisma outbox queued.
+    const prismaPrimary = new FakePgPool();
+    const neonQuotaSec = new FakePgPool();
+    neonQuotaSec.offlineError = new Error('Your project has exceeded the data transfer quota');
+    let mirrorClock = 10_000_000;
+    const prismaMgr = new DualDatabaseManager({
+      getPrimaryPool: () => prismaPrimary,
+      getSecondaryPool: () => neonQuotaSec,
+      quotaCooldownMs: 600_000,
+      now: () => mirrorClock,
+    });
+    await recordMutationAndSync(prismaMgr, 'primary', {
+      tableName: 'app_data',
+      recordKey: 'main',
+      operation: 'UPSERT',
+      payload: { id: 'main', payload: '{"schoolSessions":[]}', updated_at: '2026-12-23T12:00:00.000Z' },
+      updatedAtTs: mirrorClock,
+    });
+    const neonHitsAfterFirst = neonQuotaSec.queryCount;
+    await recordMutationAndSync(prismaMgr, 'primary', {
+      tableName: 'app_data',
+      recordKey: 'main',
+      operation: 'UPSERT',
+      payload: { id: 'main', payload: '{"schoolSessions":[{"id":"DEC26"}]}', updated_at: '2026-12-23T12:01:00.000Z' },
+      updatedAtTs: mirrorClock + 60_000,
+    });
+    check(
+      'Writes on Prisma primary stop mirroring to quota-blocked Neon secondary immediately in eco mode',
+      prismaMgr.isSecondaryQuotaBlocked() === true &&
+        neonQuotaSec.queryCount === neonHitsAfterFirst &&
+        prismaPrimary.state.db_sync_outbox.size === 2
     );
 
     let clock = 5_000_000;
@@ -1127,6 +1176,187 @@ export async function runDbFailoverTests(): Promise<DbFailoverTestSummary> {
       'Eco mode caches quota block on warm instance and avoids re-hitting Neon on subsequent requests',
       qCountAfterFirst === 1 && qPrimary.queryCount === 1 && mgrEcoNoRep.isPrimaryQuotaBlocked() === true
     );
+  }
+
+  // --- One-shot selective essential replication + quota-blocked reporting ---
+  {
+    const nowMs = Date.parse('2026-12-23T12:00:00.000Z');
+    const src = new FakePgPool();
+    src.state.users.set('active@odak.test', {
+      id: 'u-1',
+      username: 'active',
+      email: 'active@odak.test',
+      name: 'Active User',
+      password_hash: 'h1',
+      salt: 's1',
+      role: 'Administrateur',
+      status: 'active',
+      created_at: '2026-10-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+    src.state.users.set('inactive@odak.test', {
+      id: 'u-2',
+      username: 'inactive',
+      email: 'inactive@odak.test',
+      name: 'Inactive User',
+      password_hash: 'h2',
+      salt: 's2',
+      role: 'Lecteur',
+      status: 'disabled',
+      created_at: '2026-10-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+    src.state.admin_credentials.set('active@odak.test', {
+      id: 1,
+      email: 'active@odak.test',
+      name: 'Active User',
+      salt: 's1',
+      hash: 'h1',
+      provisioned_at: '2026-10-01T00:00:00.000Z',
+    });
+    src.state.user_sessions.set('tok-valid', {
+      token: 'tok-valid',
+      session_id: 'sid-valid',
+      refresh_token: 'ref-valid',
+      refresh_expires_at: nowMs + 86_400_000,
+      revoked: false,
+      user_id: 'u-1',
+      email: 'active@odak.test',
+      name: 'Active User',
+      role: 'Administrateur',
+      expires_at: nowMs + 86_400_000,
+      created_at: nowMs - 1000,
+    });
+    src.state.user_sessions.set('tok-expired', {
+      token: 'tok-expired',
+      session_id: 'sid-expired',
+      refresh_token: 'ref-expired',
+      refresh_expires_at: nowMs - 1000,
+      revoked: true,
+      user_id: 'u-1',
+      email: 'active@odak.test',
+      name: 'Active User',
+      role: 'Administrateur',
+      expires_at: nowMs - 1000,
+      created_at: nowMs - 5000,
+    });
+    src.state.app_data.set('main', {
+      id: 'main',
+      payload: JSON.stringify({
+        activeSessionId: 'DEC26',
+        schoolSessions: [{ id: 'DEC26', name: 'Décembre 2026', shortCode: 'DEC26' }],
+        teachers: [{ id: 't1', name: 'Prof' }],
+        students: [{ id: 's1', name: 'Eleve' }],
+        timetable: [{ id: 'tt1', schoolSessionId: 'DEC26', groupId: 'B1A' }],
+        slots: [],
+        requests: [
+          { id: 'r1', schoolSessionId: 'DEC26', missedDateRaw: '19/12', scheduledDate: '2026-12-20' },
+          { id: 'r1', schoolSessionId: 'DEC26', missedDateRaw: '19/12', scheduledDate: '2026-12-20' },
+        ],
+        exceptions: [],
+      }),
+      updated_at: '2026-12-23T11:00:00.000Z',
+    });
+    const manyConvs = Array.from({ length: 14 }, (_, i) => ({
+      id: `conv-${i}`,
+      title: `Conv ${i}`,
+      createdAt: nowMs - i * 1000,
+      updatedAt: nowMs - i * 1000,
+      messages: [{ id: `m-${i}`, role: 'user', text: 'Hello', createdAt: nowMs - i * 1000 }],
+    }));
+    src.state.agent_chat_history.set('active@odak.test', {
+      user_email: 'active@odak.test',
+      payload: JSON.stringify({ conversations: manyConvs, activeConversationId: 'conv-0', deletedConversations: [] }),
+      updated_at: '2026-12-23T11:00:00.000Z',
+    });
+
+    const dst = new FakePgPool();
+    const essMgr = makeManager(src, dst);
+    const essReport = await replicateEssentialPrimaryToSecondary(essMgr, { applyRls: false, nowMs });
+    const copiedApp = JSON.parse(dst.state.app_data.get('main')?.payload || '{}');
+    const copiedChat = JSON.parse(dst.state.agent_chat_history.get('active@odak.test')?.payload || '{}');
+      check(
+      'Essential replication keeps active accounts, DEC26, deduplicated requests with dates, and recent chat threads while skipping disabled/expired rows',
+      essReport.verified === true &&
+        essReport.tablesCreated.length === 7 &&
+        essReport.tablesCreated.includes('app_data') &&
+        essReport.tablesCreated.includes('user_sessions') &&
+        essReport.tablesCreated.includes('users') &&
+        essReport.tablesCreated.includes('admin_credentials') &&
+        essReport.tablesCreated.includes('agent_chat_history') &&
+        essReport.appDataSummary?.activeSessionId === 'DEC26' &&
+        essReport.appDataSummary?.schoolSessionsCount === 1 &&
+        essReport.appDataSummary?.timetableCount === 1 &&
+        essReport.appDataSummary?.requestsCount === 1 &&
+        essReport.copiedCounts.users === 1 &&
+        essReport.skippedCounts.users === 1 &&
+        essReport.copiedCounts.user_sessions === 1 &&
+        essReport.skippedCounts.user_sessions === 1 &&
+        copiedApp.activeSessionId === 'DEC26' &&
+        copiedApp.requests?.length === 1 &&
+        copiedApp.requests[0].missedDateRaw === '19/12' &&
+        copiedApp.requests[0].scheduledDate === '2026-12-20' &&
+        copiedChat.conversations?.length === 10 &&
+        essReport.skippedCounts.agent_chat_history === 4
+    );
+
+    // Mid-run Neon quota block explicitly reports blocked tables and stops issuing further queries
+    const quotaSrc = new FakePgPool();
+    quotaSrc.state.users.set('active@odak.test', src.state.users.get('active@odak.test')!);
+    quotaSrc.failTableReadError = {
+      table: 'app_data',
+      error: new Error('Your project has exceeded the data transfer quota'),
+    };
+    const quotaDst = new FakePgPool();
+    const quotaEssMgr = makeManager(quotaSrc, quotaDst);
+    const partialReport = await replicateEssentialPrimaryToSecondary(quotaEssMgr, { applyRls: false, nowMs });
+    check(
+      'Essential replication stops on Neon hard quota and explicitly reports quotaBlockedTables',
+      partialReport.verified === false &&
+        partialReport.quotaBlockedTables.includes('app_data') &&
+        partialReport.quotaBlockedTables.includes('agent_chat_history')
+    );
+  }
+
+  // --- Client circuit breakers prevent 503 spam loops on /api/auth/refresh and /api/data ---
+  {
+    const origFetch = globalThis.fetch;
+    let refreshHits = 0;
+    let dataHits = 0;
+    try {
+      resetClientCircuitBreakers();
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/auth/refresh')) {
+          refreshHits += 1;
+          return new Response(
+            JSON.stringify({ error: 'DATABASE_QUOTA_EXCEEDED', message: 'Quota dépassé' }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/api/data')) {
+          dataHits += 1;
+          return new Response(
+            JSON.stringify({ error: 'DATABASE_QUOTA_EXCEEDED', message: 'Quota dépassé' }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+
+      const rf1 = await refreshSessionSingleFlight();
+      const rf2 = await refreshSessionSingleFlight();
+      await ApiClient.getAppData().catch(() => {});
+      await ApiClient.getAppData().catch(() => {});
+
+      check(
+        'Client circuit breakers block repeated /api/auth/refresh and /api/data calls after 503 quota error',
+        rf1 === 'TRANSIENT_ERROR' && rf2 === 'TRANSIENT_ERROR' && refreshHits === 1 && dataHits === 1
+      );
+    } finally {
+      resetClientCircuitBreakers();
+      globalThis.fetch = origFetch;
+    }
   }
 
   return { passed, failed, logs };

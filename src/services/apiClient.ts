@@ -48,6 +48,83 @@ export interface AuthorizedFetchOptions {
 }
 
 const PROACTIVE_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+const QUOTA_BACKOFF_MS = 10 * 60 * 1000;
+const CB_REFRESH_KEY = 'odak_cb_refresh_v1';
+const CB_DATA_KEY = 'odak_cb_data_v1';
+
+interface CircuitState {
+  pausedUntil: number;
+  failures: number;
+  code: string;
+  message: string;
+}
+
+const memoryCircuits = new Map<string, CircuitState>();
+
+function readCircuit(key: string): CircuitState {
+  const mem = memoryCircuits.get(key);
+  if (mem) return mem;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const raw = window.sessionStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CircuitState;
+        if (parsed && typeof parsed.pausedUntil === 'number' && parsed.pausedUntil > Date.now()) {
+          memoryCircuits.set(key, parsed);
+          return parsed;
+        }
+        window.sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    /* ignore restricted storage */
+  }
+  return { pausedUntil: 0, failures: 0, code: '', message: '' };
+}
+
+function recordCircuitFailure(key: string, code: string, message: string): CircuitState {
+  const prev = readCircuit(key);
+  const failures = prev.failures + 1;
+  const isQuota = /DATABASE_QUOTA_EXCEEDED/i.test(code);
+  const delayMs = isQuota
+    ? QUOTA_BACKOFF_MS
+    : failures === 1
+      ? 30_000
+      : failures === 2
+        ? 2 * 60_000
+        : 5 * 60_000;
+  const next: CircuitState = {
+    pausedUntil: Date.now() + delayMs,
+    failures,
+    code: code || 'SERVER_UNAVAILABLE',
+    message: message || 'La base de données est momentanément indisponible.',
+  };
+  memoryCircuits.set(key, next);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(key, JSON.stringify(next));
+    }
+  } catch {
+    /* ignore restricted storage */
+  }
+  return next;
+}
+
+function clearCircuit(key: string): void {
+  memoryCircuits.delete(key);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    /* ignore restricted storage */
+  }
+}
+
+export function resetClientCircuitBreakers(): void {
+  clearCircuit(CB_REFRESH_KEY);
+  clearCircuit(CB_DATA_KEY);
+}
 
 let currentBearerToken: string | null = null;
 let tokenExpiresAt: number | null = null;
@@ -78,6 +155,7 @@ export function setAuthToken(
     sessionExpiredDispatched = false;
   } else {
     clearLegacyStoredTokens();
+    resetClientCircuitBreakers();
   }
   if (!options?.preserveInflight) {
     clearInflight();
@@ -330,6 +408,11 @@ function fetchWithTimeout(
 export function refreshSessionSingleFlight(): Promise<RefreshOutcome> {
   if (refreshPromise) return refreshPromise;
 
+  const circuit = readCircuit(CB_REFRESH_KEY);
+  if (circuit.pausedUntil > Date.now()) {
+    return Promise.resolve('TRANSIENT_ERROR');
+  }
+
   const task = (async (): Promise<RefreshOutcome> => {
     try {
       const res = await fetchWithTimeout(
@@ -345,14 +428,21 @@ export function refreshSessionSingleFlight(): Promise<RefreshOutcome> {
       const json = await res.json().catch(() => null);
 
       if (res.status === 401 || (res.status === 403 && json?.error !== 'CSRF_REJECTED')) {
+        clearCircuit(CB_REFRESH_KEY);
         return 'REVOKED';
       }
 
       if (!res.ok || res.status >= 500) {
+        recordCircuitFailure(
+          CB_REFRESH_KEY,
+          (json as any)?.error || 'SERVER_UNAVAILABLE',
+          (json as any)?.message || 'La base de données est momentanément indisponible.'
+        );
         return 'TRANSIENT_ERROR';
       }
 
       if (json && json.authenticated === true) {
+        clearCircuit(CB_REFRESH_KEY);
         if (typeof json.token === 'string' && json.token) {
           setAuthToken(json.token, typeof json.expiresAt === 'number' ? json.expiresAt : null, {
             preserveInflight: true,
@@ -363,8 +453,10 @@ export function refreshSessionSingleFlight(): Promise<RefreshOutcome> {
         return 'REFRESHED';
       }
 
+      recordCircuitFailure(CB_REFRESH_KEY, 'SERVER_UNAVAILABLE', 'Réponse de session invalide.');
       return 'TRANSIENT_ERROR';
     } catch {
+      recordCircuitFailure(CB_REFRESH_KEY, 'SERVER_UNAVAILABLE', 'Impossible de joindre le serveur.');
       return 'TRANSIENT_ERROR';
     }
   })().finally(() => {
@@ -642,7 +734,21 @@ export class ApiClient {
    * Retrieve real persisted records from server.
    * Silently refreshes expired access tokens once before ever reporting unauthorized.
    */
-  static getAppData(): Promise<AppDataPayload> {
+  static getAppData(options?: { bypassCooldown?: boolean }): Promise<AppDataPayload> {
+    if (!options?.bypassCooldown) {
+      const circuit = readCircuit(CB_DATA_KEY);
+      if (circuit.pausedUntil > Date.now()) {
+        if (lastAppDataCache) {
+          return Promise.resolve(lastAppDataCache.data);
+        }
+        const err = new Error(circuit.code || 'SERVER_UNAVAILABLE');
+        (err as any).code = circuit.code || 'SERVER_UNAVAILABLE';
+        (err as any).status = 503;
+        (err as any).serverMessage = circuit.message;
+        (err as any).retryable = true;
+        return Promise.reject(err);
+      }
+    }
     return shareInflight('data', async (): Promise<AppDataPayload> => {
       const cached = lastAppDataCache;
       let res: Response;
@@ -657,10 +763,17 @@ export class ApiClient {
         );
       } catch (err: unknown) {
         if (isUnauthorizedError(err)) throw err;
-        throw normalizeClientError(err, 'SERVER_UNAVAILABLE');
+        const norm = normalizeClientError(err, 'SERVER_UNAVAILABLE');
+        recordCircuitFailure(
+          CB_DATA_KEY,
+          (norm as any)?.code || 'SERVER_UNAVAILABLE',
+          (norm as any)?.serverMessage || 'La base de données est momentanément indisponible.'
+        );
+        throw norm;
       }
 
       if (res.status === 304 && cached) {
+        clearCircuit(CB_DATA_KEY);
         return cached.data;
       }
 
@@ -670,11 +783,14 @@ export class ApiClient {
           res.status === 413
             ? 'PAYLOAD_TOO_LARGE'
             : (json as any)?.error || (res.status >= 500 ? 'SERVER_UNAVAILABLE' : 'DATA_READ_FAILED');
-        const err = new Error(
+        const message =
           res.status === 413
             ? 'PAYLOAD_TOO_LARGE'
-            : (json as any)?.message || 'Échec du chargement des données.'
-        );
+            : (json as any)?.message || 'Échec du chargement des données.';
+        if (res.status >= 500 || res.status === 429 || /DATABASE_QUOTA_EXCEEDED/i.test(code)) {
+          recordCircuitFailure(CB_DATA_KEY, code, message);
+        }
+        const err = new Error(message);
         (err as any).code = code;
         (err as any).status = res.status;
         (err as any).serverMessage = (json as any)?.message;
@@ -682,6 +798,7 @@ export class ApiClient {
         throw err;
       }
 
+      clearCircuit(CB_DATA_KEY);
       const payload = json as AppDataPayload;
       const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
       lastAppDataCache = etag ? { etag, data: payload } : null;

@@ -397,11 +397,25 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   // Existing planning for the selected level + session drives the
   // Enregistrer vs Remplacer/Fusionner choice. Replace is only offered
   // when there is something to replace.
-  const existingLevelCount = countLevelSessionLessons(timetable, importTargetSessionId, importTargetLevel);
+  const detectedImportLevels = validationResult?.detectedLevels;
+  const isMultiLevelImport = Boolean(
+    validationResult?.isMultiLevelExport && detectedImportLevels && detectedImportLevels.length > 1
+  );
+  const existingLevelCount = isMultiLevelImport && detectedImportLevels
+    ? detectedImportLevels.reduce(
+        (sum, lvl) => sum + countLevelSessionLessons(timetable, importTargetSessionId, lvl),
+        0
+      )
+    : countLevelSessionLessons(timetable, importTargetSessionId, importTargetLevel);
   const hasExistingPlanning = existingLevelCount > 0;
   const effectiveMode: 'REPLACE' | 'MERGE' = hasExistingPlanning ? importMode : 'REPLACE';
 
-  const manualEditsInScope = countManualEdits(timetable, importTargetSessionId, importTargetLevel);
+  const manualEditsInScope = isMultiLevelImport && detectedImportLevels
+    ? detectedImportLevels.reduce(
+        (sum, lvl) => sum + countManualEdits(timetable, importTargetSessionId, lvl),
+        0
+      )
+    : countManualEdits(timetable, importTargetSessionId, importTargetLevel);
 
   // Confirm and persist import (shared reconciliation: merge updates in
   // place and never overwrites manual edits; replace stays scoped)
@@ -410,18 +424,46 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
     const newLessons = validationResult.parsedLessons;
     const targetSession = importTargetSessionId;
-    const targetLevel = importTargetLevel;
+    const targetLevel =
+      detectedImportLevels && detectedImportLevels.length === 1
+        ? detectedImportLevels[0]
+        : importTargetLevel;
 
     let updated: TimetableSlot[];
     let notice: string;
 
     if (effectiveMode === 'REPLACE') {
-      const result = replacePlanningLessons(timetable, newLessons, targetSession, targetLevel);
-      updated = result.merged;
-      notice =
-        result.manualEditsLost > 0
-          ? `${newLessons.length} leçons importées pour ${targetLevel} (${result.manualEditsLost} modification(s) manuelle(s) remplacée(s)).`
-          : `${newLessons.length} leçons importées avec succès pour le niveau ${targetLevel}.`;
+      if (isMultiLevelImport && detectedImportLevels) {
+        let running = timetable;
+        let totalLost = 0;
+        for (const lvl of detectedImportLevels) {
+          const lvlLessons = newLessons.filter((l) => {
+            const raw = (l.level || '').toUpperCase();
+            return raw === lvl || raw.startsWith(`${lvl}.`);
+          });
+          const res = replacePlanningLessons(running, lvlLessons, targetSession, lvl);
+          running = res.merged;
+          totalLost += res.manualEditsLost;
+        }
+        // Append any lesson whose sub-level key didn't match a detectedLevels prefix just in case.
+        const placedIds = new Set(running.map((s) => s.id));
+        const unplaced = newLessons.filter((l) => !placedIds.has(l.id));
+        updated = unplaced.length > 0 ? [...running, ...unplaced] : running;
+        const summary = detectedImportLevels
+          .map((lvl) => `${lvl} (${validationResult.levelCounts?.[lvl] ?? 0})`)
+          .join(', ');
+        notice =
+          totalLost > 0
+            ? `${newLessons.length} leçons importées : ${summary} (${totalLost} modification(s) manuelle(s) remplacée(s)).`
+            : `${newLessons.length} leçons importées sur ${detectedImportLevels.length} niveaux : ${summary}.`;
+      } else {
+        const result = replacePlanningLessons(timetable, newLessons, targetSession, targetLevel);
+        updated = result.merged;
+        notice =
+          result.manualEditsLost > 0
+            ? `${newLessons.length} leçons importées pour ${targetLevel} (${result.manualEditsLost} modification(s) manuelle(s) remplacée(s)).`
+            : `${newLessons.length} leçons importées avec succès pour le niveau ${targetLevel}.`;
+      }
     } else {
       const result = mergePlanningLessons(timetable, newLessons);
       updated = result.merged;
@@ -430,9 +472,12 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       if (result.updated > 0) parts.push(`${result.updated} mise(s) à jour`);
       if (result.skippedDuplicates > 0) parts.push(`${result.skippedDuplicates} doublon(s) ignoré(s)`);
       if (result.skippedManual > 0) parts.push(`${result.skippedManual} modification(s) manuelle(s) préservée(s)`);
+      const scopeLabel = isMultiLevelImport && detectedImportLevels
+        ? detectedImportLevels.join('/')
+        : targetLevel;
       notice = parts.length > 0
-        ? `Fusion ${targetLevel} : ${parts.join(', ')}.`
-        : `Aucun changement pour le niveau ${targetLevel}.`;
+        ? `Fusion ${scopeLabel} : ${parts.join(', ')}.`
+        : `Aucun changement pour ${scopeLabel}.`;
     }
 
     onSaveTimetable(updated);
@@ -444,7 +489,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
     setTimeout(() => {
       setImportSuccessNotice(null);
-    }, 4000);
+    }, 5000);
   };
 
   // Live database export (JSON, Excel .xlsx multi-tab workbook, and UTF-8 BOM CSV)
@@ -1262,10 +1307,14 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                     />
                     <div>
                       <span className="font-semibold text-white">
-                        Remplacer l'emploi du temps existant pour {importTargetLevel} ({existingLevelCount} séances)
+                        {isMultiLevelImport && detectedImportLevels
+                          ? `Remplacer l'emploi du temps existant pour ${detectedImportLevels.join(', ')} (${existingLevelCount} séances)`
+                          : `Remplacer l'emploi du temps existant pour ${importTargetLevel} (${existingLevelCount} séances)`}
                       </span>
                       <p className="text-neutral-400 text-[11px]">
-                        Supprime les anciennes séances de ce niveau pour cette session et les remplace intégralement.
+                        {isMultiLevelImport
+                          ? 'Supprime les anciennes séances de chaque niveau présent dans le fichier pour cette session et les remplace intégralement.'
+                          : 'Supprime les anciennes séances de ce niveau pour cette session et les remplace intégralement.'}
                       </p>
                     </div>
                   </label>
@@ -1381,6 +1430,20 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
                       </span>
                     </div>
                   </div>
+
+                  {/* Multi-level ORM export breakdown */}
+                  {validationResult.detectedLevels && validationResult.detectedLevels.length > 1 && (
+                    <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] text-neutral-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="font-semibold text-white">
+                        Export multi-niveaux détecté :
+                      </span>
+                      {validationResult.detectedLevels.map((lvl) => (
+                        <span key={lvl} className="font-mono tabular-nums text-neutral-300">
+                          {lvl}: {validationResult.levelCounts?.[lvl] ?? 0}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Errors Notice */}
                   {validationResult.errors.length > 0 && (

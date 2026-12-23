@@ -138,6 +138,10 @@ function getVerificationSigningSecrets(): string[] {
   if (dbUrl) {
     add(crypto.createHash('sha256').update(`${dbUrl}::odak-session-hmac-v1`).digest('hex'));
   }
+  const legacyNeonUrl = (process.env.DATABASE_URL || '').trim();
+  if (legacyNeonUrl && legacyNeonUrl !== dbUrl) {
+    add(crypto.createHash('sha256').update(`${legacyNeonUrl}::odak-session-hmac-v1`).digest('hex'));
+  }
   add(EPHEMERAL_FALLBACK_SECRET);
   return secrets;
 }

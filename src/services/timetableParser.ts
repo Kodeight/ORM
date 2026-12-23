@@ -690,9 +690,176 @@ export function parseTimetableJSON(
   if (!data || typeof data !== 'object') {
     errors.push({
       path: 'root',
-      message: 'Le document JSON doit être un objet contenant les propriétés "level" et "groups".',
+      message: 'Le document JSON doit être un objet contenant les propriétés "level" et "groups" (ou un export ORM multi-niveaux "levels").',
       fatal: true,
     });
+    return resultTemplate;
+  }
+
+  // 0. ORM Planning Export JSON support (single-level OR all-levels export: { levels: { A1: { groups, rows }, ... } })
+  if (data.levels && typeof data.levels === 'object' && !Array.isArray(data.levels)) {
+    const levelEntries = Object.entries(data.levels as Record<string, any>);
+    const levelCounts: Record<string, number> = {};
+    const detectedLevels: string[] = [];
+    const seenIds = new Set<string>();
+    const seenKeys = new Set<string>();
+
+    const sourceSessionLabel =
+      data.session && typeof data.session === 'object'
+        ? String(data.session.shortCode || data.session.name || data.session.id || '').trim()
+        : '';
+    if (sourceSessionLabel && data.session?.id && data.session.id !== expectedSessionId) {
+      warnings.push({
+        path: 'session',
+        field: 'session',
+        message: `La session d'origine (« ${sourceSessionLabel} ») sera rattachée à la session sélectionnée (« ${expectedSessionId} »).`,
+      });
+    }
+
+    for (const [rawLevelKey, levelData] of levelEntries) {
+      const levelKey = String(rawLevelKey || '').trim().toUpperCase();
+      if (!levelKey || !levelData || typeof levelData !== 'object') continue;
+      const rows = Array.isArray(levelData.rows) ? levelData.rows : [];
+      if (rows.length === 0) continue;
+
+      let countForLevel = 0;
+
+      rows.forEach((row: any, rIdx: number) => {
+        if (!row || typeof row !== 'object' || !row.schedule || typeof row.schedule !== 'object') return;
+        const rowDate = normalizePlanningDate(typeof row.date === 'string' ? row.date : '', new Date().getFullYear());
+        const rowLesson = typeof row.lesson === 'string' ? row.lesson.trim() : '';
+
+        for (const [rawGroupKey, cellValue] of Object.entries(row.schedule as Record<string, any>)) {
+          if (!cellValue) continue;
+          const entries = Array.isArray(cellValue) ? cellValue : [cellValue];
+          for (const entry of entries) {
+            if (!entry || typeof entry !== 'object') continue;
+            const entryDate =
+              normalizePlanningDate(typeof entry.date === 'string' ? entry.date : '', new Date().getFullYear()) ||
+              rowDate;
+            if (!entryDate || !isValidDateString(entryDate)) {
+              warnings.push({
+                path: `levels.${levelKey}.rows[${rIdx}].schedule.${rawGroupKey}`,
+                message: `Séance ignorée : date invalide ou manquante pour ${rawGroupKey} (${levelKey}).`,
+              });
+              continue;
+            }
+            const lessonTitle = String(entry.lessonTitle || entry.lesson || rowLesson || '').trim();
+            if (!lessonTitle) {
+              warnings.push({
+                path: `levels.${levelKey}.rows[${rIdx}].schedule.${rawGroupKey}`,
+                message: `Séance ignorée : intitulé manquant le ${entryDate} pour ${rawGroupKey} (${levelKey}).`,
+              });
+              continue;
+            }
+            const groupName = String(entry.groupName || rawGroupKey || '').trim();
+            if (!groupName) continue;
+
+            const exactLevel = String(entry.level || levelKey).trim().toUpperCase() || levelKey;
+            const startTime = entry.startTime ? formatTime24h(String(entry.startTime)) : '';
+            const endTime = entry.endTime
+              ? formatTime24h(String(entry.endTime))
+              : startTime
+                ? calculateDefaultEndTime(startTime)
+                : '';
+            const teacherName = String(entry.teacherName || entry.teacher || '').trim();
+            const category = String(entry.category || 'Lesson').trim() || 'Lesson';
+
+            const dedupKey = `${expectedSessionId}|${exactLevel}|${groupName.toUpperCase()}|${entryDate}|${startTime}|${lessonTitle.toLowerCase()}`;
+            if (seenKeys.has(dedupKey)) {
+              resultTemplate.duplicateRecordsCount += 1;
+              continue;
+            }
+            seenKeys.add(dedupKey);
+
+            const { dayOfWeek, dayName } = getDayInfoFromDate(entryDate);
+            const rawId = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : '';
+            let slotId = rawId && !seenIds.has(rawId)
+              ? rawId
+              : `tt-${expectedSessionId}-${levelKey.toLowerCase()}-${groupName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${entryDate}-${Math.random().toString(36).substring(2, 7)}`;
+            while (seenIds.has(slotId)) {
+              slotId = `${slotId}-${Math.random().toString(36).substring(2, 5)}`;
+            }
+            seenIds.add(slotId);
+
+            const lNum =
+              typeof entry.lessonNumber === 'number' && Number.isFinite(entry.lessonNumber)
+                ? entry.lessonNumber
+                : (() => {
+                    const m = lessonTitle.match(/(\d+)/);
+                    return m ? parseInt(m[1], 10) : undefined;
+                  })();
+
+            let status: 'VALID' | 'NEEDS_REVIEW' =
+              entry.status === 'NEEDS_REVIEW' ? 'NEEDS_REVIEW' : 'VALID';
+            let reviewWarning = typeof entry.reviewWarning === 'string' ? entry.reviewWarning : undefined;
+            if (!startTime) {
+              status = 'NEEDS_REVIEW';
+              reviewWarning = reviewWarning || 'Horaire de début non renseigné.';
+            } else if (!teacherName) {
+              status = 'NEEDS_REVIEW';
+              reviewWarning = reviewWarning || 'Enseignant non désigné.';
+            }
+
+            detectedGroupsSet.add(groupName);
+            parsedLessons.push({
+              id: slotId,
+              schoolSessionId: expectedSessionId,
+              level: exactLevel,
+              groupId: `grp-${groupName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+              groupName,
+              ...(entry.sharedGroupLabel ? { sharedGroupLabel: String(entry.sharedGroupLabel) } : {}),
+              date: entryDate,
+              dayOfWeek,
+              dayName: String(entry.dayName || dayName),
+              startTime,
+              endTime,
+              teacherId: teacherName ? `t-${teacherName.toLowerCase().replace(/[^a-z0-9]/g, '-')}` : 't-unassigned',
+              teacherName: teacherName || 'Non assigné',
+              lessonNumber: lNum,
+              lessonTitle,
+              category,
+              status,
+              reviewWarning,
+              ...(entry.manualEdit ? { manualEdit: true } : {}),
+              ...(typeof entry.updatedAt === 'string' ? { updatedAt: entry.updatedAt } : {}),
+              ...(typeof entry.updatedBy === 'string' ? { updatedBy: entry.updatedBy } : {}),
+            });
+            countForLevel += 1;
+          }
+        }
+      });
+
+      if (countForLevel > 0) {
+        detectedLevels.push(levelKey);
+        levelCounts[levelKey] = countForLevel;
+      }
+    }
+
+    if (parsedLessons.length === 0) {
+      errors.push({
+        path: 'levels',
+        field: 'levels',
+        message: 'Aucune séance valide trouvée dans cet export ORM multi-niveaux.',
+        fatal: true,
+      });
+      return resultTemplate;
+    }
+
+    const isMulti = detectedLevels.length > 1;
+    resultTemplate.valid = true;
+    resultTemplate.level = isMulti ? 'ALL' : detectedLevels[0];
+    resultTemplate.isMultiLevelExport = isMulti;
+    resultTemplate.detectedLevels = detectedLevels;
+    resultTemplate.levelCounts = levelCounts;
+    resultTemplate.groupsCount = detectedGroupsSet.size;
+    resultTemplate.groups = Array.from(detectedGroupsSet).sort();
+    resultTemplate.lessonsCount = parsedLessons.length;
+    resultTemplate.validRecordsCount = parsedLessons.filter((l) => l.status === 'VALID').length;
+    resultTemplate.invalidRecordsCount = errors.filter((e) => e.fatal).length;
+    resultTemplate.warningsCount =
+      warnings.length + parsedLessons.filter((l) => l.status === 'NEEDS_REVIEW').length;
+    resultTemplate.parsedLessons = parsedLessons;
     return resultTemplate;
   }
 

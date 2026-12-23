@@ -169,6 +169,9 @@ export interface TimetableValidationResult {
   warningsCount: number;
   groups: string[];
   parsedLessons: TimetableLesson[];
+  isMultiLevelExport?: boolean;
+  detectedLevels?: string[];
+  levelCounts?: Record<string, number>;
   errors: Array<{
     row?: number;
     path?: string;

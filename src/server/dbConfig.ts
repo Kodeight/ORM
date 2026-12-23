@@ -15,14 +15,17 @@ if (typeof window !== 'undefined') {
 }
 
 export type DbProtocolKind = 'postgres' | 'prisma_accelerate' | 'unknown' | 'none';
+export type DbProviderKind = 'prisma_postgres' | 'neon' | 'custom' | 'none';
 
 export interface DualDbEnvConfig {
   primaryUrl: string;
   primarySourceVar: string | null;
+  primaryProvider: DbProviderKind;
   secondaryUrl: string;
   secondaryDirectUrl: string;
   secondarySourceVar: string | null;
   secondaryDirectSourceVar: string | null;
+  secondaryProvider: DbProviderKind;
   secondaryProtocol: DbProtocolKind;
   secondaryIssueCode:
     | null
@@ -43,9 +46,11 @@ export type DbSslMode = 'disabled' | 'require' | 'verify-full' | 'verify-ca' | '
 export interface SanitizedDbConfigDiagnostics {
   primaryConfigured: boolean;
   primarySourceVar: string | null;
+  primaryProvider: DbProviderKind;
   primarySslMode: DbSslMode;
   secondaryConfigured: boolean;
   secondarySourceVar: string | null;
+  secondaryProvider: DbProviderKind;
   secondarySslMode: DbSslMode;
   secondaryDirectConfigured: boolean;
   secondaryProtocol: DbProtocolKind;
@@ -127,8 +132,39 @@ const SECONDARY_DIRECT_CANDIDATES = [
   'DIRECT_DATABASE_URL',
 ] as const;
 
+const PRISMA_URL_CANDIDATES = [
+  'PRISMA_POSTGRES_DATABASE_URL_POOLED',
+  'PRISMA_POSTGRES_POSTGRES_URL',
+  'PRISMA_POSTGRES_DATABASE_URL',
+  'PRISMA_DATABASE_POSTGRES_URL',
+  'PRISMA_POSTGRES_URL',
+  'PRISMA_POSTGRES_DATABASE_URL_UNPOOLED',
+  'PRISMA_POSTGRES_DATABASE_URL_NON_POOLING',
+  'PRISMA_POSTGRES_URL_NON_POOLING',
+  'PRISMA_POSTGRES_PRISMA_DATABASE_URL',
+  'PRISMA_DATABASE_URL',
+  'POSTGRES_URL_PRISMA',
+] as const;
+
+const DYNAMIC_PRISMA_ENV_PATTERN = /^(?:PRISMA_POSTGRES|PRISMA_DATABASE).*URL/i;
 const DYNAMIC_SECONDARY_ENV_PATTERN =
   /^(?:PRISMA_POSTGRES|PRISMA_DATABASE|FALLBACK_DATABASE|SECONDARY_DATABASE).*URL/i;
+
+function classifyProvider(sourceVar: string | null, url: string): DbProviderKind {
+  if (!url) return 'none';
+  if (sourceVar && (/PRISMA/i.test(sourceVar) || /POSTGRES_URL_PRISMA/i.test(sourceVar))) {
+    return 'prisma_postgres';
+  }
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host.includes('prisma.io') || host.includes('prisma-data.net')) return 'prisma_postgres';
+    if (host.includes('neon.tech')) return 'neon';
+  } catch {
+    /* ignore malformed URL */
+  }
+  if (sourceVar === 'DATABASE_URL') return 'neon';
+  return 'custom';
+}
 
 function cleanEnvValue(raw: string | undefined): string {
   return (raw || '').trim().replace(/^["'](.+)["']$/, '$1');
@@ -168,24 +204,101 @@ function clampInt(raw: string | undefined, fallback: number, min: number, max: n
 }
 
 export function getPrimaryDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return cleanEnvValue(env.DATABASE_URL);
+  return resolveDualDbConfig(env).primaryUrl;
 }
 
 /**
  * Resolves dual-DB configuration purely from environment variables.
- * Parameterized `env` allows deterministic unit testing without mutating globals.
+ * By default (unless DB_PRIMARY_PROVIDER='neon'), any valid non-Accelerate
+ * Prisma Postgres URL is promoted to PRIMARY and Neon (`DATABASE_URL`) becomes
+ * SECONDARY fallback-only so normal traffic never touches Neon's quota.
+ * `process.env.DATABASE_URL` is never mutated.
  */
 export function resolveDualDbConfig(env: NodeJS.ProcessEnv = process.env): DualDbEnvConfig {
-  const primaryUrl = getPrimaryDatabaseUrl(env);
-  const primarySourceVar = primaryUrl ? 'DATABASE_URL' : null;
-  const primaryIdentity = primaryUrl ? buildTargetIdentity(primaryUrl) : null;
+  const neonUrl = cleanEnvValue(env.DATABASE_URL);
+  const neonSourceVar = neonUrl ? 'DATABASE_URL' : null;
+  const neonIdentity = neonUrl ? buildTargetIdentity(neonUrl) : null;
 
-  let secondaryUrl = '';
-  let secondarySourceVar: string | null = null;
-  let secondaryProtocol: DbProtocolKind = 'none';
-  let secondaryIssueCode: DualDbEnvConfig['secondaryIssueCode'] = 'SECONDARY_NOT_CONFIGURED';
+  const preferredPrimary = cleanEnvValue(env.DB_PRIMARY_PROVIDER).toLowerCase();
+  const preferPrismaAsPrimary = preferredPrimary !== 'neon';
 
-  const dynamicCandidates = Object.keys(env)
+  // Helper: scan candidate env var names for the first valid postgresql:// URL not colliding with excludeIdentity.
+  const findFirstValidPostgres = (
+    candidates: readonly string[],
+    excludeIdentity: string | null,
+    excludeVarName?: string | null
+  ): {
+    url: string;
+    sourceVar: string | null;
+    protocol: DbProtocolKind;
+    issueCode: DualDbEnvConfig['secondaryIssueCode'];
+  } => {
+    let url = '';
+    let sourceVar: string | null = null;
+    let protocol: DbProtocolKind = 'none';
+    let issueCode: DualDbEnvConfig['secondaryIssueCode'] = 'SECONDARY_NOT_CONFIGURED';
+
+    for (const varName of candidates) {
+      if (excludeVarName && varName === excludeVarName) continue;
+      const candidate = cleanEnvValue(env[varName]);
+      if (!candidate) continue;
+
+      const proto = classifyDbProtocol(candidate);
+      if (proto === 'prisma_accelerate') {
+        if (issueCode === 'SECONDARY_NOT_CONFIGURED') {
+          sourceVar = varName;
+          protocol = proto;
+          issueCode = 'SECONDARY_INCOMPATIBLE_PROTOCOL';
+        }
+        continue;
+      }
+      if (proto !== 'postgres') {
+        if (issueCode === 'SECONDARY_NOT_CONFIGURED') {
+          sourceVar = varName;
+          protocol = proto;
+          issueCode = 'SECONDARY_INVALID_URL';
+        }
+        continue;
+      }
+      const candidateIdentity = buildTargetIdentity(candidate);
+      if (!candidateIdentity) {
+        if (issueCode === 'SECONDARY_NOT_CONFIGURED') {
+          sourceVar = varName;
+          protocol = 'unknown';
+          issueCode = 'SECONDARY_INVALID_URL';
+        }
+        continue;
+      }
+      if (excludeIdentity && candidateIdentity === excludeIdentity) {
+        if (issueCode === 'SECONDARY_NOT_CONFIGURED') {
+          sourceVar = varName;
+          protocol = proto;
+          issueCode = 'SECONDARY_COLLIDES_WITH_PRIMARY';
+        }
+        continue;
+      }
+
+      url = candidate;
+      sourceVar = varName;
+      protocol = proto;
+      issueCode = null;
+      break;
+    }
+
+    return { url, sourceVar, protocol, issueCode };
+  };
+
+  const dynamicPrismaCandidates = Object.keys(env)
+    .filter(
+      (k) =>
+        k !== 'DATABASE_URL' &&
+        DYNAMIC_PRISMA_ENV_PATTERN.test(k) &&
+        !(PRISMA_URL_CANDIDATES as readonly string[]).includes(k)
+    )
+    .sort();
+  const allPrismaCandidates = [...PRISMA_URL_CANDIDATES, ...dynamicPrismaCandidates];
+
+  const dynamicSecondaryCandidates = Object.keys(env)
     .filter(
       (k) =>
         k !== 'DATABASE_URL' &&
@@ -193,81 +306,72 @@ export function resolveDualDbConfig(env: NodeJS.ProcessEnv = process.env): DualD
         !(SECONDARY_URL_CANDIDATES as readonly string[]).includes(k)
     )
     .sort();
-  const allSecondaryCandidates = [...SECONDARY_URL_CANDIDATES, ...dynamicCandidates];
+  const allSecondaryCandidates = [...SECONDARY_URL_CANDIDATES, ...dynamicSecondaryCandidates];
 
-  for (const varName of allSecondaryCandidates) {
-    const candidate = cleanEnvValue(env[varName]);
-    if (!candidate) continue;
-
-    const proto = classifyDbProtocol(candidate);
-    if (proto === 'prisma_accelerate') {
-      // Remember the incompatible candidate so diagnostics warn the operator clearly,
-      // but keep searching in case a standard postgresql:// var (e.g. POSTGRES_URL) exists.
-      if (secondaryIssueCode === 'SECONDARY_NOT_CONFIGURED') {
-        secondarySourceVar = varName;
-        secondaryProtocol = proto;
-        secondaryIssueCode = 'SECONDARY_INCOMPATIBLE_PROTOCOL';
-      }
-      continue;
-    }
-
-    if (proto !== 'postgres') {
-      if (secondaryIssueCode === 'SECONDARY_NOT_CONFIGURED') {
-        secondarySourceVar = varName;
-        secondaryProtocol = proto;
-        secondaryIssueCode = 'SECONDARY_INVALID_URL';
-      }
-      continue;
-    }
-
-    const candidateIdentity = buildTargetIdentity(candidate);
-    if (!candidateIdentity) {
-      if (secondaryIssueCode === 'SECONDARY_NOT_CONFIGURED') {
-        secondarySourceVar = varName;
-        secondaryProtocol = 'unknown';
-        secondaryIssueCode = 'SECONDARY_INVALID_URL';
-      }
-      continue;
-    }
-
-    if (primaryIdentity && candidateIdentity === primaryIdentity) {
-      // Never route "failover" back into the primary Neon database.
-      if (secondaryIssueCode === 'SECONDARY_NOT_CONFIGURED') {
-        secondarySourceVar = varName;
-        secondaryProtocol = proto;
-        secondaryIssueCode = 'SECONDARY_COLLIDES_WITH_PRIMARY';
-      }
-      continue;
-    }
-
-    secondaryUrl = candidate;
-    secondarySourceVar = varName;
-    secondaryProtocol = proto;
-    secondaryIssueCode = null;
-    break;
-  }
-
+  let primaryUrl = neonUrl;
+  let primarySourceVar = neonSourceVar;
+  let secondaryUrl = '';
   let secondaryDirectUrl = '';
+  let secondarySourceVar: string | null = null;
   let secondaryDirectSourceVar: string | null = null;
-  const allDirectCandidates = [...SECONDARY_DIRECT_CANDIDATES, ...dynamicCandidates];
-  for (const varName of allDirectCandidates) {
-    const candidate = cleanEnvValue(env[varName]);
-    if (!candidate) continue;
-    if (classifyDbProtocol(candidate) !== 'postgres') continue;
-    const candidateIdentity = buildTargetIdentity(candidate);
-    if (!candidateIdentity) continue;
-    if (primaryIdentity && candidateIdentity === primaryIdentity) continue;
-    secondaryDirectUrl = candidate;
-    secondaryDirectSourceVar = varName;
-    break;
-  }
+  let secondaryProtocol: DbProtocolKind = 'none';
+  let secondaryIssueCode: DualDbEnvConfig['secondaryIssueCode'] = 'SECONDARY_NOT_CONFIGURED';
 
-  // Fallback: if only a direct non-colliding secondary URL was provided, allow it.
-  if (!secondaryUrl && secondaryDirectUrl) {
-    secondaryUrl = secondaryDirectUrl;
-    secondarySourceVar = secondaryDirectSourceVar;
-    secondaryProtocol = 'postgres';
-    secondaryIssueCode = null;
+  const prismaCandidate = preferPrismaAsPrimary
+    ? findFirstValidPostgres(allPrismaCandidates, neonIdentity)
+    : null;
+
+  if (prismaCandidate && prismaCandidate.url) {
+    // Prisma Postgres is PRIMARY; Neon DATABASE_URL is demoted to SECONDARY (failover only).
+    primaryUrl = prismaCandidate.url;
+    primarySourceVar = prismaCandidate.sourceVar;
+    const primaryIdentity = buildTargetIdentity(primaryUrl);
+
+    if (neonUrl && neonIdentity && neonIdentity !== primaryIdentity) {
+      secondaryUrl = neonUrl;
+      secondarySourceVar = 'DATABASE_URL';
+      secondaryDirectUrl = neonUrl;
+      secondaryDirectSourceVar = 'DATABASE_URL';
+      secondaryProtocol = classifyDbProtocol(neonUrl);
+      secondaryIssueCode = null;
+    } else {
+      // No distinct Neon URL: allow any non-colliding fallback URL if configured.
+      const alt = findFirstValidPostgres(allSecondaryCandidates, primaryIdentity, primarySourceVar);
+      secondaryUrl = alt.url;
+      secondarySourceVar = alt.sourceVar;
+      secondaryProtocol = alt.protocol;
+      secondaryIssueCode = alt.issueCode;
+      secondaryDirectUrl = secondaryUrl;
+      secondaryDirectSourceVar = secondarySourceVar;
+    }
+  } else {
+    // Classic mode (either no Prisma URL configured, or DB_PRIMARY_PROVIDER='neon').
+    const primaryIdentity = neonIdentity;
+    const sec = findFirstValidPostgres(allSecondaryCandidates, primaryIdentity);
+    secondaryUrl = sec.url;
+    secondarySourceVar = sec.sourceVar;
+    secondaryProtocol = sec.protocol;
+    secondaryIssueCode = sec.issueCode;
+
+    const allDirectCandidates = [...SECONDARY_DIRECT_CANDIDATES, ...dynamicSecondaryCandidates];
+    for (const varName of allDirectCandidates) {
+      const candidate = cleanEnvValue(env[varName]);
+      if (!candidate) continue;
+      if (classifyDbProtocol(candidate) !== 'postgres') continue;
+      const candidateIdentity = buildTargetIdentity(candidate);
+      if (!candidateIdentity) continue;
+      if (primaryIdentity && candidateIdentity === primaryIdentity) continue;
+      secondaryDirectUrl = candidate;
+      secondaryDirectSourceVar = varName;
+      break;
+    }
+
+    if (!secondaryUrl && secondaryDirectUrl) {
+      secondaryUrl = secondaryDirectUrl;
+      secondarySourceVar = secondaryDirectSourceVar;
+      secondaryProtocol = 'postgres';
+      secondaryIssueCode = null;
+    }
   }
 
   const rawFailoverFlag = cleanEnvValue(env.DB_FAILOVER_ENABLED).toLowerCase();
@@ -276,10 +380,12 @@ export function resolveDualDbConfig(env: NodeJS.ProcessEnv = process.env): DualD
   return {
     primaryUrl,
     primarySourceVar,
+    primaryProvider: classifyProvider(primarySourceVar, primaryUrl),
     secondaryUrl,
     secondaryDirectUrl: secondaryDirectUrl || secondaryUrl,
     secondarySourceVar,
     secondaryDirectSourceVar: secondaryDirectSourceVar || secondarySourceVar,
+    secondaryProvider: classifyProvider(secondarySourceVar, secondaryUrl),
     secondaryProtocol,
     secondaryIssueCode,
     failoverEnabled,
@@ -319,9 +425,11 @@ export function getSanitizedDbConfigDiagnostics(
   return {
     primaryConfigured: Boolean(cfg.primaryUrl),
     primarySourceVar: cfg.primarySourceVar,
+    primaryProvider: cfg.primaryProvider,
     primarySslMode: getSslMode(cfg.primaryUrl),
     secondaryConfigured: Boolean(cfg.secondaryUrl),
     secondarySourceVar: cfg.secondarySourceVar,
+    secondaryProvider: cfg.secondaryProvider,
     secondarySslMode: getSslMode(cfg.secondaryUrl),
     secondaryDirectConfigured: Boolean(cfg.secondaryDirectUrl),
     secondaryProtocol: cfg.secondaryProtocol,

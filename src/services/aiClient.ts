@@ -7,9 +7,72 @@ import { authorizedFetch, registerCacheClearListener } from './apiClient.ts';
 import { MakeUpRequest, MakeUpSlot, RequestAIAnalysis } from '../types/index.ts';
 import { RequestIntelligenceCounts } from './aiAnalysisUtils.ts';
 
+const CB_HISTORY_KEY = 'odak_cb_history_v1';
+const HISTORY_QUOTA_BACKOFF_MS = 10 * 60_000;
+
 let lastAgentHistoryCache: { etag: string; data: AgentChatHistoryResponse } | null = null;
+let historyReadInflight: Promise<AgentChatHistoryResponse> | null = null;
+let historyWriteInflight: Promise<AgentChatHistoryResponse> | null = null;
+let historyCircuit: { pausedUntil: number; failures: number; code: string; message: string } | null = null;
+
+function readHistoryCircuit() {
+  if (historyCircuit && historyCircuit.pausedUntil > Date.now()) return historyCircuit;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const raw = window.sessionStorage.getItem(CB_HISTORY_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.pausedUntil === 'number' && parsed.pausedUntil > Date.now()) {
+          historyCircuit = parsed;
+          return parsed;
+        }
+        window.sessionStorage.removeItem(CB_HISTORY_KEY);
+      }
+    }
+  } catch {
+    /* ignore restricted storage */
+  }
+  historyCircuit = null;
+  return null;
+}
+
+function recordHistoryCircuitFailure(code: string, message: string): void {
+  const prev = readHistoryCircuit();
+  const failures = (prev?.failures || 0) + 1;
+  const isQuota = /DATABASE_QUOTA_EXCEEDED/i.test(code);
+  const delayMs = isQuota
+    ? HISTORY_QUOTA_BACKOFF_MS
+    : failures === 1
+      ? 30_000
+      : failures === 2
+        ? 2 * 60_000
+        : 5 * 60_000;
+  historyCircuit = { pausedUntil: Date.now() + delayMs, failures, code, message };
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(CB_HISTORY_KEY, JSON.stringify(historyCircuit));
+    }
+  } catch {
+    /* ignore restricted storage */
+  }
+}
+
+function clearHistoryCircuit(): void {
+  historyCircuit = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(CB_HISTORY_KEY);
+    }
+  } catch {
+    /* ignore restricted storage */
+  }
+}
+
 registerCacheClearListener(() => {
   lastAgentHistoryCache = null;
+  historyReadInflight = null;
+  historyWriteInflight = null;
+  clearHistoryCircuit();
 });
 
 async function postAI<T>(path: string, body: unknown): Promise<T> {
@@ -420,25 +483,48 @@ export class AIClient {
   }
 
   static async getAgentHistory(): Promise<AgentChatHistoryResponse> {
-    const cached = lastAgentHistoryCache;
-    const res = await authorizedFetch('/api/ai/agent/history', {
-      method: 'GET',
-      ...(cached?.etag ? { headers: { 'If-None-Match': cached.etag } } : {}),
-    });
-    if (res.status === 304 && cached) {
-      return cached.data;
-    }
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json) {
-      const err = new Error((json as any)?.error || 'AGENT_HISTORY_READ_FAILED');
-      (err as any).status = res.status;
-      (err as any).serverMessage = (json as any)?.message;
+    const blocked = readHistoryCircuit();
+    if (blocked) {
+      if (lastAgentHistoryCache) return lastAgentHistoryCache.data;
+      const err = new Error(blocked.code || 'SERVER_UNAVAILABLE');
+      (err as any).status = 503;
+      (err as any).serverMessage = blocked.message;
       throw err;
     }
-    const payload = json as AgentChatHistoryResponse;
-    const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
-    lastAgentHistoryCache = etag ? { etag, data: payload } : null;
-    return payload;
+    if (historyReadInflight) return historyReadInflight;
+
+    const task = (async (): Promise<AgentChatHistoryResponse> => {
+      const cached = lastAgentHistoryCache;
+      const res = await authorizedFetch('/api/ai/agent/history', {
+        method: 'GET',
+        ...(cached?.etag ? { headers: { 'If-None-Match': cached.etag } } : {}),
+      });
+      if (res.status === 304 && cached) {
+        clearHistoryCircuit();
+        return cached.data;
+      }
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        const code = (json as any)?.error || 'AGENT_HISTORY_READ_FAILED';
+        const message = (json as any)?.message || 'Historique momentanément indisponible.';
+        if (res.status >= 500 || res.status === 429 || /DATABASE_QUOTA_EXCEEDED/i.test(code)) {
+          recordHistoryCircuitFailure(code, message);
+        }
+        const err = new Error(code);
+        (err as any).status = res.status;
+        (err as any).serverMessage = (json as any)?.message;
+        throw err;
+      }
+      clearHistoryCircuit();
+      const payload = json as AgentChatHistoryResponse;
+      const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
+      lastAgentHistoryCache = etag ? { etag, data: payload } : null;
+      return payload;
+    })().finally(() => {
+      if (historyReadInflight === task) historyReadInflight = null;
+    });
+    historyReadInflight = task;
+    return task;
   }
 
   static async saveAgentHistory(payload: {
@@ -446,21 +532,42 @@ export class AIClient {
     activeConversationId?: string | null;
     deletedIds?: string[];
   }): Promise<AgentChatHistoryResponse> {
-    const res = await authorizedFetch('/api/ai/agent/history', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json) {
-      const err = new Error((json as any)?.error || 'AGENT_HISTORY_WRITE_FAILED');
-      (err as any).status = res.status;
-      (err as any).serverMessage = (json as any)?.message;
+    const blocked = readHistoryCircuit();
+    if (blocked) {
+      const err = new Error(blocked.code || 'SERVER_UNAVAILABLE');
+      (err as any).status = 503;
+      (err as any).serverMessage = blocked.message;
       throw err;
     }
-    const saved = json as AgentChatHistoryResponse;
-    const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
-    lastAgentHistoryCache = etag ? { etag, data: saved } : null;
-    return saved;
+    if (historyWriteInflight) return historyWriteInflight;
+
+    const task = (async (): Promise<AgentChatHistoryResponse> => {
+      const res = await authorizedFetch('/api/ai/agent/history', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        const code = (json as any)?.error || 'AGENT_HISTORY_WRITE_FAILED';
+        const message = (json as any)?.message || 'Impossible d’enregistrer l’historique.';
+        if (res.status >= 500 || res.status === 429 || /DATABASE_QUOTA_EXCEEDED/i.test(code)) {
+          recordHistoryCircuitFailure(code, message);
+        }
+        const err = new Error(code);
+        (err as any).status = res.status;
+        (err as any).serverMessage = (json as any)?.message;
+        throw err;
+      }
+      clearHistoryCircuit();
+      const saved = json as AgentChatHistoryResponse;
+      const etag = typeof res.headers?.get === 'function' ? res.headers.get('etag') : null;
+      lastAgentHistoryCache = etag ? { etag, data: saved } : null;
+      return saved;
+    })().finally(() => {
+      if (historyWriteInflight === task) historyWriteInflight = null;
+    });
+    historyWriteInflight = task;
+    return task;
   }
 }
 

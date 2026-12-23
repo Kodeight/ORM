@@ -11,8 +11,8 @@
  * The response never contains secrets, keys, URLs, tokens, student rows, or
  * personal data. Safe to expose without authentication (like /api/auth/status).
  */
-import { getDatabaseUrl, getDualDbManager, getFallbackPool, getPrimaryPool } from './db.ts';
-import { isQuotaError } from './dbConfig.ts';
+import { getDualDbManager, getFallbackPool, getPrimaryPool } from './db.ts';
+import { isQuotaError, resolveDualDbConfig } from './dbConfig.ts';
 import {
   getSheetsConfigurationState,
   probeSpreadsheet,
@@ -77,12 +77,25 @@ function classifyNeonError(err: unknown): string {
 }
 
 async function checkNeon(): Promise<NeonHealth> {
-  const rawUrl = getDatabaseUrl();
-  const pool = getPrimaryPool();
-  if (!rawUrl || !pool) {
+  const cfg = resolveDualDbConfig();
+  const neonRole: 'primary' | 'secondary' | null =
+    cfg.primaryProvider === 'neon'
+      ? 'primary'
+      : cfg.secondaryProvider === 'neon'
+        ? 'secondary'
+        : null;
+  if (!neonRole) {
     return { configured: false, connected: null, readOk: null, appDataPresent: null, errorCode: null };
   }
-  if (getDualDbManager().isPrimaryQuotaBlocked()) {
+  const pool = neonRole === 'primary' ? getPrimaryPool() : getFallbackPool();
+  if (!pool) {
+    return { configured: false, connected: null, readOk: null, appDataPresent: null, errorCode: null };
+  }
+  const manager = getDualDbManager();
+  if (
+    (neonRole === 'primary' && manager.isPrimaryQuotaBlocked()) ||
+    (neonRole === 'secondary' && manager.isSecondaryQuotaBlocked())
+  ) {
     return {
       configured: true,
       connected: false,
@@ -203,22 +216,25 @@ async function checkFailoverSummary(): Promise<FallbackHealthSummary> {
 }
 
 export async function getHealth(): Promise<HealthReport> {
-  const [google, neon, failover] = await Promise.all([
+  const manager = getDualDbManager();
+  const cfg = resolveDualDbConfig();
+  const primaryPool = getPrimaryPool();
+  const [google, neon, failover, primaryProbe] = await Promise.all([
     checkGoogle(),
     checkNeon(),
     checkFailoverSummary(),
+    primaryPool && cfg.primaryProvider !== 'neon'
+      ? manager.probeRole('primary', false)
+      : Promise.resolve(null),
   ]);
   const gemini = checkGemini();
-  // Unconfigured counts as degraded: without credentials/connectivity the
-  // integrations cannot be verified (null fields say why, not just "down").
-  // Gemini is advisory-only (imports + manual treatment work without it),
-  // so it is reported honestly without dragging the overall status down.
   const googleOk = google.configured && Boolean(google.sheetsAccess);
   const neonOk = neon.configured && Boolean(neon.connected && neon.readOk);
+  const prismaPrimaryOk = cfg.primaryProvider !== 'neon' && Boolean(primaryProbe?.ok);
   const servedViaVerifiedFallback =
     failover.configured && failover.connected === true && failover.ready && failover.activeDb === 'secondary';
   return {
-    status: googleOk && (neonOk || servedViaVerifiedFallback) ? 'ok' : 'degraded',
+    status: googleOk && (prismaPrimaryOk || neonOk || servedViaVerifiedFallback) ? 'ok' : 'degraded',
     revision: (process.env.VERCEL_GIT_COMMIT_SHA || 'local-dev').slice(0, 12),
     checks: { google, neon, gemini, failover },
     checkedAt: new Date().toISOString(),

@@ -15,6 +15,7 @@ import {
   countExportRows,
   serializePlanningJSON,
 } from './planningExport.ts';
+import { parseTimetableJSON } from './timetableParser.ts';
 
 export interface PlanningExportTestSummary {
   passed: number;
@@ -255,6 +256,28 @@ export function runPlanningExportTests(): PlanningExportTestSummary {
     buildPlanningExportFilename('ALL', 'xlsx', '2026-12-18') === 'ORM_Planning_All_Levels_2026-12-18.xlsx' &&
       buildPlanningExportFilename('A1', 'json', '2026-12-18') === 'ORM_Planning_A1_2026-12-18.json' &&
       buildPlanningExportFilename('b1', 'csv', '2026-12-18') === 'ORM_Planning_B1_2026-12-18.csv'
+  );
+
+  // 8. Round-trip: Export ALL levels JSON -> Import into a brand-new session (e.g. on Prisma Postgres)
+  const allLevelsExport = buildPlanningExportJSON({
+    timetable: liveTimetable,
+    teachers,
+    activeSession: session,
+    selectedLevel: 'ALL',
+  });
+  const exportedJsonText = serializePlanningJSON(allLevelsExport);
+  const reimported = parseTimetableJSON(exportedJsonText, 'sess-prisma-dec', 'A1', 'ORM_Planning_All_Levels_2026-12-18.json');
+  const expectedTotal = liveTimetable.filter((s) => s.schoolSessionId === session.id).length;
+  check(
+    'All-levels ORM planning export JSON re-imports cleanly into every level under the new session',
+    reimported.valid === true &&
+      reimported.isMultiLevelExport === true &&
+      reimported.lessonsCount === expectedTotal &&
+      reimported.parsedLessons.every((l) => l.schoolSessionId === 'sess-prisma-dec') &&
+      reimported.levelCounts?.A1 === 3 &&
+      reimported.levelCounts?.B1 === 1 &&
+      !reimported.levelCounts?.B2,
+    `valid=${reimported.valid} count=${reimported.lessonsCount}/${expectedTotal} levels=${JSON.stringify(reimported.levelCounts)} errors=${JSON.stringify(reimported.errors)}`
   );
 
   return { passed, failed, logs };

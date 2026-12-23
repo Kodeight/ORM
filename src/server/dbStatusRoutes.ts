@@ -10,10 +10,11 @@
 
 import express from 'express';
 import { canManageUsers } from './auth.ts';
-import { getDualDbManager } from './db.ts';
+import { ensureAllTablesOnPrimary, getDualDbManager } from './db.ts';
 import {
   drainOutbox,
   getPendingSyncCounts,
+  replicateEssentialPrimaryToSecondary,
   replicatePrimaryToSecondary,
 } from './dbReplication.ts';
 import { sanitizeDbErrorMessage } from './dbConfig.ts';
@@ -97,12 +98,22 @@ export function createDbStatusRouter(
   /**
    * POST /api/admin/db/replicate
    * Triggers verified Neon Primary -> Prisma Postgres Secondary replication.
+   * Supports `{ mode: 'essential' }` for one-shot selective operational sync.
    * Refuses blind overwrite when secondary already holds data unless confirmOverwrite === true.
    */
   router.post('/replicate', requireAuth, requireAdmin, async (req, res) => {
     try {
       const manager = resolveManager();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (body.mode === 'essential') {
+        const essentialReport = await replicateEssentialPrimaryToSecondary(manager);
+        const partial = essentialReport.quotaBlockedTables.length > 0 || essentialReport.failedTables.length > 0;
+        res.status(essentialReport.verified ? 200 : partial ? 207 : 409).json({
+          success: essentialReport.verified,
+          report: essentialReport,
+        });
+        return;
+      }
       const dryRun = body.dryRun === true;
       const confirmOverwrite = body.confirmOverwrite === true;
 
@@ -128,6 +139,35 @@ export function createDbStatusRouter(
             ? 'DB_NOT_CONFIGURED'
             : 'REPLICATION_FAILED',
         message: msg,
+      });
+    }
+  });
+
+  /**
+   * POST /api/admin/db/init-schema
+   * Non-destructively creates all 7 ORM + sync tables (and indexes/RLS) on the active primary DB.
+   */
+  router.post('/init-schema', requireAuth, requireAdmin, async (_req, res) => {
+    try {
+      const result = await ensureAllTablesOnPrimary();
+      if (!result.ensured) {
+        res.status(503).json({
+          success: false,
+          error: 'PRIMARY_NOT_CONFIGURED',
+          message: 'Aucune base principale configurée.',
+        });
+        return;
+      }
+      res.json({
+        success: true,
+        provider: result.provider,
+        tables: result.tables,
+      });
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: 'SCHEMA_INIT_FAILED',
+        message: sanitizeDbErrorMessage(err),
       });
     }
   });
