@@ -761,6 +761,7 @@ export async function provisionAdministratorAsync(
     email,
     name,
     password,
+    username: 'admin',
     role: DEFAULT_ADMIN_ROLE,
   });
 }
